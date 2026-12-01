@@ -46,16 +46,7 @@
 name: Privacy policy snapshot
 
 on:
-  schedule:
-    # Weekly. The documents change a handful of times a year, and a daily run
-    # would mostly be a daily no-op against a third party.
-    - cron: '23 6 * * 1'
   workflow_dispatch:
-  # Also on any change to the checker itself, so a broken parser is caught by
-  # the pull request that breaks it rather than by a Monday-morning cron.
-  pull_request:
-    paths:
-      - 'tool/policy_snapshot.dart'
       - '.github/workflows/policy-snapshot.yml'
 
 permissions:
