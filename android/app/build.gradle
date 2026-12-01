@@ -92,7 +92,6 @@ android {
         develop {
             dimension "version"
             applicationIdSuffix ".develop"
-            versionNameSuffix "-develop"
         }
         full {
             dimension "version"
