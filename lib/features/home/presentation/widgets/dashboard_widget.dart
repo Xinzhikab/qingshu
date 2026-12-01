@@ -1,6 +1,5 @@
 import 'dart:math' as math;
 
-import 'package:animated_flip_counter/animated_flip_counter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
@@ -145,13 +144,16 @@ class _DashboardWidgetState extends State<DashboardWidget> {
                                 crossAxisAlignment: CrossAxisAlignment.baseline,
                                 textBaseline: TextBaseline.alphabetic,
                                 children: [
-                                  AnimatedFlipCounter(
-                                    duration: const Duration(milliseconds: 350),
-                                    curve: Curves.easeOutCubic,
-                                    value: displayValue.round(),
-                                    textStyle: textTheme.displaySmall?.copyWith(
+                                  Text(
+                                    '${displayValue.round()}',
+                                    style: textTheme.displaySmall?.copyWith(
                                       height: 1.05,
-                                      color: isOver ? scheme.error : palette.textStrong,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                      color: isOver
+                                          ? scheme.error
+                                          : palette.textStrong,
                                     ),
                                   ),
                                   const SizedBox(width: 5),

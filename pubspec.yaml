@@ -15,7 +15,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # In iOS, build-name is used as CFBundleShortVersionString while build-number is used as CFBundleVersion.
 # Read more about iOS versioning at
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
-version: 2.7.0+78
+version: 2.7.0+85
 
 environment:
   sdk: '>=3.11.0 <4.0.0'
@@ -145,6 +145,7 @@ flutter:
     # contacts Unsplash's CDN, at seed time or at render time.
     - assets/demo/meals/
     - assets/food/cn_food_db.json
+    - assets/data/exercises_zh.json
 
   fonts:
     - family: CustomIcons

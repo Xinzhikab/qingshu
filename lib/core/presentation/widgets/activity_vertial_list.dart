@@ -81,19 +81,19 @@ class _ActivityVerticalListState extends State<ActivityVerticalList> {
                 child: Row(
                   children: [
                     Container(
-                      width: 38,
-                      height: 38,
+                      width: 40,
+                      height: 40,
                       decoration: BoxDecoration(
                         color: accent.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(11),
+                        borderRadius: BorderRadius.circular(13),
                       ),
                       child: Icon(
                         Icons.fitness_center_rounded,
-                        size: 19,
+                        size: 20,
                         color: accent,
                       ),
                     ),
-                    const SizedBox(width: 11),
+                    const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -135,58 +135,24 @@ class _ActivityVerticalListState extends State<ActivityVerticalList> {
                       ),
                     ),
                     if (!isEmpty)
-                      PopupMenuButton<_ActivityPopupMenuSelection>(
-                        icon: Icon(
-                          Icons.more_horiz_rounded,
-                          color: palette.textMuted,
-                          size: 20,
+                      SizedBox(
+                        width: 34,
+                        height: 34,
+                        child: IconButton(
+                          onPressed: () {
+                            HapticFeedback.lightImpact();
+                            _showActivityActionsSheet(context);
+                          },
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
+                          icon: Icon(
+                            Icons.more_vert_rounded,
+                            color: palette.textMuted,
+                            size: 20,
+                          ),
                         ),
-                        shape: Dimens.shapeM,
-                        onSelected: (_ActivityPopupMenuSelection selection) async {
-                          switch (selection) {
-                            case _ActivityPopupMenuSelection.onCopy:
-                              for (final activity in widget.userActivityList) {
-                                widget.onCopyActivityCallback!(activity);
-                              }
-                            case _ActivityPopupMenuSelection.onShare:
-                              if (context.mounted) {
-                                final code = SharedActivityPayload
-                                        .fromUserActivityList(widget.userActivityList)
-                                    .toJsonString();
-                                await showDialog(
-                                  context: context,
-                                  builder: (_) => ShareQrDialog(
-                                    title: S.of(context).shareActivityLabel,
-                                    code: code,
-                                    fileBaseName: 'workout_qr',
-                                  ),
-                                );
-                              }
-                            case _ActivityPopupMenuSelection.onImport:
-                              if (context.mounted) {
-                                Navigator.of(context).pushNamed(
-                                  NavigationOptions.importActivityScannerRoute,
-                                );
-                              }
-                          }
-                        },
-                        itemBuilder: (BuildContext context) =>
-                            <PopupMenuEntry<_ActivityPopupMenuSelection>>[
-                          if (widget.onCopyActivityCallback != null)
-                            PopupMenuItem<_ActivityPopupMenuSelection>(
-                              value: _ActivityPopupMenuSelection.onCopy,
-                              child: Text(S.of(context).dialogCopyLabel),
-                            ),
-                          PopupMenuItem<_ActivityPopupMenuSelection>(
-                            value: _ActivityPopupMenuSelection.onShare,
-                            child: Text(S.of(context).shareActivityLabel),
-                          ),
-                          PopupMenuItem<_ActivityPopupMenuSelection>(
-                            value: _ActivityPopupMenuSelection.onImport,
-                            child: Text(S.of(context).importActivityLabel),
-                          ),
-                        ],
                       ),
+                    const SizedBox(width: 4),
                     IconButton.filledTonal(
                       onPressed: () {
                         HapticFeedback.lightImpact();
@@ -196,18 +162,26 @@ class _ActivityVerticalListState extends State<ActivityVerticalList> {
                       tooltip: S.of(context).addToSectionLabel(widget.title),
                       style: IconButton.styleFrom(
                         minimumSize: const Size(36, 36),
+                        fixedSize: const Size(36, 36),
+                        padding: EdgeInsets.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         backgroundColor: accent.withValues(alpha: 0.14),
                         foregroundColor: accent,
                       ),
                     ),
-                    if (!isEmpty)
-                      Icon(
-                        _expanded
-                            ? Icons.keyboard_arrow_up_rounded
-                            : Icons.keyboard_arrow_down_rounded,
-                        size: 20,
-                        color: palette.textMuted,
+                    if (!isEmpty) ...[
+                      const SizedBox(width: 4),
+                      SizedBox(
+                        width: 20,
+                        child: Icon(
+                          _expanded
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.keyboard_arrow_down_rounded,
+                          size: 20,
+                          color: palette.textMuted,
+                        ),
                       ),
+                    ],
                   ],
                 ),
               ),
@@ -215,6 +189,7 @@ class _ActivityVerticalListState extends State<ActivityVerticalList> {
 
             // 内嵌运动子项列表（一体化卡片内，带 iOS 阻尼折叠动效）
             AnimatedSize(
+              alignment: Alignment.topCenter,
               duration: const Duration(milliseconds: 220),
               curve: Curves.easeOutCubic,
               child: (!isEmpty && _expanded)
@@ -227,21 +202,12 @@ class _ActivityVerticalListState extends State<ActivityVerticalList> {
                           color: palette.border.withValues(alpha: 0.45),
                         ),
                         for (int i = 0; i < widget.userActivityList.length; i++) ...[
-                          _UnifiedActivityRow(
-                            activity: widget.userActivityList[i],
-                            palette: palette,
-                            isDark: isDark,
-                            accent: accent,
-                            onTap: widget.onItemTappedCallback != null
-                                ? () => widget.onItemTappedCallback!(
-                                      context,
-                                      widget.userActivityList[i],
-                                    )
-                                : null,
-                            onLongPress: () => widget.onItemLongPressedCallback(
-                              context,
-                              widget.userActivityList[i],
-                            ),
+                          _buildSwipeableActivityRow(
+                            context,
+                            widget.userActivityList[i],
+                            palette,
+                            isDark,
+                            accent,
                           ),
                           if (i < widget.userActivityList.length - 1)
                             Divider(
@@ -253,7 +219,7 @@ class _ActivityVerticalListState extends State<ActivityVerticalList> {
                         ],
                       ],
                     )
-                  : const SizedBox.shrink(),
+                  : const SizedBox(width: double.infinity, height: 0),
             ),
           ],
         ),
@@ -261,8 +227,205 @@ class _ActivityVerticalListState extends State<ActivityVerticalList> {
     );
   }
 
+  Widget _buildSwipeableActivityRow(
+    BuildContext context,
+    UserActivityEntity activity,
+    AppPalette palette,
+    bool isDark,
+    Color accent,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return ClipRect(
+      child: Dismissible(
+        key: ValueKey('swipe_act_${activity.id}'),
+        direction: DismissDirection.horizontal,
+        dismissThresholds: const {
+          DismissDirection.startToEnd: 0.28,
+          DismissDirection.endToStart: 0.28,
+        },
+        confirmDismiss: (direction) async {
+          if (direction == DismissDirection.startToEnd) {
+            HapticFeedback.lightImpact();
+            widget.onItemTappedCallback?.call(context, activity);
+          } else {
+            HapticFeedback.mediumImpact();
+            widget.onItemLongPressedCallback(context, activity);
+          }
+          return false;
+        },
+        background: Container(
+          alignment: Alignment.centerLeft,
+          padding: const EdgeInsets.only(left: 20),
+          color: scheme.primary,
+          child: Row(
+            children: [
+              Icon(Icons.edit_outlined, color: scheme.onPrimary, size: 19),
+              const SizedBox(width: 6),
+              Text(
+                '编辑',
+                style: text.labelLarge?.copyWith(
+                  color: scheme.onPrimary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
+        secondaryBackground: Container(
+          alignment: Alignment.centerRight,
+          padding: const EdgeInsets.only(right: 20),
+          color: scheme.error,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              Text(
+                '删除',
+                style: text.labelLarge?.copyWith(
+                  color: scheme.onError,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Icon(
+                Icons.delete_outline_rounded,
+                color: scheme.onError,
+                size: 19,
+              ),
+            ],
+          ),
+        ),
+        child: _UnifiedActivityRow(
+          activity: activity,
+          palette: palette,
+          isDark: isDark,
+          accent: accent,
+          onTap: widget.onItemTappedCallback != null
+              ? () => widget.onItemTappedCallback!(context, activity)
+              : null,
+          onLongPress: () => widget.onItemLongPressedCallback(context, activity),
+        ),
+      ),
+    );
+  }
+
   void _openQuickActivity(BuildContext context) {
     showQuickActivitySheet(context, day: widget.day);
+  }
+
+  Future<void> _showActivityActionsSheet(BuildContext context) async {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = isDark ? AppPalette.dark : AppPalette.light;
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+
+    final selection = await showModalBottomSheet<_ActivityPopupMenuSelection>(
+      context: context,
+      backgroundColor: palette.surface,
+      useSafeArea: true,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetCtx) {
+        Widget actionTile({
+          required _ActivityPopupMenuSelection value,
+          required IconData icon,
+          required Color color,
+          required String title,
+        }) {
+          return ListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 20,
+              vertical: 2,
+            ),
+            leading: Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(icon, color: color, size: 20),
+            ),
+            title: Text(
+              title,
+              style: text.bodyLarge?.copyWith(
+                color: palette.textStrong,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            onTap: () {
+              HapticFeedback.selectionClick();
+              Navigator.of(sheetCtx).pop(value);
+            },
+          );
+        }
+
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Text(
+                  '${widget.title}操作',
+                  style: text.titleMedium?.copyWith(
+                    color: palette.textStrong,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (widget.onCopyActivityCallback != null)
+                actionTile(
+                  value: _ActivityPopupMenuSelection.onCopy,
+                  icon: Icons.copy_all_rounded,
+                  color: scheme.primary,
+                  title: S.of(context).dialogCopyLabel,
+                ),
+              actionTile(
+                value: _ActivityPopupMenuSelection.onShare,
+                icon: Icons.qr_code_2_rounded,
+                color: const Color(0xFF5B8DEF),
+                title: S.of(context).shareActivityLabel,
+              ),
+              actionTile(
+                value: _ActivityPopupMenuSelection.onImport,
+                icon: Icons.qr_code_scanner_rounded,
+                color: const Color(0xFF2EA97A),
+                title: S.of(context).importActivityLabel,
+              ),
+            ],
+          ),
+        );
+      },
+    );
+
+    if (selection == null || !context.mounted) return;
+    switch (selection) {
+      case _ActivityPopupMenuSelection.onCopy:
+        for (final activity in widget.userActivityList) {
+          widget.onCopyActivityCallback!(activity);
+        }
+      case _ActivityPopupMenuSelection.onShare:
+        final code = SharedActivityPayload
+            .fromUserActivityList(widget.userActivityList)
+            .toJsonString();
+        await showDialog(
+          context: context,
+          builder: (_) => ShareQrDialog(
+            title: S.of(context).shareActivityLabel,
+            code: code,
+            fileBaseName: 'workout_qr',
+          ),
+        );
+      case _ActivityPopupMenuSelection.onImport:
+        Navigator.of(context).pushNamed(
+          NavigationOptions.importActivityScannerRoute,
+        );
+    }
   }
 }
 

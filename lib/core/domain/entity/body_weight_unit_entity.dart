@@ -11,7 +11,8 @@ import 'package:opennutritracker/generated/l10n.dart';
 enum BodyWeightUnit {
   kg,
   lb,
-  st;
+  st,
+  jin;
 
   /// Maps a persisted index back to a unit, defaulting to [kg] for any value
   /// that falls outside the known set (a corrupt or hand-edited Hive value).
@@ -22,7 +23,7 @@ enum BodyWeightUnit {
     return BodyWeightUnit.values[index];
   }
 
-  /// The short unit label shown next to a weight (e.g. "kg", "lbs", "st").
+  /// The short unit label shown next to a weight (e.g. "kg", "lbs", "st", "斤").
   String getLabel(BuildContext context) {
     switch (this) {
       case BodyWeightUnit.kg:
@@ -31,6 +32,8 @@ enum BodyWeightUnit {
         return S.of(context).lbsLabel;
       case BodyWeightUnit.st:
         return S.of(context).stLabel;
+      case BodyWeightUnit.jin:
+        return '斤';
     }
   }
 }

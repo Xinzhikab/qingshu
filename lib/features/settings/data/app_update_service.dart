@@ -1,0 +1,247 @@
+import 'dart:convert';
+
+import 'package:hive_ce_flutter/hive_flutter.dart';
+import 'package:http/http.dart' as http;
+import 'package:package_info_plus/package_info_plus.dart';
+
+/// GitHub Release 信息模型（参考开源 Flutter/Android 应用标准更新方案）。
+class AppReleaseInfo {
+  final String tagName;
+  final String versionName;
+  final int buildNumber;
+  final String releaseNotes;
+  final String htmlUrl;
+  final String? apkDownloadUrl;
+  final String? apkName;
+  final int? apkSizeBytes;
+  final String? publishedAt;
+
+  const AppReleaseInfo({
+    required this.tagName,
+    required this.versionName,
+    required this.buildNumber,
+    required this.releaseNotes,
+    required this.htmlUrl,
+    this.apkDownloadUrl,
+    this.apkName,
+    this.apkSizeBytes,
+    this.publishedAt,
+  });
+
+  String get formattedSize {
+    final bytes = apkSizeBytes;
+    if (bytes == null || bytes <= 0) return '';
+    final mb = bytes / (1024 * 1024);
+    return '${mb.toStringAsFixed(1)} MB';
+  }
+}
+
+class AppUpdateCheckResult {
+  final String currentVersionName;
+  final int currentBuildNumber;
+  final AppReleaseInfo? latest;
+  final bool hasUpdate;
+  final String? errorMessage;
+
+  const AppUpdateCheckResult({
+    required this.currentVersionName,
+    required this.currentBuildNumber,
+    this.latest,
+    this.hasUpdate = false,
+    this.errorMessage,
+  });
+
+  String get currentVersionLabel =>
+      currentBuildNumber > 0
+          ? 'v$currentVersionName+$currentBuildNumber'
+          : 'v$currentVersionName';
+}
+
+/// 基于 GitHub Releases API 的轻量级应用内更新服务。
+class AppUpdateService {
+  static const String repoOwner = 'Xinzhikab';
+  static const String repoName = 'qingshu';
+  static const String repoUrl = 'https://github.com/$repoOwner/$repoName';
+  static const String _latestApiUrl =
+      'https://api.github.com/repos/$repoOwner/$repoName/releases/latest';
+
+  static const _boxName = 'AppUpdateBox';
+  static const _skippedTagKey = 'skipped_tag';
+  static const _lastAutoCheckDayKey = 'last_auto_check_day';
+
+  static Box<String>? _box;
+
+  static Future<Box<String>> _openBox() async {
+    if (_box != null && _box!.isOpen) return _box!;
+    _box = await Hive.openBox<String>(_boxName);
+    return _box!;
+  }
+
+  static Future<String?> getSkippedTag() async {
+    final box = await _openBox();
+    return box.get(_skippedTagKey);
+  }
+
+  static Future<void> setSkippedTag(String tag) async {
+    final box = await _openBox();
+    await box.put(_skippedTagKey, tag);
+  }
+
+  static String _todayKey() {
+    final now = DateTime.now();
+    return '${now.year}-${now.month}-${now.day}';
+  }
+
+  static Future<bool> shouldAutoCheckToday() async {
+    final box = await _openBox();
+    return box.get(_lastAutoCheckDayKey) != _todayKey();
+  }
+
+  static Future<void> markAutoCheckedToday() async {
+    final box = await _openBox();
+    await box.put(_lastAutoCheckDayKey, _todayKey());
+  }
+
+  /// 为国内网络提供可选加速下载链接（GitHub 原链同样保留）。
+  static String buildAcceleratedUrl(String rawUrl) =>
+      'https://gh-proxy.com/$rawUrl';
+
+  static Future<String> getCurrentVersionLabel() async {
+    final info = await PackageInfo.fromPlatform();
+    final cleanVer = info.version.split('-').first;
+    final build = int.tryParse(info.buildNumber) ?? 0;
+    return build > 0 ? 'v$cleanVer+$build' : 'v$cleanVer';
+  }
+
+  static Future<AppUpdateCheckResult> checkForUpdate({
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
+    final info = await PackageInfo.fromPlatform();
+    final currentVersion = info.version.split('-').first.trim();
+    final currentBuild = int.tryParse(info.buildNumber.trim()) ?? 0;
+
+    try {
+      final resp = await http
+          .get(
+            Uri.parse(_latestApiUrl),
+            headers: const {
+              'Accept': 'application/vnd.github+json',
+              'User-Agent': 'qingshu-android-app',
+            },
+          )
+          .timeout(timeout);
+
+      if (resp.statusCode == 404) {
+        return AppUpdateCheckResult(
+          currentVersionName: currentVersion,
+          currentBuildNumber: currentBuild,
+          errorMessage: '仓库暂未发布 Release 版本',
+        );
+      }
+      if (resp.statusCode != 200) {
+        return AppUpdateCheckResult(
+          currentVersionName: currentVersion,
+          currentBuildNumber: currentBuild,
+          errorMessage: '检查更新失败（HTTP ${resp.statusCode}）',
+        );
+      }
+
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      final tagName = (data['tag_name'] as String? ?? '').trim();
+      final htmlUrl =
+          (data['html_url'] as String? ?? '$repoUrl/releases/latest').trim();
+      final body = (data['body'] as String? ?? '').trim();
+      final publishedAt = data['published_at'] as String?;
+
+      String? apkUrl;
+      String? apkName;
+      int? apkSize;
+      final assets = data['assets'];
+      if (assets is List) {
+        for (final a in assets) {
+          if (a is Map<String, dynamic>) {
+            final name = (a['name'] as String? ?? '').trim();
+            if (name.toLowerCase().endsWith('.apk')) {
+              apkName = name;
+              apkUrl = a['browser_download_url'] as String?;
+              apkSize = (a['size'] as num?)?.toInt();
+              break;
+            }
+          }
+        }
+      }
+
+      final (remoteVersion, remoteBuild) = _parseTag(tagName);
+      final release = AppReleaseInfo(
+        tagName: tagName,
+        versionName: remoteVersion,
+        buildNumber: remoteBuild,
+        releaseNotes: body.isEmpty ? '性能优化与问题修复' : body,
+        htmlUrl: htmlUrl,
+        apkDownloadUrl: apkUrl,
+        apkName: apkName,
+        apkSizeBytes: apkSize,
+        publishedAt: publishedAt,
+      );
+
+      final hasUpdate = _isRemoteNewer(
+        currentVersion: currentVersion,
+        currentBuild: currentBuild,
+        remoteVersion: remoteVersion,
+        remoteBuild: remoteBuild,
+      );
+
+      return AppUpdateCheckResult(
+        currentVersionName: currentVersion,
+        currentBuildNumber: currentBuild,
+        latest: release,
+        hasUpdate: hasUpdate,
+      );
+    } catch (e) {
+      return AppUpdateCheckResult(
+        currentVersionName: currentVersion,
+        currentBuildNumber: currentBuild,
+        errorMessage: '无法连接 GitHub，请检查网络后重试',
+      );
+    }
+  }
+
+  /// 解析类似 `v2.7.0+85`、`v2.7.0-85`、`2.7.0` 的标签。
+  static (String, int) _parseTag(String rawTag) {
+    var s = rawTag.trim();
+    if (s.startsWith('v') || s.startsWith('V')) {
+      s = s.substring(1);
+    }
+    final plusIdx = s.indexOf('+');
+    if (plusIdx > 0) {
+      final ver = s.substring(0, plusIdx).split('-').first;
+      final build = int.tryParse(s.substring(plusIdx + 1)) ?? 0;
+      return (ver, build);
+    }
+    final dashMatch = RegExp(r'^(\d+\.\d+\.\d+)-(\d+)$').firstMatch(s);
+    if (dashMatch != null) {
+      return (dashMatch.group(1)!, int.tryParse(dashMatch.group(2)!) ?? 0);
+    }
+    return (s.split('-').first, 0);
+  }
+
+  static bool _isRemoteNewer({
+    required String currentVersion,
+    required int currentBuild,
+    required String remoteVersion,
+    required int remoteBuild,
+  }) {
+    final cur = currentVersion.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+    final rem = remoteVersion.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+    final len = cur.length > rem.length ? cur.length : rem.length;
+    for (var i = 0; i < len; i++) {
+      final c = i < cur.length ? cur[i] : 0;
+      final r = i < rem.length ? rem[i] : 0;
+      if (r != c) return r > c;
+    }
+    if (remoteBuild > 0 && currentBuild > 0) {
+      return remoteBuild > currentBuild;
+    }
+    return false;
+  }
+}

@@ -10,8 +10,7 @@ import 'package:opennutritracker/core/domain/usecase/log_user_activity_usecase.d
 import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/utils/id_generator.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
-import 'package:opennutritracker/core/utils/navigation_options.dart';
-import 'package:opennutritracker/features/add_activity/presentation/add_activity_screen.dart';
+import 'package:opennutritracker/features/add_activity/presentation/exercise_library_page.dart';
 import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 
 /// 快速记录运动底部面板：
@@ -284,9 +283,10 @@ class _QuickActivitySheetState extends State<_QuickActivitySheet> {
   void _openFullLibrary() {
     HapticFeedback.lightImpact();
     Navigator.of(context).pop();
-    Navigator.of(context).pushNamed(
-      NavigationOptions.addActivityRoute,
-      arguments: AddActivityScreenArguments(day: widget.day),
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ExerciseLibraryPage(day: widget.day),
+      ),
     );
   }
 

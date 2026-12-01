@@ -58,6 +58,13 @@ class ValueValidator {
     return isImperial ? UnitCalc.lbsToKg(weight) : weight;
   }
 
+  static double? parseJinWeightInKg(double? jin) {
+    if (jin == null) return null;
+    final kg = UnitCalc.jinToKg(jin);
+    if (kg < Ranges.minWeight || kg > Ranges.maxWeight) return null;
+    return kg;
+  }
+
   /// Combines a feet + inches entry into a bounds-checked centimetre value.
   /// Returns null when the parts are missing or the combined height falls
   /// outside the same cm range the metric path uses.

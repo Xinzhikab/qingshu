@@ -590,6 +590,7 @@ class _SuppliesPageState extends State<SuppliesPage> {
   ) {
     final text = Theme.of(context).textTheme;
     final healthColor = _healthColor(item, scheme, palette);
+    final checkedToday = item.checkedTodayFor(todayKey);
     final done = item.isDoneTodayFor(todayKey);
 
     return Padding(
@@ -713,14 +714,44 @@ class _SuppliesPageState extends State<SuppliesPage> {
                             ),
                           ),
                           const SizedBox(height: 4),
-                          Text(
-                            _forecastText(item),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: text.labelSmall?.copyWith(
-                              color: item.isLowStock ? healthColor : palette.textMuted,
-                              fontSize: 10.5,
-                            ),
+                          Row(
+                            children: [
+                              if (item.usesPerDay > 1) ...[
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: (done ? scheme.primary : palette.fatColor)
+                                        .withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    '今日 $checkedToday/${item.usesPerDay}次',
+                                    style: text.labelSmall?.copyWith(
+                                      color: done ? scheme.primary : palette.fatColor,
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 10,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                              ],
+                              Expanded(
+                                child: Text(
+                                  _forecastText(item),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: text.labelSmall?.copyWith(
+                                    color: item.isLowStock
+                                        ? healthColor
+                                        : palette.textMuted,
+                                    fontSize: 10.5,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                       ),
@@ -768,6 +799,7 @@ class _SuppliesPageState extends State<SuppliesPage> {
   ) {
     final text = Theme.of(context).textTheme;
     final healthColor = _healthColor(item, scheme, palette);
+    final checkedToday = item.checkedTodayFor(todayKey);
     final done = item.isDoneTodayFor(todayKey);
     final days = item.estimatedDaysLeft;
 
@@ -842,8 +874,10 @@ class _SuppliesPageState extends State<SuppliesPage> {
                   child: Text(
                     done
                         ? '✓ 今日已打卡'
-                        : '打卡 -${SupplyItem.formatQty(item.consumePerUse)}${item.unit}',
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                        : (item.usesPerDay > 1
+                            ? '打卡 ($checkedToday/${item.usesPerDay}) -${SupplyItem.formatQty(item.consumePerUse)}${item.unit}'
+                            : '打卡 -${SupplyItem.formatQty(item.consumePerUse)}${item.unit}'),
+                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
                   ),
                 ),
               ),
@@ -933,7 +967,7 @@ class _SupplyDetailSheetState extends State<_SupplyDetailSheet> {
               ],
             ),
             Text(
-              '分类：${widget.item.category} · 每次 ${SupplyItem.formatQty(widget.item.consumePerUse)}${widget.item.unit} × 每日 ${widget.item.usesPerDay} 次',
+              '分类：${widget.item.category} · 每次 ${SupplyItem.formatQty(widget.item.consumePerUse)}${widget.item.unit} × 每日 ${widget.item.usesPerDay} 次 · 今日已打 ${widget.item.checkedTodayFor(SupplyItem.todayDateKey())}/${widget.item.usesPerDay} 次',
               style: text.bodySmall?.copyWith(color: palette.textMuted),
             ),
             const SizedBox(height: 14),

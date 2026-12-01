@@ -153,9 +153,40 @@ class MealEntity extends Equatable {
   /// hydration step in MealDetailBloc.
   final bool detailed;
 
-  bool get isLiquid => liquidUnits.contains(mealUnit);
+  static const _liquidNameKeywords = <String>[
+    '橄榄油', '食用油', '花生油', '玉米油', '葵花籽油', '菜籽油', '亚麻籽油',
+    '核桃油', '芝麻油', '香油', '椰子油', '牛油果油', '色拉油', '植物油', '调和油',
+    '酱油', '生抽', '老抽', '料酒', '蚝油', '米醋', '陈醋', '白醋', '苹果醋',
+    '纯牛奶', '鲜牛奶', '脱脂奶', '全脂奶', '低脂奶', '燕麦奶', '豆浆', '椰汁',
+    '果汁', '橙汁', '苹果汁', '可乐', '雪碧', '美式咖啡', '拿铁', '矿泉水', '苏打水',
+    'olive oil', 'vegetable oil', 'canola oil', 'coconut oil', 'sesame oil',
+    'avocado oil', 'sunflower oil', 'cooking oil', 'soy sauce', 'vinegar',
+    'orange juice', 'apple juice', 'almond milk', 'oat milk', 'soy milk',
+  ];
 
-  bool get isSolid => solidUnits.contains(mealUnit);
+  static const _solidNameExclusions = <String>[
+    '油条', '油饼', '油麦菜', '油菜', '油桃', '油豆腐', '油面筋', '猪油渣',
+    '奶油蛋糕', '奶茶粉', '奶粉', '奶酪', '奶片', '奶糖', '豆浆粉',
+    '咖啡豆', '咖啡粉', '茶叶', '茶饼', '水果',
+    'butter', 'cheese', 'powder', 'cake', 'cookie', 'bar', 'chip', 'bean',
+  ];
+
+  static bool _isLikelyLiquidName(String? rawName) {
+    if (rawName == null || rawName.trim().isEmpty) return false;
+    final lower = rawName.toLowerCase();
+    for (final ex in _solidNameExclusions) {
+      if (lower.contains(ex)) return false;
+    }
+    for (final kw in _liquidNameKeywords) {
+      if (lower.contains(kw)) return true;
+    }
+    return false;
+  }
+
+  bool get isLiquid =>
+      liquidUnits.contains(mealUnit) || _isLikelyLiquidName(name);
+
+  bool get isSolid => !isLiquid && solidUnits.contains(mealUnit);
 
   /// The text the search scorers match this meal on: for a backend record
   /// the [name] up to its first comma — "Egg" for "Egg, whole, raw" — and

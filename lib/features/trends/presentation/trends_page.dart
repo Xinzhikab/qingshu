@@ -622,13 +622,17 @@ class _WeightCard extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     final isLb = bodyWeightUnit == BodyWeightUnit.lb;
-    final unit = isLb ? 'lb' : 'kg';
+    final isJin = bodyWeightUnit == BodyWeightUnit.jin;
+    final unit = isJin ? '斤' : (isLb ? 'lb' : 'kg');
     final latest = entries.last;
     final first = entries.first;
-    final latestVal = isLb ? UnitCalc.kgToLbs(latest.weightKg) : latest.weightKg;
-    final diffVal = isLb
-        ? UnitCalc.kgToLbs(latest.weightKg - first.weightKg)
-        : (latest.weightKg - first.weightKg);
+    final latestVal = isJin
+        ? UnitCalc.kgToJin(latest.weightKg)
+        : (isLb ? UnitCalc.kgToLbs(latest.weightKg) : latest.weightKg);
+    final rawDiff = latest.weightKg - first.weightKg;
+    final diffVal = isJin
+        ? rawDiff * 2.0
+        : (isLb ? rawDiff * 2.20462 : rawDiff);
     final diffStr = diffVal == 0
         ? '0.0'
         : '${diffVal > 0 ? '+' : ''}${diffVal.toStringAsFixed(1)}';
@@ -696,6 +700,10 @@ class _WeightCard extends StatelessWidget {
         final rate = projection.ratePerWeek;
         final sign = rate >= 0 ? '+' : '';
         rateStr = '$sign${rate.toStringAsFixed(1)} ${S.of(context).kgLabel}';
+      case BodyWeightUnit.jin:
+        final rate = projection.ratePerWeek * 2.0;
+        final sign = rate >= 0 ? '+' : '';
+        rateStr = '$sign${rate.toStringAsFixed(1)} 斤';
       case BodyWeightUnit.lb:
         final rate = projection.ratePerWeek * 2.20462;
         final sign = rate >= 0 ? '+' : '';
@@ -861,12 +869,17 @@ class _BodyMetricsHeroCardState extends State<_BodyMetricsHeroCard> {
     final bmi = (currentKg > 0 && heightM > 0.5) ? currentKg / (heightM * heightM) : 0.0;
 
     final isLb = widget.bodyWeightUnit == BodyWeightUnit.lb;
-    final unitStr = isLb ? 'lb' : 'kg';
-    final displayWeight = isLb ? UnitCalc.kgToLbs(currentKg) : currentKg;
+    final isJin = widget.bodyWeightUnit == BodyWeightUnit.jin;
+    final unitStr = isJin ? '斤' : (isLb ? 'lb' : 'kg');
+    final displayWeight = isJin
+        ? UnitCalc.kgToJin(currentKg)
+        : (isLb ? UnitCalc.kgToLbs(currentKg) : currentKg);
     final targetKg = widget.targetWeightKg;
     final displayTarget = targetKg == null
         ? null
-        : (isLb ? UnitCalc.kgToLbs(targetKg) : targetKg);
+        : (isJin
+            ? UnitCalc.kgToJin(targetKg)
+            : (isLb ? UnitCalc.kgToLbs(targetKg) : targetKg));
 
     double? progress;
     String? progressSub;
@@ -874,8 +887,9 @@ class _BodyMetricsHeroCardState extends State<_BodyMetricsHeroCard> {
       final startKg = widget.weightEntries.isNotEmpty ? widget.weightEntries.first.weightKg : currentKg;
       final totalSpan = (startKg - targetKg).abs();
       final diff = (currentKg - targetKg).abs();
+      final displayDiff = isJin ? diff * 2.0 : (isLb ? diff * 2.20462 : diff);
       progress = totalSpan <= 0.05 ? 1.0 : (1.0 - (diff / totalSpan)).clamp(0.0, 1.0);
-      progressSub = diff <= 0.1 ? '已达成目标' : '还差 ${diff.toStringAsFixed(1)} kg';
+      progressSub = diff <= 0.1 ? '已达成目标' : '还差 ${displayDiff.toStringAsFixed(1)} $unitStr';
     }
 
     return AppCard(

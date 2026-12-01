@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:logging/logging.dart';
 import 'package:opennutritracker/core/domain/entity/calories_profile_entity.dart';
 import 'package:opennutritracker/core/domain/entity/intake_entity.dart';
@@ -27,11 +29,15 @@ import 'package:opennutritracker/features/diary/presentation/bloc/calendar_day_b
 import 'package:opennutritracker/features/diary/presentation/bloc/diary_bloc.dart';
 import 'package:opennutritracker/features/food_library/presentation/food_library_page.dart';
 import 'package:opennutritracker/features/home/data/daily_diet_analysis_service.dart';
+import 'package:opennutritracker/features/home/data/pending_meal_photo_store.dart';
 import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 import 'package:opennutritracker/features/home/presentation/widgets/daily_diet_analysis_sheet.dart';
 import 'package:opennutritracker/features/home/presentation/widgets/dashboard_widget.dart';
 import 'package:opennutritracker/features/home/presentation/widgets/intake_vertical_list.dart';
+import 'package:opennutritracker/features/home/presentation/widgets/pending_meal_photos_banner.dart';
 import 'package:opennutritracker/features/home/presentation/widgets/quick_water_sheet.dart';
+import 'package:opennutritracker/features/settings/data/app_update_service.dart';
+import 'package:opennutritracker/features/settings/presentation/widgets/app_update_dialog.dart';
 import 'package:opennutritracker/core/domain/entity/body_weight_unit_entity.dart';
 import 'package:opennutritracker/generated/l10n.dart';
 
@@ -49,23 +55,63 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _isIntakeDragging = false;
   bool _isActivityDragging = false;
   bool _isScrolling = false;
+  bool _snapLaterEnabled = true;
   bool get _isDragging => _isIntakeDragging || _isActivityDragging;
 
   @override
   void initState() {
+    super.initState();
     WidgetsBinding.instance.addObserver(this);
     _homeBloc = locator<HomeBloc>();
+    PendingMealPhotoStore.revision.addListener(_loadSnapLaterFlag);
+    _loadSnapLaterFlag();
     // Workouts that landed in the health store while the app was closed. Run
     // from here rather than from bootstrap so a launch import reaches the
     // same diary refresh a resume import does.
     unawaited(_importHealthWorkouts());
-    super.initState();
+    unawaited(_checkAppUpdateSilently());
+  }
+
+  Future<void> _checkAppUpdateSilently() async {
+    try {
+      if (!await AppUpdateService.shouldAutoCheckToday()) return;
+      await AppUpdateService.markAutoCheckedToday();
+      final result = await AppUpdateService.checkForUpdate();
+      if (!mounted || !result.hasUpdate || result.latest == null) return;
+      final skipped = await AppUpdateService.getSkippedTag();
+      if (skipped == result.latest!.tagName || !mounted) return;
+      await showAppUpdateDialog(context, result);
+    } catch (_) {
+      // 启动静默检查失败不打扰用户
+    }
   }
 
   @override
   void dispose() {
+    PendingMealPhotoStore.revision.removeListener(_loadSnapLaterFlag);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  Future<void> _loadSnapLaterFlag() async {
+    final enabled = await PendingMealPhotoStore.isEnabled();
+    if (!mounted) return;
+    setState(() => _snapLaterEnabled = enabled);
+  }
+
+  Future<void> _captureSnapLaterPhoto() async {
+    HapticFeedback.lightImpact();
+    final picked = await ImagePicker().pickImage(
+      source: ImageSource.camera,
+      imageQuality: 85,
+      maxWidth: 1600,
+    );
+    if (picked == null) return;
+    final now = DateTime.now();
+    await PendingMealPhotoStore.addPhoto(
+      sourceFile: File(picked.path),
+      mealType: MealTypeSuggester.suggestFromTime(now),
+    );
   }
 
   bool _onHomeScroll(ScrollNotification notification) {
@@ -323,6 +369,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ],
               ),
             ),
+            PendingMealPhotosBanner(usesImperialUnits: usesImperialUnits),
             if (IntakeVerticalList.isShown(
               sharePct: breakfastSharePct,
               intakes: breakfastIntakeList,
@@ -443,6 +490,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   );
                 },
               ),
+              if (_snapLaterEnabled) ...[
+                const SizedBox(height: 10),
+                _FloatingQuickCircle(
+                  icon: Icons.photo_camera_outlined,
+                  color: const Color(0xFF5B8DEF),
+                  tooltip: '先拍后记',
+                  onTap: _captureSnapLaterPhoto,
+                ),
+              ],
             ],
           ),
           ),
@@ -451,55 +507,89 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           alignment: Alignment.bottomCenter,
           child: Visibility(
             visible: _isDragging,
-            child: SizedBox(
-              height: 70,
-              child: Stack(
-                children: [
-                  DragTarget<IntakeEntity>(
-                    onAcceptWithDetails: (data) {
-                      _confirmDelete(context, data.data);
-                    },
-                    onLeave: (data) {
-                      setState(() {
-                        _isIntakeDragging = false;
-                      });
-                    },
-                    builder: (context, candidateData, rejectedData) {
-                      return Container(
-                        margin: const EdgeInsets.fromLTRB(
-                          Dimens.spacing16,
-                          0,
-                          Dimens.spacing16,
-                          Dimens.spacing12,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Theme.of(context).colorScheme.error,
-                          borderRadius: Dimens.borderRadiusL,
-                        ),
-                        child: Center(
-                          child: Icon(
-                            Icons.delete_rounded,
-                            size: 32,
-                            color: Theme.of(context).colorScheme.onError,
+            child: Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.paddingOf(context).bottom + 92,
+              ),
+              child: SizedBox(
+                height: 62,
+                child: Stack(
+                  children: [
+                    DragTarget<IntakeEntity>(
+                      onAcceptWithDetails: (data) {
+                        _confirmDelete(context, data.data);
+                      },
+                      onLeave: (data) {
+                        setState(() {
+                          _isIntakeDragging = false;
+                        });
+                      },
+                      builder: (context, candidateData, rejectedData) {
+                        final hovering = candidateData.isNotEmpty;
+                        return AnimatedContainer(
+                          duration: const Duration(milliseconds: 140),
+                          margin: const EdgeInsets.symmetric(
+                            horizontal: Dimens.spacing16,
                           ),
-                        ),
-                      );
-                    },
-                  ),
-                  DragTarget<UserActivityEntity>(
-                    onAcceptWithDetails: (data) {
-                      _confirmDeleteActivity(context, data.data);
-                    },
-                    onLeave: (data) {
-                      setState(() {
-                        _isActivityDragging = false;
-                      });
-                    },
-                    builder: (context, candidateData, rejectedData) {
-                      return const SizedBox.expand();
-                    },
-                  ),
-                ],
+                          decoration: BoxDecoration(
+                            color: hovering
+                                ? Theme.of(context).colorScheme.error
+                                : Theme.of(context)
+                                    .colorScheme
+                                    .error
+                                    .withValues(alpha: 0.92),
+                            borderRadius: BorderRadius.circular(18),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .error
+                                    .withValues(alpha: 0.32),
+                                blurRadius: 16,
+                                offset: const Offset(0, 6),
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.delete_outline_rounded,
+                                size: 24,
+                                color: Theme.of(context).colorScheme.onError,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                hovering ? '松手即可删除' : '拖到此处删除',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleSmall
+                                    ?.copyWith(
+                                      color:
+                                          Theme.of(context).colorScheme.onError,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                    DragTarget<UserActivityEntity>(
+                      onAcceptWithDetails: (data) {
+                        _confirmDeleteActivity(context, data.data);
+                      },
+                      onLeave: (data) {
+                        setState(() {
+                          _isActivityDragging = false;
+                        });
+                      },
+                      builder: (context, candidateData, rejectedData) {
+                        return const SizedBox.expand();
+                      },
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

@@ -142,7 +142,11 @@ class SuppliesRepository {
 
       final sameUnit = item.unit.trim().toLowerCase() == unitLower && amount > 0;
       final delta = sameUnit ? amount : item.consumePerUse;
-      final nextChecked = item.checkedTodayFor(todayKey) + 1;
+      // 按单次消耗换算本次打卡次数（例如每次 2 片、记录 2 片 = 1 次；记录 4 片 = 2 次）
+      final checkIncrement = (sameUnit && item.consumePerUse > 0)
+          ? (amount / item.consumePerUse).round().clamp(1, 99)
+          : 1;
+      final nextChecked = item.checkedTodayFor(todayKey) + checkIncrement;
       final updated = item.copyWith(
         consumedQuantity: item.consumedQuantity + delta,
         lastCheckDateKey: todayKey,

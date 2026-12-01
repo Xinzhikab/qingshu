@@ -57,6 +57,8 @@ class WeightTrendChart extends StatelessWidget {
     switch (bodyWeightUnit) {
       case BodyWeightUnit.kg:
         return kg;
+      case BodyWeightUnit.jin:
+        return UnitCalc.kgToJin(kg);
       case BodyWeightUnit.lb:
         return UnitCalc.kgToLbs(kg);
       case BodyWeightUnit.st:

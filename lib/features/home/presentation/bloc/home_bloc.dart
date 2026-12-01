@@ -87,7 +87,10 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
     });
 
     on<LoadItemsEvent>((event, emit) async {
-      emit(HomeLoadingState());
+      // 已有加载态数据时原地刷新，避免切换日期或批量删除时整页闪烁/数字从 0 抽动
+      if (state is! HomeLoadedState) {
+        emit(HomeLoadingState());
+      }
       // A profile switch or delete-all may clear the widget while this
       // load is still reading; the store then drops what it read.
       final widgetGeneration = _calorieWidgetStore.generation;

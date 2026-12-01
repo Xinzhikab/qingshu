@@ -9,25 +9,21 @@ import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/presentation/widgets/copy_dialog.dart';
 import 'package:opennutritracker/core/presentation/widgets/copy_to_profile_sheet.dart';
 import 'package:opennutritracker/core/presentation/widgets/delete_all_dialog.dart';
+import 'package:opennutritracker/core/presentation/widgets/delete_dialog.dart';
 import 'package:opennutritracker/core/presentation/widgets/intake_card.dart';
 import 'package:opennutritracker/core/presentation/widgets/share_qr_dialog.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/navigation_options.dart';
-import 'package:opennutritracker/core/utils/tracked_day_lock.dart';
 import 'package:opennutritracker/core/utils/vertical_list_popup_menu_selections.dart';
 import 'package:opennutritracker/features/add_meal/presentation/add_meal_type.dart';
 import 'package:opennutritracker/features/food_library/presentation/food_library_page.dart';
-import 'package:opennutritracker/features/diary/presentation/bloc/calendar_day_bloc.dart';
-import 'package:opennutritracker/features/diary/presentation/bloc/diary_bloc.dart';
 import 'package:opennutritracker/features/diary/presentation/widgets/diary_sort_type.dart';
 import 'package:opennutritracker/features/home/domain/entity/shared_meal_payload.dart';
-import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 import 'package:opennutritracker/features/home/presentation/screens/import_meal_scanner_screen.dart';
 import 'package:opennutritracker/features/home/presentation/widgets/shared_meal_import_dialogs.dart';
 import 'package:opennutritracker/features/home/presentation/widgets/shared_meal_importer.dart';
-import 'package:opennutritracker/features/meal_detail/presentation/bloc/meal_detail_bloc.dart';
 import 'package:opennutritracker/generated/l10n.dart';
 
 class IntakeVerticalList extends StatefulWidget {
@@ -98,16 +94,7 @@ class IntakeVerticalList extends StatefulWidget {
 }
 
 class _IntakeVerticalListState extends State<IntakeVerticalList> {
-  late MealDetailBloc _mealDetailBloc;
-  late HomeBloc _homeBloc;
   bool _expanded = false;
-
-  @override
-  void initState() {
-    _mealDetailBloc = locator<MealDetailBloc>();
-    _homeBloc = locator<HomeBloc>();
-    super.initState();
-  }
 
   double get totalKcal {
     return widget.intakeList
@@ -169,13 +156,17 @@ class _IntakeVerticalListState extends State<IntakeVerticalList> {
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(Dimens.spacing16, 0, Dimens.spacing16, 10),
-      child: Column(
-        children: [
-          AppCard(
-            borderRadius: 20,
-            padding: EdgeInsets.zero,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(20),
+      child: AppCard(
+        borderRadius: 20,
+        padding: EdgeInsets.zero,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            InkWell(
+              borderRadius: BorderRadius.vertical(
+                top: const Radius.circular(20),
+                bottom: Radius.circular(isEmpty || !_expanded ? 20 : 0),
+              ),
               onTap: () {
                 if (isEmpty) {
                   HapticFeedback.lightImpact();
@@ -261,131 +252,54 @@ class _IntakeVerticalListState extends State<IntakeVerticalList> {
                           Semantics(
                             identifier: 'intake-section-menu',
                             container: true,
-                            child: PopupMenuButton<VerticalListPopupMenuSelections>(
-                              icon: Icon(Icons.more_vert_rounded, color: palette.textMuted, size: 20),
-                              shape: Dimens.shapeM,
-                              onSelected:
-                                  (VerticalListPopupMenuSelections selection) async {
-                                final intakes = widget.intakeList;
-                                final onDeleteIntake = widget.onDeleteIntakeCallback;
-                                final trackedDay = widget.trackedDayEntity;
-                                switch (selection) {
-                                  case VerticalListPopupMenuSelections.onCopy:
-                                    final copyDialog =
-                                        CopyDialog(initialValue: widget.addMealType);
-                                    final selectedMealType =
-                                        await showDialog<AddMealType>(
-                                            context: context,
-                                            builder: (context) => copyDialog);
-                                    if (selectedMealType != null) {
-                                      for (IntakeEntity intake in intakes) {
-                                        widget.onCopyIntakeCallback!(
-                                            intake, null, selectedMealType);
-                                      }
-                                    }
-                                    break;
-                                  case VerticalListPopupMenuSelections.onDelete:
-                                    final shouldDeleteIntakes = await showDialog<bool>(
-                                        context: context,
-                                        builder: (context) => const DeleteAllDialog());
-                                    if (shouldDeleteIntakes != null) {
-                                      for (IntakeEntity intake in intakes) {
-                                        onDeleteIntake(intake, trackedDay);
-                                      }
-                                    }
-                                    break;
-                                  case VerticalListPopupMenuSelections.onShare:
-                                    if (context.mounted) {
-                                      await _shareIntakes(
-                                        intakes,
-                                        title: S.of(context).shareMealLabel,
-                                        fileBaseName: 'meal_qr',
-                                      );
-                                    }
-                                  case VerticalListPopupMenuSelections.onImport:
-                                    if (context.mounted) {
-                                      Navigator.of(context).pushNamed(
-                                        NavigationOptions.importMealScannerRoute,
-                                        arguments: ImportMealScannerArguments(
-                                          widget.addMealType.getIntakeType(),
-                                          widget.addMealType,
-                                          widget.day,
-                                        ),
-                                      );
-                                    }
-                                  case VerticalListPopupMenuSelections.onImportCode:
-                                    final payload = await showDialog<SharedMealPayload>(
-                                      context: context,
-                                      builder: (_) => const SharedMealCodeDialog(),
-                                    );
-                                    if (payload != null && context.mounted) {
-                                      final imported = await SharedMealImporter(
-                                        context,
-                                        widget.addMealType.getIntakeType(),
-                                        widget.addMealType,
-                                        widget.day,
-                                      ).importPayload(payload);
-                                      if (imported && context.mounted) {
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          SnackBar(
-                                            content: Text(
-                                              S.of(context).importMealSuccessLabel,
-                                            ),
-                                          ),
-                                        );
-                                      }
-                                    }
-                                }
-                              },
-                              itemBuilder: (BuildContext context) =>
-                                  <PopupMenuEntry<VerticalListPopupMenuSelections>>[
-                                    if (widget.onCopyIntakeCallback != null &&
-                                        totalKcal > 0)
-                                      PopupMenuItem<VerticalListPopupMenuSelections>(
-                                          value: VerticalListPopupMenuSelections.onCopy,
-                                          child: Text(S.of(context).dialogCopyLabel)),
-                                    if (totalKcal > 0)
-                                      PopupMenuItem<VerticalListPopupMenuSelections>(
-                                          value: VerticalListPopupMenuSelections.onDelete,
-                                          child: Text(S.of(context).deleteAllLabel)),
-                                    if (totalKcal > 0)
-                                      PopupMenuItem<VerticalListPopupMenuSelections>(
-                                          value: VerticalListPopupMenuSelections.onShare,
-                                          child: Text(S.of(context).shareMealLabel)),
-                                    PopupMenuItem<VerticalListPopupMenuSelections>(
-                                        value: VerticalListPopupMenuSelections.onImport,
-                                        child: Text(S.of(context).importMealLabel)),
-                                    PopupMenuItem<VerticalListPopupMenuSelections>(
-                                      value: VerticalListPopupMenuSelections.onImportCode,
-                                      child: Semantics(
-                                        identifier: 'intake-import-meal-code',
-                                        child: Text(S.of(context).pasteCodeLabel),
-                                      ),
-                                    ),
-                                  ],
+                            child: SizedBox(
+                              width: 34,
+                              height: 34,
+                              child: IconButton(
+                                onPressed: () {
+                                  HapticFeedback.lightImpact();
+                                  _showMealActionsSheet(context);
+                                },
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(),
+                                icon: Icon(
+                                  Icons.more_vert_rounded,
+                                  color: palette.textMuted,
+                                  size: 20,
+                                ),
+                              ),
                             ),
                           ),
+                        const SizedBox(width: 4),
                         IconButton.filledTonal(
                           onPressed: () {
                             HapticFeedback.lightImpact();
                             _onPlaceholderCardTapped(context);
                           },
-                          icon: const Icon(Icons.add_rounded, size: 20),
+                          icon: const Icon(Icons.add_rounded, size: 19),
                           tooltip: S.of(context).addToSectionLabel(widget.title),
                           style: IconButton.styleFrom(
-                            minimumSize: const Size(38, 38),
+                            minimumSize: const Size(36, 36),
+                            fixedSize: const Size(36, 36),
+                            padding: EdgeInsets.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             backgroundColor: accent.withValues(alpha: 0.14),
                             foregroundColor: accent,
                           ),
                         ),
-                        if (!isEmpty)
-                          Icon(
-                            _expanded
-                                ? Icons.keyboard_arrow_up_rounded
-                                : Icons.keyboard_arrow_down_rounded,
-                            size: 20,
-                            color: palette.textMuted,
+                        if (!isEmpty) ...[
+                          const SizedBox(width: 4),
+                          SizedBox(
+                            width: 20,
+                            child: Icon(
+                              _expanded
+                                  ? Icons.keyboard_arrow_up_rounded
+                                  : Icons.keyboard_arrow_down_rounded,
+                              size: 20,
+                              color: palette.textMuted,
+                            ),
                           ),
+                        ],
                       ],
                     ),
                     if (widget.showMealMacros && !isEmpty && totalMacroGrams > 0) ...[
@@ -456,83 +370,324 @@ class _IntakeVerticalListState extends State<IntakeVerticalList> {
                 ),
               ),
             ),
-          ),
-          AnimatedSize(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            child: (!isEmpty && _expanded)
-                ? Column(
-                    children: [
-                      const SizedBox(height: 6),
-                      DragTarget<IntakeEntity>(
-              onAcceptWithDetails: (intake) {
-                _onItemDropped(intake.data);
-              },
-              builder: (context, candidateData, rejectedData) {
-                return Column(
-                  children: [
-                    for (final intakeEntity in widget.intakeList)
-                      LongPressDraggable<IntakeEntity>(
-                        key: ValueKey(intakeEntity.id),
-                        data: intakeEntity,
-                        onDragStarted: () => widget.onItemDragCallback?.call(true),
-                        onDragEnd: (_) => widget.onItemDragCallback?.call(false),
-                        feedback: Material(
-                          color: Colors.transparent,
-                          child: SizedBox(
-                            width: MediaQuery.of(context).size.width,
-                            child: Opacity(
-                              opacity: 0.85,
-                              child: IntakeCard(
-                                key: ValueKey('fb-${intakeEntity.id}'),
-                                intake: intakeEntity,
-                                firstListElement: false,
-                                usesImperialUnits: widget.usesImperialUnits,
-                                sortType: widget.sortType,
-                              ),
+            AnimatedSize(
+              alignment: Alignment.topCenter,
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              child: (!isEmpty && _expanded)
+                  ? Column(
+                      children: [
+                        Divider(
+                          height: 1,
+                          indent: 14,
+                          endIndent: 14,
+                          color: palette.border.withValues(alpha: 0.45),
+                        ),
+                        for (int i = 0; i < widget.intakeList.length; i++) ...[
+                          _buildSwipeableIntakeRow(
+                            context,
+                            widget.intakeList[i],
+                            palette,
+                          ),
+                          if (i < widget.intakeList.length - 1)
+                            Divider(
+                              height: 1,
+                              indent: 66,
+                              endIndent: 14,
+                              color: palette.border.withValues(alpha: 0.35),
                             ),
-                          ),
-                        ),
-                        childWhenDragging: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: Dimens.spacing4),
-                          child: Container(
-                            height: 76,
-                            decoration: BoxDecoration(
-                              color: palette.surfaceMuted,
-                              borderRadius: Dimens.borderRadiusM,
-                              border: Border.all(
-                                color: palette.border,
-                                width: Dimens.hairline,
-                              ),
-                            ),
-                          ),
-                        ),
-                        child: IntakeCard(
-                          key: ValueKey(intakeEntity.id),
-                          intake: intakeEntity,
-                          onItemLongPressed: widget.onItemLongPressedCallback,
-                          onItemTapped: widget.onItemTappedCallback,
-                          onShare: () => _shareIntakes(
-                            [intakeEntity],
-                            title: S.of(context).shareFoodLabel,
-                            fileBaseName: 'food_qr',
-                          ),
-                          firstListElement: false,
-                          usesImperialUnits: widget.usesImperialUnits,
-                          sortType: widget.sortType,
-                        ),
-                      ),
-                  ],
-                );
-              },
+                        ],
+                      ],
+                    )
+                  : const SizedBox(width: double.infinity, height: 0),
             ),
-                    ],
-                  )
-                : const SizedBox.shrink(),
-          ),
-        ],
+          ],
+        ),
       ),
     );
+  }
+
+  Widget _buildSwipeableIntakeRow(
+    BuildContext context,
+    IntakeEntity intake,
+    AppPalette palette,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return ClipRect(
+      child: Dismissible(
+        key: ValueKey('swipe_intake_${intake.id}'),
+        direction: DismissDirection.horizontal,
+        dismissThresholds: const {
+          DismissDirection.startToEnd: 0.28,
+          DismissDirection.endToStart: 0.28,
+        },
+        confirmDismiss: (direction) async {
+          if (direction == DismissDirection.startToEnd) {
+            HapticFeedback.lightImpact();
+            widget.onItemTappedCallback?.call(
+              context,
+              intake,
+              widget.usesImperialUnits,
+            );
+          } else {
+            HapticFeedback.mediumImpact();
+            final ok = await showDialog<bool>(
+              context: context,
+              builder: (_) => const DeleteDialog(),
+            );
+            if (ok == true) {
+              widget.onDeleteIntakeCallback(intake, widget.trackedDayEntity);
+            }
+          }
+          return false;
+        },
+        background: Container(
+          alignment: Alignment.centerLeft,
+          padding: const EdgeInsets.only(left: 20),
+          color: scheme.primary,
+          child: Row(
+            children: [
+              Icon(Icons.edit_outlined, color: scheme.onPrimary, size: 19),
+              const SizedBox(width: 6),
+              Text(
+                '编辑',
+                style: text.labelLarge?.copyWith(
+                  color: scheme.onPrimary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
+        secondaryBackground: Container(
+          alignment: Alignment.centerRight,
+          padding: const EdgeInsets.only(right: 20),
+          color: scheme.error,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              Text(
+                '删除',
+                style: text.labelLarge?.copyWith(
+                  color: scheme.onError,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Icon(
+                Icons.delete_outline_rounded,
+                color: scheme.onError,
+                size: 19,
+              ),
+            ],
+          ),
+        ),
+        child: IntakeCard(
+          key: ValueKey(intake.id),
+          intake: intake,
+          onItemLongPressed: widget.onItemLongPressedCallback,
+          onItemTapped: widget.onItemTappedCallback,
+          firstListElement: false,
+          usesImperialUnits: widget.usesImperialUnits,
+          sortType: widget.sortType,
+          compact: true,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showMealActionsSheet(BuildContext context) async {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = isDark ? AppPalette.dark : AppPalette.light;
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+
+    final selection = await showModalBottomSheet<VerticalListPopupMenuSelections>(
+      context: context,
+      backgroundColor: palette.surface,
+      useSafeArea: true,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetCtx) {
+        Widget actionTile({
+          required VerticalListPopupMenuSelections value,
+          required IconData icon,
+          required Color color,
+          required String title,
+          String? subtitle,
+          bool destructive = false,
+          String? semanticsId,
+        }) {
+          final tile = ListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 20,
+              vertical: 2,
+            ),
+            leading: Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(icon, color: color, size: 20),
+            ),
+            title: Text(
+              title,
+              style: text.bodyLarge?.copyWith(
+                color: destructive ? scheme.error : palette.textStrong,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            subtitle: subtitle != null
+                ? Text(
+                    subtitle,
+                    style: text.bodySmall?.copyWith(color: palette.textMuted),
+                  )
+                : null,
+            onTap: () {
+              HapticFeedback.selectionClick();
+              Navigator.of(sheetCtx).pop(value);
+            },
+          );
+          return semanticsId != null
+              ? Semantics(identifier: semanticsId, child: tile)
+              : tile;
+        }
+
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Text(
+                  '${widget.title}操作',
+                  style: text.titleMedium?.copyWith(
+                    color: palette.textStrong,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (widget.onCopyIntakeCallback != null && totalKcal > 0)
+                actionTile(
+                  value: VerticalListPopupMenuSelections.onCopy,
+                  icon: Icons.copy_all_rounded,
+                  color: scheme.primary,
+                  title: S.of(context).dialogCopyLabel,
+                  subtitle: '将本餐所有食物复制到其他餐次',
+                ),
+              if (totalKcal > 0)
+                actionTile(
+                  value: VerticalListPopupMenuSelections.onShare,
+                  icon: Icons.qr_code_2_rounded,
+                  color: const Color(0xFF5B8DEF),
+                  title: S.of(context).shareMealLabel,
+                  subtitle: '生成二维码分享给好友或对象',
+                ),
+              actionTile(
+                value: VerticalListPopupMenuSelections.onImport,
+                icon: Icons.qr_code_scanner_rounded,
+                color: const Color(0xFF2EA97A),
+                title: S.of(context).importMealLabel,
+              ),
+              actionTile(
+                value: VerticalListPopupMenuSelections.onImportCode,
+                icon: Icons.content_paste_rounded,
+                color: const Color(0xFFF59E0B),
+                title: S.of(context).pasteCodeLabel,
+                semanticsId: 'intake-import-meal-code',
+              ),
+              if (totalKcal > 0) ...[
+                Divider(
+                  height: 16,
+                  indent: 20,
+                  endIndent: 20,
+                  color: palette.border.withValues(alpha: 0.45),
+                ),
+                actionTile(
+                  value: VerticalListPopupMenuSelections.onDelete,
+                  icon: Icons.delete_sweep_outlined,
+                  color: scheme.error,
+                  title: S.of(context).deleteAllLabel,
+                  destructive: true,
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+
+    if (selection == null || !context.mounted) return;
+    final intakes = widget.intakeList;
+    final onDeleteIntake = widget.onDeleteIntakeCallback;
+    final trackedDay = widget.trackedDayEntity;
+    switch (selection) {
+      case VerticalListPopupMenuSelections.onCopy:
+        final copyDialog = CopyDialog(initialValue: widget.addMealType);
+        final selectedMealType = await showDialog<AddMealType>(
+          context: context,
+          builder: (context) => copyDialog,
+        );
+        if (selectedMealType != null) {
+          for (IntakeEntity intake in intakes) {
+            widget.onCopyIntakeCallback!(intake, null, selectedMealType);
+          }
+        }
+      case VerticalListPopupMenuSelections.onDelete:
+        final shouldDeleteIntakes = await showDialog<bool>(
+          context: context,
+          builder: (context) => const DeleteAllDialog(),
+        );
+        if (shouldDeleteIntakes != null) {
+          for (IntakeEntity intake in intakes) {
+            onDeleteIntake(intake, trackedDay);
+          }
+        }
+      case VerticalListPopupMenuSelections.onShare:
+        if (context.mounted) {
+          await _shareIntakes(
+            intakes,
+            title: S.of(context).shareMealLabel,
+            fileBaseName: 'meal_qr',
+          );
+        }
+      case VerticalListPopupMenuSelections.onImport:
+        if (context.mounted) {
+          Navigator.of(context).pushNamed(
+            NavigationOptions.importMealScannerRoute,
+            arguments: ImportMealScannerArguments(
+              widget.addMealType.getIntakeType(),
+              widget.addMealType,
+              widget.day,
+            ),
+          );
+        }
+      case VerticalListPopupMenuSelections.onImportCode:
+        final payload = await showDialog<SharedMealPayload>(
+          context: context,
+          builder: (_) => const SharedMealCodeDialog(),
+        );
+        if (payload != null && context.mounted) {
+          final imported = await SharedMealImporter(
+            context,
+            widget.addMealType.getIntakeType(),
+            widget.addMealType,
+            widget.day,
+          ).importPayload(payload);
+          if (imported && context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(S.of(context).importMealSuccessLabel)),
+            );
+          }
+        }
+    }
   }
 
   Future<void> _shareIntakes(
@@ -611,27 +766,6 @@ class _IntakeVerticalListState extends State<IntakeVerticalList> {
         ),
       ),
     );
-  }
-
-  Future<void> _onItemDropped(IntakeEntity entity) async {
-    // One move under one tracked-day lock (#1317): taken apart, a profile
-    // switch queued during the add could run before the delete, which
-    // would then debit the incoming profile and leave the outgoing one
-    // with the entry in both meals. The refreshes below wait for both,
-    // so Home does not reload with the entry in both meals either.
-    await withTrackedDayLockOnProfile(() async {
-      await _mealDetailBloc.addIntake(context, entity.unit,
-          entity.amount.toString(), widget.addMealType.getIntakeType(),
-          entity.meal, entity.dateTime);
-      await _homeBloc.deleteIntakeItem(entity);
-    });
-
-    // Refresh Home Page
-    locator<HomeBloc>().add(const LoadItemsEvent());
-
-    // Refresh Diary Page
-    locator<DiaryBloc>().add(const LoadDiaryYearEvent());
-    locator<CalendarDayBloc>().add(RefreshCalendarDayEvent());
   }
 }
 

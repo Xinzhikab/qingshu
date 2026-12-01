@@ -71,6 +71,8 @@ class _SetWeeklyWeightGoalDialogState
     switch (widget.bodyWeightUnit) {
       case BodyWeightUnit.kg:
         return _selectedKg;
+      case BodyWeightUnit.jin:
+        return _selectedKg * 2.0;
       case BodyWeightUnit.lb:
         return _selectedKg * 2.20462;
       case BodyWeightUnit.st:
@@ -86,6 +88,9 @@ class _SetWeeklyWeightGoalDialogState
       case BodyWeightUnit.kg:
         final formatted = '$sign${_displayValue.toStringAsFixed(2)}';
         return S.of(context).weeklyWeightGoalKgPerWeek(formatted);
+      case BodyWeightUnit.jin:
+        final formatted = '$sign${_displayValue.toStringAsFixed(1)}';
+        return '$formatted 斤${S.of(context).trendsPerWeekSuffix}';
       case BodyWeightUnit.lb:
         final formatted = '$sign${_displayValue.toStringAsFixed(2)}';
         return S.of(context).weeklyWeightGoalLbsPerWeek(formatted);
@@ -99,6 +104,8 @@ class _SetWeeklyWeightGoalDialogState
     switch (widget.bodyWeightUnit) {
       case BodyWeightUnit.kg:
         return '-1.0 kg';
+      case BodyWeightUnit.jin:
+        return '-2.0 斤';
       case BodyWeightUnit.lb:
         return '-2.2 lbs';
       case BodyWeightUnit.st:
@@ -110,6 +117,8 @@ class _SetWeeklyWeightGoalDialogState
     switch (widget.bodyWeightUnit) {
       case BodyWeightUnit.kg:
         return '+1.0 kg';
+      case BodyWeightUnit.jin:
+        return '+2.0 斤';
       case BodyWeightUnit.lb:
         return '+2.2 lbs';
       case BodyWeightUnit.st:

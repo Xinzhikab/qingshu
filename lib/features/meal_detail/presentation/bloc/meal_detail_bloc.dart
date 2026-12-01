@@ -22,6 +22,7 @@ import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/tracked_day_lock.dart';
 import 'package:opennutritracker/features/add_meal/data/repository/products_repository.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
+import 'package:opennutritracker/features/food_library/data/last_portion_store.dart';
 import 'package:opennutritracker/features/meal_detail/util/hydrate_off_meal.dart';
 import 'package:opennutritracker/features/meal_detail/util/meal_quantity_converter.dart';
 import 'package:opennutritracker/features/supplies/data/supplies_repository.dart';
@@ -216,7 +217,24 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
       }
     });
     unawaited(_refreshCacheForSelectedMeal(meal));
-    unawaited(_autoCheckInSuppliesForLoggedMeal(meal, quantity, unit));
+    final mealKey = LastPortionStore.keyForMeal(meal);
+    final mealNameKey = (meal.name ?? '').trim().isNotEmpty
+        ? 'name:${meal.name!.trim().toLowerCase()}'
+        : null;
+    unawaited(
+      LastPortionStore.save(
+        key: mealKey,
+        amount: quantity,
+        unit: unit,
+        fallbackNameKey: mealNameKey,
+      ),
+    );
+    final now = DateTime.now();
+    final isToday =
+        day.year == now.year && day.month == now.month && day.day == now.day;
+    if (isToday) {
+      unawaited(_autoCheckInSuppliesForLoggedMeal(meal, quantity, unit));
+    }
   }
 
   Future<void> _autoCheckInSuppliesForLoggedMeal(

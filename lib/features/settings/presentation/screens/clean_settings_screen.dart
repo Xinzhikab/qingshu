@@ -12,9 +12,12 @@ import 'package:opennutritracker/core/utils/energy_unit_provider.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/reload_diary_and_trends.dart';
 import 'package:opennutritracker/core/utils/theme_mode_provider.dart';
+import 'package:opennutritracker/features/home/data/pending_meal_photo_store.dart';
 import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 import 'package:opennutritracker/features/profile/presentation/bloc/profile_bloc.dart';
+import 'package:opennutritracker/features/settings/data/app_update_service.dart';
 import 'package:opennutritracker/features/settings/presentation/bloc/settings_bloc.dart';
+import 'package:opennutritracker/features/settings/presentation/widgets/app_update_dialog.dart';
 import 'package:opennutritracker/features/settings/presentation/widgets/export_import_dialog.dart';
 import 'package:opennutritracker/features/webdav/presentation/webdav_sync_page.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -31,14 +34,114 @@ class CleanSettingsScreen extends StatefulWidget {
 }
 
 class _CleanSettingsScreenState extends State<CleanSettingsScreen> {
-  static const _githubUrl = 'https://github.com/Xinzhikab';
+  static const _githubUrl = AppUpdateService.repoUrl;
 
   late final SettingsBloc _settingsBloc;
+  bool _snapLaterEnabled = true;
+  bool _checkingUpdate = false;
+  String _currentVersionLabel = '';
 
   @override
   void initState() {
     super.initState();
     _settingsBloc = locator<SettingsBloc>()..add(LoadSettingsEvent());
+    _loadSnapLaterFlag();
+    _loadCurrentVersion();
+  }
+
+  Future<void> _loadCurrentVersion() async {
+    final ver = await AppUpdateService.getCurrentVersionLabel();
+    if (!mounted) return;
+    setState(() => _currentVersionLabel = ver);
+  }
+
+  Future<void> _checkForUpdates() async {
+    if (_checkingUpdate) return;
+    HapticFeedback.lightImpact();
+    setState(() => _checkingUpdate = true);
+    final result = await AppUpdateService.checkForUpdate();
+    if (!mounted) return;
+    setState(() => _checkingUpdate = false);
+
+    if (result.hasUpdate && result.latest != null) {
+      await showAppUpdateDialog(context, result);
+      return;
+    }
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = isDark ? AppPalette.dark : AppPalette.light;
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final hasError = result.errorMessage != null;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: palette.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(22, 22, 22, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  color: (hasError ? scheme.error : scheme.primary)
+                      .withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(15),
+                ),
+                child: Icon(
+                  hasError
+                      ? Icons.cloud_off_rounded
+                      : Icons.check_circle_outline_rounded,
+                  color: hasError ? scheme.error : scheme.primary,
+                  size: 24,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                hasError ? '检查更新未完成' : '已是最新版本',
+                style: text.titleMedium?.copyWith(
+                  color: palette.textStrong,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                hasError
+                    ? result.errorMessage!
+                    : '当前版本 ${result.currentVersionLabel} 已是最新',
+                textAlign: TextAlign.center,
+                style: text.bodySmall?.copyWith(color: palette.textMuted),
+              ),
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(42),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: const Text('知道了'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _loadSnapLaterFlag() async {
+    final enabled = await PendingMealPhotoStore.isEnabled();
+    if (!mounted) return;
+    setState(() => _snapLaterEnabled = enabled);
   }
 
   Future<void> _openGithub() async {
@@ -176,7 +279,6 @@ class _CleanSettingsScreenState extends State<CleanSettingsScreen> {
           if (state is! SettingsLoadedState) {
             return const Center(child: CircularProgressIndicator());
           }
-          final isLb = state.bodyWeightUnit == BodyWeightUnit.lb;
 
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
@@ -255,24 +357,91 @@ class _CleanSettingsScreenState extends State<CleanSettingsScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                 child: Column(
                   children: [
-                    _UnitRow(
-                      icon: Icons.monitor_weight_outlined,
-                      iconColor: const Color(0xFF45B889),
-                      title: '体重单位',
-                      leftLabel: '千克 kg',
-                      rightLabel: '磅 lb',
-                      rightSelected: isLb,
-                      palette: palette,
-                      scheme: scheme,
-                      onChanged: (toLb) {
-                        HapticFeedback.selectionClick();
-                        _settingsBloc.setBodyWeightUnit(
-                          toLb ? BodyWeightUnit.lb : BodyWeightUnit.kg,
-                        );
-                        locator<ProfileBloc>().add(LoadProfileEvent());
-                        reloadDiaryAndTrends();
-                        _settingsBloc.add(LoadSettingsEvent());
-                      },
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: Row(
+                        children: [
+                          _badge(
+                            Icons.monitor_weight_outlined,
+                            const Color(0xFF45B889),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              '体重单位',
+                              style: text.titleSmall?.copyWith(
+                                color: palette.textStrong,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.all(3),
+                            decoration: BoxDecoration(
+                              color: palette.surfaceMuted,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                for (final (unit, label) in [
+                                  (BodyWeightUnit.kg, '公斤'),
+                                  (BodyWeightUnit.jin, '斤'),
+                                  (BodyWeightUnit.lb, '磅'),
+                                ])
+                                  GestureDetector(
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      _settingsBloc.setBodyWeightUnit(unit);
+                                      locator<ProfileBloc>()
+                                          .add(LoadProfileEvent());
+                                      locator<HomeBloc>()
+                                          .add(const LoadItemsEvent());
+                                      reloadDiaryAndTrends();
+                                      _settingsBloc.add(LoadSettingsEvent());
+                                    },
+                                    child: AnimatedContainer(
+                                      duration:
+                                          const Duration(milliseconds: 160),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 11,
+                                        vertical: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: state.bodyWeightUnit == unit
+                                            ? palette.surface
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(9),
+                                        boxShadow: state.bodyWeightUnit == unit
+                                            ? [
+                                                BoxShadow(
+                                                  color: Colors.black
+                                                      .withValues(alpha: 0.06),
+                                                  blurRadius: 4,
+                                                  offset: const Offset(0, 1),
+                                                ),
+                                              ]
+                                            : null,
+                                      ),
+                                      child: Text(
+                                        label,
+                                        style: text.labelMedium?.copyWith(
+                                          color: state.bodyWeightUnit == unit
+                                              ? scheme.primary
+                                              : palette.textMuted,
+                                          fontWeight:
+                                              state.bodyWeightUnit == unit
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                     Divider(
                       height: 1,
@@ -321,6 +490,32 @@ class _CleanSettingsScreenState extends State<CleanSettingsScreen> {
                         await _settingsBloc.setShowMealMacros(v);
                         _settingsBloc.add(LoadSettingsEvent());
                         locator<HomeBloc>().add(const LoadItemsEvent());
+                      },
+                    ),
+                    Divider(
+                      height: 1,
+                      color: palette.border.withValues(alpha: 0.45),
+                    ),
+                    SwitchListTile.adaptive(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 4,
+                      ),
+                      secondary: _badge(
+                        Icons.photo_camera_back_outlined,
+                        const Color(0xFF5B8DEF),
+                      ),
+                      title: Text('先拍后记（稍后补记）', style: text.titleSmall),
+                      subtitle: Text(
+                        '外出先拍照暂存，有空在首页待补记队列一键补录',
+                        style:
+                            text.bodySmall?.copyWith(color: palette.textMuted),
+                      ),
+                      value: _snapLaterEnabled,
+                      onChanged: (v) async {
+                        HapticFeedback.selectionClick();
+                        setState(() => _snapLaterEnabled = v);
+                        await PendingMealPhotoStore.setEnabled(v);
                       },
                     ),
                   ],
@@ -400,12 +595,36 @@ class _CleanSettingsScreenState extends State<CleanSettingsScreen> {
                 tiles: [
                   ListTile(
                     leading: _badge(
+                      Icons.system_update_rounded,
+                      const Color(0xFF45B889),
+                    ),
+                    title: Text('检查更新', style: text.titleSmall),
+                    subtitle: Text(
+                      _currentVersionLabel.isEmpty
+                          ? '从 GitHub Releases 检查最新 APK'
+                          : '当前版本 $_currentVersionLabel · 从 GitHub Releases 检查',
+                      style: text.bodySmall?.copyWith(color: palette.textMuted),
+                    ),
+                    trailing: _checkingUpdate
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Icon(
+                            Icons.chevron_right_rounded,
+                            color: palette.textMuted,
+                          ),
+                    onTap: _checkForUpdates,
+                  ),
+                  ListTile(
+                    leading: _badge(
                       Icons.info_outline_rounded,
                       const Color(0xFF2BA89C),
                     ),
                     title: Text('关于 轻数', style: text.titleSmall),
                     subtitle: Text(
-                      'Xinzhikab · GitHub 主页与版本说明',
+                      'Xinzhikab/qingshu · GitHub 开源主页',
                       style: text.bodySmall?.copyWith(color: palette.textMuted),
                     ),
                     trailing: Icon(Icons.chevron_right_rounded,

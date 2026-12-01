@@ -67,6 +67,8 @@ class _BodyWeightInputState extends State<BodyWeightInput> {
     switch (widget.unit) {
       case BodyWeightUnit.kg:
         _singleController.text = _trim(kg);
+      case BodyWeightUnit.jin:
+        _singleController.text = _trim(UnitCalc.kgToJin(kg));
       case BodyWeightUnit.lb:
         _singleController.text = _trim(UnitCalc.kgToLbs(kg));
       case BodyWeightUnit.st:
@@ -109,10 +111,12 @@ class _BodyWeightInputState extends State<BodyWeightInput> {
   void _emitSingle(String text) {
     widget.onInputPresenceChanged?.call(text.trim().isNotEmpty);
     final parsed = double.tryParse(text.replaceAll(',', '.'));
-    final kg = ValueValidator.parseWeightInKg(
-      parsed,
-      isImperial: widget.unit == BodyWeightUnit.lb,
-    );
+    final kg = widget.unit == BodyWeightUnit.jin
+        ? ValueValidator.parseJinWeightInKg(parsed)
+        : ValueValidator.parseWeightInKg(
+            parsed,
+            isImperial: widget.unit == BodyWeightUnit.lb,
+          );
     widget.onChangedKg(kg);
   }
 
@@ -136,9 +140,7 @@ class _BodyWeightInputState extends State<BodyWeightInput> {
   }
 
   Widget _buildSingleField(BuildContext context) {
-    final label = widget.unit == BodyWeightUnit.lb
-        ? S.of(context).lbsLabel
-        : S.of(context).kgLabel;
+    final label = widget.unit.getLabel(context);
     return Semantics(
       identifier: '${widget.identifierPrefix}-weight-input',
       child: TextField(

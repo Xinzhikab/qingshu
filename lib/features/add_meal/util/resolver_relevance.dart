@@ -203,6 +203,10 @@ double rankScoreForResolution(
 /// [counted] is true when the item gave a number with no weight to read
 /// it as — `2 Eier`, or `3 serving` — and then a record that cannot
 /// honour it sorts [noPortionsPenalty] lower ([rankScoreForResolution]).
+/// 自定义食物/食谱只有在文本高度匹配（>= 0.85）时才优先置顶；
+/// 模糊弱匹配放回普通池按真实相关性公平竞争，避免「一句话记」被无关自建项误命中。
+const _ownPriorityFloor = 0.85;
+
 List<MealEntity> rankForResolution(
   List<MealEntity> meals,
   String query, {
@@ -214,7 +218,11 @@ List<MealEntity> rankForResolution(
     final isOwn =
         meal.source == MealSourceEntity.custom ||
         meal.source == MealSourceEntity.recipe;
-    (isOwn ? own : rest).add(meal);
+    if (isOwn && scoreMealForResolution(meal, query) >= _ownPriorityFloor) {
+      own.add(meal);
+    } else {
+      rest.add(meal);
+    }
   }
   return [..._sorted(own, query, counted), ..._sorted(rest, query, counted)];
 }

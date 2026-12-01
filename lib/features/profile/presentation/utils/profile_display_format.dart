@@ -42,6 +42,8 @@ String formatBodyWeight(
   switch (unit) {
     case BodyWeightUnit.kg:
       return '${formatProfileWeight(weightKg)} $kgLabel';
+    case BodyWeightUnit.jin:
+      return '${formatProfileWeight(UnitCalc.kgToJin(weightKg))} 斤';
     case BodyWeightUnit.lb:
       return '${formatProfileWeight(UnitCalc.kgToLbs(weightKg))} $lbLabel';
     case BodyWeightUnit.st:

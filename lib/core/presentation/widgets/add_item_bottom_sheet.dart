@@ -75,19 +75,10 @@ class AddItemBottomSheet extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // 主浮层玻璃卡片
+            // 主浮层玻璃卡片（外层透明仅承载阴影，顶部翡翠卡与底部白卡分离，消除顶部圆角白边）
             Container(
               decoration: BoxDecoration(
-                color: isDark
-                    ? const Color(0xFF1A1F1E).withValues(alpha: 0.96)
-                    : Colors.white.withValues(alpha: 0.97),
                 borderRadius: BorderRadius.circular(28),
-                border: Border.all(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.10)
-                      : palette.border,
-                  width: 0.9,
-                ),
                 boxShadow: [
                   BoxShadow(
                     color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.14),
@@ -96,96 +87,105 @@ class AddItemBottomSheet extends StatelessWidget {
                   ),
                 ],
               ),
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // 1. 顶部翡翠绿大卡：扫描食物（AI 视觉识别）
-                  Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      onTap: () {
-                        HapticFeedback.lightImpact();
-                        Navigator.of(context).pop();
-                        Navigator.of(context).pushNamed(
-                          NavigationOptions.bulkAddRoute,
-                          arguments: BulkAddScreenArguments(
-                            targetMealType,
-                            day,
-                            usesImperialUnits,
-                            startWithPhoto: true,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // 1. 顶部翡翠绿大卡：扫描食物（AI 视觉识别）
+                    Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        onTap: () {
+                          HapticFeedback.lightImpact();
+                          Navigator.of(context).pop();
+                          Navigator.of(context).pushNamed(
+                            NavigationOptions.bulkAddRoute,
+                            arguments: BulkAddScreenArguments(
+                              targetMealType,
+                              day,
+                              usesImperialUnits,
+                              startWithPhoto: true,
+                            ),
+                          );
+                        },
+                        child: Ink(
+                          padding: const EdgeInsets.fromLTRB(18, 20, 18, 20),
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: isDark
+                                  ? const [Color(0xFF1F6A51), Color(0xFF174F41)]
+                                  : [scheme.primary, const Color(0xFF1B645A)],
+                            ),
                           ),
-                        );
-                      },
-                      child: Ink(
-                        padding: const EdgeInsets.fromLTRB(18, 20, 18, 20),
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: isDark
-                                ? const [Color(0xFF1F6A51), Color(0xFF174F41)]
-                                : [scheme.primary, const Color(0xFF1B645A)],
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 48,
+                                height: 48,
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.18),
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: const Icon(
+                                  Icons.center_focus_strong_rounded,
+                                  color: Colors.white,
+                                  size: 26,
+                                ),
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '扫描食物',
+                                      style: text.titleLarge?.copyWith(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      'AI 视觉识别，智能估算热量',
+                                      style: text.bodySmall?.copyWith(
+                                        color: Colors.white.withValues(alpha: 0.86),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Container(
+                                width: 38,
+                                height: 38,
+                                decoration: const BoxDecoration(
+                                  color: Colors.white,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: Color(0xFF174F41),
+                                  size: 24,
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 48,
-                              height: 48,
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.18),
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                              child: const Icon(
-                                Icons.center_focus_strong_rounded,
-                                color: Colors.white,
-                                size: 26,
-                              ),
-                            ),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    '扫描食物',
-                                    style: text.titleLarge?.copyWith(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    'AI 视觉识别，智能估算热量',
-                                    style: text.bodySmall?.copyWith(
-                                      color: Colors.white.withValues(alpha: 0.86),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Container(
-                              width: 38,
-                              height: 38,
-                              decoration: const BoxDecoration(
-                                color: Colors.white,
-                                shape: BoxShape.circle,
-                              ),
-                              child: const Icon(
-                                Icons.chevron_right_rounded,
-                                color: Color(0xFF174F41),
-                                size: 24,
-                              ),
-                            ),
-                          ],
                         ),
                       ),
                     ),
-                  ),
 
-                  // 2. 中间三格圆形图标快捷卡：一句话记 / 食物库 / 记录喝水
-                  Padding(
+                    // 2. 下半部白色/深色主体区域
+                    Container(
+                      color: isDark
+                          ? const Color(0xFF1A1F1E).withValues(alpha: 0.96)
+                          : Colors.white.withValues(alpha: 0.97),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          // 中间三格圆形图标快捷卡：一句话记 / 食物库 / 记录喝水
+                          Padding(
                     padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
                     child: Row(
                       children: [
@@ -296,32 +296,10 @@ class AddItemBottomSheet extends StatelessWidget {
                       ],
                     ),
                   ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            // 4. 底部悬浮圆 × 关闭按钮（与底栏 + 对齐）
-            Material(
-              color: isDark
-                  ? const Color(0xFF282E2D)
-                  : Colors.white.withValues(alpha: 0.95),
-              shape: const CircleBorder(),
-              elevation: 4,
-              child: InkWell(
-                customBorder: const CircleBorder(),
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  Navigator.of(context).pop();
-                },
-                child: SizedBox(
-                  width: 52,
-                  height: 52,
-                  child: Icon(
-                    Icons.close_rounded,
-                    size: 24,
-                    color: palette.textStrong,
-                  ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),

@@ -15,6 +15,7 @@ import 'package:opennutritracker/core/utils/demo/unsplash_attribution.dart';
 import 'package:opennutritracker/core/utils/navigation_options.dart';
 import 'package:opennutritracker/features/add_meal/presentation/log_tray.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
+import 'package:opennutritracker/features/food_library/data/last_portion_store.dart';
 import 'package:opennutritracker/features/add_meal/presentation/widgets/favourite_toggle_button.dart';
 import 'package:opennutritracker/features/edit_meal/presentation/edit_meal_screen.dart';
 import 'package:opennutritracker/features/meal_detail/presentation/bloc/meal_detail_bloc.dart';
@@ -154,6 +155,7 @@ class _MealDetailScreenState extends State<MealDetailScreen> {
       // (serving fields + micronutrients) once, in the background; the
       // listener in build() swaps the displayed meal in when it arrives.
       _mealDetailBloc.add(HydrateMealEvent(meal));
+      _restoreLastPortionForMeal();
     }
 
     _mealDetailBloc.add(LoadDailyTotalsEvent(_day));
@@ -167,6 +169,50 @@ class _MealDetailScreenState extends State<MealDetailScreen> {
   /// meals default to 1 serving; otherwise to 100 g/ml (or 1 oz/fl oz in
   /// imperial). Guarded so it only runs while the user hasn't chosen yet, and
   /// re-run after hydration reveals serving values.
+  Future<void> _restoreLastPortionForMeal() async {
+    final key = LastPortionStore.keyForMeal(meal);
+    final nameKey = (meal.name ?? '').trim().isNotEmpty
+        ? 'name:${meal.name!.trim().toLowerCase()}'
+        : null;
+    final rec = await LastPortionStore.load(key, fallbackNameKey: nameKey);
+    if (!mounted || rec == null || _userChangedSelection) return;
+    final allowedUnits = <String>{
+      if (meal.scalableServingQuantity != null)
+        UnitDropdownItem.serving.toString(),
+      if (meal.isLiquid) ...[
+        UnitDropdownItem.ml.toString(),
+        UnitDropdownItem.flOz.toString(),
+      ] else if (meal.isSolid) ...[
+        UnitDropdownItem.g.toString(),
+        UnitDropdownItem.oz.toString(),
+      ] else ...[
+        UnitDropdownItem.gml.toString(),
+        UnitDropdownItem.g.toString(),
+        UnitDropdownItem.ml.toString(),
+        UnitDropdownItem.oz.toString(),
+        UnitDropdownItem.flOz.toString(),
+      ],
+    };
+    if (!allowedUnits.contains(rec.unit)) return;
+    _applyingInitialSelection = true;
+    try {
+      setState(() {
+        _initialUnit = rec.unit;
+        _initialQuantity = rec.formattedAmount;
+        quantityTextController.text = rec.formattedAmount;
+      });
+      _mealDetailBloc.add(
+        UpdateKcalEvent(
+          meal: meal,
+          totalQuantity: rec.formattedAmount,
+          selectedUnit: rec.unit,
+        ),
+      );
+    } finally {
+      _applyingInitialSelection = false;
+    }
+  }
+
   void _applyInitialSelection() {
     // #1126: when the user has opted into raw units in Settings, the
     // scalable-serving branch is skipped so grams/oz (or ml/fl oz)

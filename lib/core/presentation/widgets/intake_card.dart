@@ -29,6 +29,7 @@ class IntakeCard extends StatelessWidget {
   final bool firstListElement;
   final bool usesImperialUnits;
   final DiarySortType? sortType;
+  final bool compact;
 
   const IntakeCard({
     required super.key,
@@ -39,6 +40,7 @@ class IntakeCard extends StatelessWidget {
     required this.firstListElement,
     required this.usesImperialUnits,
     this.sortType,
+    this.compact = false,
   });
 
   @override
@@ -60,6 +62,86 @@ class IntakeCard extends StatelessWidget {
             locale: Localizations.localeOf(context).toString(),
             decimalDigits: 1,
           ).format(macro.$1);
+    if (compact) {
+      return Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onItemTapped != null
+              ? () => onTappedItem(context, usesImperialUnits)
+              : null,
+          onLongPress: onItemLongPressed != null
+              ? () => onLongPressedItem(context)
+              : null,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+            child: Row(
+              children: [
+                _Thumbnail(intake: intake, palette: palette, size: 40),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      AutoSizeText(
+                        intake.meal.name ?? "?",
+                        style: textTheme.titleSmall?.copyWith(
+                          color: palette.textStrong,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        maxLines: 1,
+                        minFontSize: 12,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
+                      MealValueUnitText(
+                        value: intake.amount,
+                        meal: intake.meal,
+                        usesImperialUnits: usesImperialUnits,
+                        textStyle: textTheme.bodySmall?.copyWith(
+                          color: palette.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    if (macro != null)
+                      Text(
+                        '$macroValue ${s.gramUnit} ${macro.$2}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelMedium?.copyWith(
+                          color: palette.textStrong,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    Text(
+                      EnergyDisplay.formatWithUnit(context, intake.totalKcal),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: macro == null
+                          ? textTheme.titleSmall?.copyWith(
+                              color: palette.textStrong,
+                              fontWeight: FontWeight.w700,
+                            )
+                          : textTheme.bodySmall?.copyWith(
+                              color: palette.textMuted,
+                            ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     return Padding(
       padding: const EdgeInsets.symmetric(
         horizontal: Dimens.spacing16,
@@ -182,8 +264,13 @@ class IntakeCard extends StatelessWidget {
 class _Thumbnail extends StatelessWidget {
   final IntakeEntity intake;
   final AppPalette palette;
+  final double size;
 
-  const _Thumbnail({required this.intake, required this.palette});
+  const _Thumbnail({
+    required this.intake,
+    required this.palette,
+    this.size = IntakeCard.thumbSize,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -202,10 +289,10 @@ class _Thumbnail extends StatelessWidget {
       content = _fallback();
     }
     return ClipRRect(
-      borderRadius: BorderRadius.circular(Dimens.radiusS),
+      borderRadius: BorderRadius.circular(size <= 42 ? 11 : Dimens.radiusS),
       child: SizedBox(
-        width: IntakeCard.thumbSize,
-        height: IntakeCard.thumbSize,
+        width: size,
+        height: size,
         child: content,
       ),
     );
@@ -213,7 +300,11 @@ class _Thumbnail extends StatelessWidget {
 
   Widget _fallback() => Container(
         color: palette.surfaceMuted,
-        child: Icon(Icons.restaurant_rounded, color: palette.textMuted, size: 24),
+        child: Icon(
+          Icons.restaurant_rounded,
+          color: palette.textMuted,
+          size: size <= 42 ? 19 : 24,
+        ),
       );
 }
 

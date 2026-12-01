@@ -69,6 +69,14 @@ class UnitCalc {
     return double.parse((lbs / 2.20462).toStringAsFixed(2));
   }
 
+  static double kgToJin(double kg) {
+    return double.parse((kg * 2.0).toStringAsFixed(1));
+  }
+
+  static double jinToKg(double jin) {
+    return double.parse((jin / 2.0).toStringAsFixed(2));
+  }
+
   /// Splits a kilogram weight into whole stones and the remaining pounds for
   /// the UK-style "11 st 5.2 lb" display and input. Pounds keep two decimals,
   /// mirroring [lbsToKg], and a value that rounds up to a full 14 lb rolls

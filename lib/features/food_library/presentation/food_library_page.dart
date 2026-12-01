@@ -11,6 +11,7 @@ import 'package:opennutritracker/core/utils/meal_type_suggester.dart';
 import 'package:opennutritracker/core/utils/navigation_options.dart';
 import 'package:opennutritracker/core/utils/reload_diary_and_trends.dart';
 import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
+import 'package:opennutritracker/features/food_library/data/last_portion_store.dart';
 import 'package:opennutritracker/features/food_library/data/nutrition_label_ai_service.dart';
 import 'package:opennutritracker/features/food_library/presentation/edit_custom_food_page.dart';
 import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
@@ -47,6 +48,7 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
   ];
 
   final _searchCtrl = TextEditingController();
+  final _searchFocus = FocusNode();
   String _filterKey = 'custom';
   List<FoodLibraryItem> _items = const [];
   Set<String> _favIds = const {};
@@ -62,6 +64,7 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
 
   @override
   void dispose() {
+    _searchFocus.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -182,6 +185,9 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
 
   Future<void> _openLogFoodSheet(FoodLibraryItem item) async {
     HapticFeedback.lightImpact();
+    // 打开记录面板前先彻底收起搜索框焦点，避免关闭后输入法自动弹起
+    _searchFocus.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -194,6 +200,13 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
             widget.initialMealType ?? MealTypeSuggester.suggestFromTime(DateTime.now()),
       ),
     );
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _searchFocus.unfocus();
+        FocusManager.instance.primaryFocus?.unfocus();
+      }
+    });
   }
 
   Future<void> _toggleFav(FoodLibraryItem item) async {
@@ -271,6 +284,7 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
             padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
             child: TextField(
               controller: _searchCtrl,
+              focusNode: _searchFocus,
               onChanged: (_) => _reload(),
               decoration: InputDecoration(
                 hintText: '搜索食物、补给品或品牌（如 蛋白粉、鸡胸肉、拿铁）',
@@ -573,6 +587,8 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
   late double _grams;
   late final TextEditingController _ctrl;
   bool _saving = false;
+  bool _userEdited = false;
+  String? _lastPortionHint;
 
   @override
   void initState() {
@@ -584,6 +600,22 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
           ? _grams.round().toString()
           : _grams.toStringAsFixed(1),
     );
+    _restoreLastPortion();
+  }
+
+  Future<void> _restoreLastPortion() async {
+    final rec = await LastPortionStore.load(
+      LastPortionStore.keyForLibraryItem(widget.item),
+      fallbackNameKey: LastPortionStore.nameKeyForLibraryItem(widget.item),
+    );
+    if (!mounted || rec == null || _userEdited) return;
+    if (rec.unit == widget.item.baseUnit && rec.amount > 0) {
+      setState(() {
+        _grams = rec.amount;
+        _ctrl.text = rec.formattedAmount;
+        _lastPortionHint = '已预填上次份量 ${rec.formattedAmount}${rec.unit}';
+      });
+    }
   }
 
   @override
@@ -658,6 +690,27 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                         '每 100$unit：${widget.item.kcal100.round()} 千卡 · 蛋 ${widget.item.protein100.toStringAsFixed(1)}g · 碳 ${widget.item.carbs100.toStringAsFixed(1)}g · 脂 ${widget.item.fat100.toStringAsFixed(1)}g',
                         style: text.labelSmall?.copyWith(color: palette.textMuted),
                       ),
+                      if (_lastPortionHint != null) ...[
+                        const SizedBox(height: 5),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.primary.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                          child: Text(
+                            _lastPortionHint!,
+                            style: text.labelSmall?.copyWith(
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 10.5,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -735,6 +788,7 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                           onSelected: (_) {
                             HapticFeedback.selectionClick();
                             setState(() {
+                              _userEdited = true;
                               _grams = g;
                               _ctrl.text = g == g.roundToDouble()
                                   ? g.round().toString()
@@ -752,6 +806,7 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                     onSelected: (_) {
                       HapticFeedback.selectionClick();
                       setState(() {
+                        _userEdited = true;
                         _grams = s.grams;
                         _ctrl.text = s.grams == s.grams.roundToDouble()
                             ? s.grams.round().toString()
@@ -766,6 +821,7 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                     onSelected: (_) {
                       HapticFeedback.selectionClick();
                       setState(() {
+                        _userEdited = true;
                         _grams = g.toDouble();
                         _ctrl.text = '$g';
                       });
