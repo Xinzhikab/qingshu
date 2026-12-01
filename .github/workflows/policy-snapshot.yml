@@ -47,7 +47,6 @@ name: Privacy policy snapshot
 
 on:
   workflow_dispatch:
-      - '.github/workflows/policy-snapshot.yml'
 
 permissions:
   contents: read
