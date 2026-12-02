@@ -9,6 +9,7 @@ class SuppliesRepository {
 
   /// 任意位置（含食物库/食谱自动打卡）修改库存后递增，驱动日用页即时刷新。
   static final ValueNotifier<int> revision = ValueNotifier<int>(0);
+  static List<SupplyItem>? _memoryCache;
 
   Box<String>? _box;
 
@@ -75,11 +76,13 @@ class SuppliesRepository {
         await _box!.put(item.id, item.toJson());
       }
       await _box!.put(_seededKey, '1');
+      _memoryCache = null;
     }
     return _box!;
   }
 
   Future<List<SupplyItem>> loadAll() async {
+    if (_memoryCache != null) return List<SupplyItem>.of(_memoryCache!);
     final box = await _openBox();
     final items = <SupplyItem>[];
     for (final key in box.keys) {
@@ -90,18 +93,21 @@ class SuppliesRepository {
       }
     }
     items.sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
+    _memoryCache = List<SupplyItem>.unmodifiable(items);
     return items;
   }
 
   Future<void> upsert(SupplyItem item) async {
     final box = await _openBox();
     await box.put(item.id, item.toJson());
+    _memoryCache = null;
     revision.value++;
   }
 
   Future<void> delete(String id) async {
     final box = await _openBox();
     await box.delete(id);
+    _memoryCache = null;
     revision.value++;
   }
 
@@ -111,6 +117,7 @@ class SuppliesRepository {
       final updated = ordered[i].copyWith(sortOrder: i);
       await box.put(updated.id, updated.toJson());
     }
+    _memoryCache = null;
     revision.value++;
   }
 
@@ -122,41 +129,22 @@ class SuppliesRepository {
   }) async {
     final raw = mealName?.trim() ?? '';
     if (raw.length < 2) return;
-    final mealNorm = _normalize(raw);
-    if (mealNorm.length < 2) return;
 
     final repo = SuppliesRepository();
     final items = await repo.loadAll();
     if (items.isEmpty) return;
 
+    final targets = SupplyItem.selectAutoCheckInTargets(items, raw);
+    if (targets.isEmpty) return;
+
     final todayKey = SupplyItem.todayDateKey();
-    final unitLower = unit.trim().toLowerCase();
-
-    for (final item in items) {
-      final supNorm = _normalize(item.name);
-      if (supNorm.length < 2) continue;
-      final matched = mealNorm == supNorm ||
-          mealNorm.contains(supNorm) ||
-          supNorm.contains(mealNorm);
-      if (!matched) continue;
-
-      final sameUnit = item.unit.trim().toLowerCase() == unitLower && amount > 0;
-      final delta = sameUnit ? amount : item.consumePerUse;
-      // 按单次消耗换算本次打卡次数（例如每次 2 片、记录 2 片 = 1 次；记录 4 片 = 2 次）
-      final checkIncrement = (sameUnit && item.consumePerUse > 0)
-          ? (amount / item.consumePerUse).round().clamp(1, 99)
-          : 1;
-      final nextChecked = item.checkedTodayFor(todayKey) + checkIncrement;
-      final updated = item.copyWith(
-        consumedQuantity: item.consumedQuantity + delta,
-        lastCheckDateKey: todayKey,
-        checkedCountToday: nextChecked,
+    for (final item in targets) {
+      final updated = item.applyAutoCheckIn(
+        amount: amount,
+        unit: unit,
+        todayKey: todayKey,
       );
       await repo.upsert(updated);
     }
   }
-
-  static String _normalize(String s) => s
-      .toLowerCase()
-      .replaceAll(RegExp(r'\([^)]*\)|（[^）]*）|\s+'), '');
 }

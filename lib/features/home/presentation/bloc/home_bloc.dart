@@ -109,42 +109,63 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
       final showMealMacros = configData.showMealMacros;
       final showActivityTracking = configData.showActivityTracking;
 
-      final breakfastIntakeList = await _getIntakeUsecase
-          .getBreakfastIntakeByDay(
-            targetDay,
-            dayStartOffsetHours: dayStartOffsetHours,
-            dayStartOffsetMinutes: dayStartOffsetMinutes,
-          );
+      // 并行读取当日四餐、运动、喝水与用户资料，避免 7 次串行 await 拖慢首页刷新
+      final (
+        breakfastIntakeList,
+        lunchIntakeList,
+        dinnerIntakeList,
+        snackIntakeList,
+        userActivities,
+        waterIntakes,
+        user,
+      ) = await (
+        _getIntakeUsecase.getBreakfastIntakeByDay(
+          targetDay,
+          dayStartOffsetHours: dayStartOffsetHours,
+          dayStartOffsetMinutes: dayStartOffsetMinutes,
+        ),
+        _getIntakeUsecase.getLunchIntakeByDay(
+          targetDay,
+          dayStartOffsetHours: dayStartOffsetHours,
+          dayStartOffsetMinutes: dayStartOffsetMinutes,
+        ),
+        _getIntakeUsecase.getDinnerIntakeByDay(
+          targetDay,
+          dayStartOffsetHours: dayStartOffsetHours,
+          dayStartOffsetMinutes: dayStartOffsetMinutes,
+        ),
+        _getIntakeUsecase.getSnackIntakeByDay(
+          targetDay,
+          dayStartOffsetHours: dayStartOffsetHours,
+          dayStartOffsetMinutes: dayStartOffsetMinutes,
+        ),
+        _getUserActivityUsecase.getUserActivityByDay(
+          targetDay,
+          dayStartOffsetHours: dayStartOffsetHours,
+          dayStartOffsetMinutes: dayStartOffsetMinutes,
+        ),
+        _getWaterIntakeUsecase.getEntriesForDay(
+          targetDay,
+          dayStartOffsetTotalMinutes: configData.dayStartOffsetTotalMinutes,
+        ),
+        _getUserUsecase.getUserData(),
+      ).wait;
+
       final totalBreakfastKcal = getTotalKcal(breakfastIntakeList);
       final totalBreakfastCarbs = getTotalCarbs(breakfastIntakeList);
       final totalBreakfastFats = getTotalFats(breakfastIntakeList);
       final totalBreakfastProteins = getTotalProteins(breakfastIntakeList);
 
-      final lunchIntakeList = await _getIntakeUsecase.getLunchIntakeByDay(
-        targetDay,
-        dayStartOffsetHours: dayStartOffsetHours,
-        dayStartOffsetMinutes: dayStartOffsetMinutes,
-      );
       final totalLunchKcal = getTotalKcal(lunchIntakeList);
       final totalLunchCarbs = getTotalCarbs(lunchIntakeList);
       final totalLunchFats = getTotalFats(lunchIntakeList);
       final totalLunchProteins = getTotalProteins(lunchIntakeList);
 
-      final dinnerIntakeList = await _getIntakeUsecase.getDinnerIntakeByDay(
-        targetDay,
-        dayStartOffsetHours: dayStartOffsetHours,
-        dayStartOffsetMinutes: dayStartOffsetMinutes,
-      );
       final totalDinnerKcal = getTotalKcal(dinnerIntakeList);
       final totalDinnerCarbs = getTotalCarbs(dinnerIntakeList);
       final totalDinnerFats = getTotalFats(dinnerIntakeList);
       final totalDinnerProteins = getTotalProteins(dinnerIntakeList);
 
-      final snackIntakeList = await _getIntakeUsecase.getSnackIntakeByDay(
-        targetDay,
-        dayStartOffsetHours: dayStartOffsetHours,
-        dayStartOffsetMinutes: dayStartOffsetMinutes,
-      );
       final totalSnackKcal = getTotalKcal(snackIntakeList);
       final totalSnackCarbs = getTotalCarbs(snackIntakeList);
       final totalSnackFats = getTotalFats(snackIntakeList);
@@ -171,11 +192,6 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
           totalDinnerProteins +
           totalSnackProteins;
 
-      final userActivities = await _getUserActivityUsecase.getUserActivityByDay(
-        targetDay,
-        dayStartOffsetHours: dayStartOffsetHours,
-        dayStartOffsetMinutes: dayStartOffsetMinutes,
-      );
       final workoutMultiplier = configData.healthWorkoutKcalMultiplier ?? 0.5;
       final totalKcalActivities = userActivities
           .map(
@@ -186,30 +202,21 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
           .toList()
           .sum;
 
-      final waterIntakes = await _getWaterIntakeUsecase.getEntriesForDay(
-        targetDay,
-        dayStartOffsetTotalMinutes: configData.dayStartOffsetTotalMinutes,
-      );
       final totalWaterMl = waterIntakes
           .map((entry) => entry.amountMl)
           .fold<int>(0, (sum, ml) => sum + ml);
 
-      final user = await _getUserUsecase.getUserData();
       // 每日基础热量预算（不含运动补偿），用于统一换算三大营养素目标
       final baseKcalBudget = await _getKcalGoalUsecase.getKcalGoal(
         userEntity: user,
         totalKcalActivitiesParam: 0,
       );
       final totalKcalGoal = baseKcalBudget + totalKcalActivities;
-      final totalCarbsGoal = await _getMacroGoalUsecase.getCarbsGoal(
-        baseKcalBudget,
-      );
-      final totalFatsGoal = await _getMacroGoalUsecase.getFatsGoal(
-        baseKcalBudget,
-      );
-      final totalProteinsGoal = await _getMacroGoalUsecase.getProteinsGoal(
-        baseKcalBudget,
-      );
+      final (totalCarbsGoal, totalFatsGoal, totalProteinsGoal) = await (
+        _getMacroGoalUsecase.getCarbsGoal(baseKcalBudget),
+        _getMacroGoalUsecase.getFatsGoal(baseKcalBudget),
+        _getMacroGoalUsecase.getProteinsGoal(baseKcalBudget),
+      ).wait;
 
       // 读取近 35 天每日已吃占比，驱动首页顶部日期条「水杯水位式」热量进度
       final fillRatios = <String, double>{};

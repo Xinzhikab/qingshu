@@ -602,9 +602,9 @@ class MealEntity extends Equatable {
     } else if (value is int) {
       parsedValue = value.toDouble();
     } else if (value is String) {
-      value.replaceAll(RegExp("mg|g|kg|ml|cl|l| "), ""); // TODO extract
+      final cleaned = value.replaceAll(RegExp("mg|g|kg|ml|cl|l| "), "");
       final doubleParsed =
-          double.tryParse(value) ?? int.tryParse(value)?.toDouble();
+          double.tryParse(cleaned) ?? int.tryParse(cleaned)?.toDouble();
       parsedValue = doubleParsed;
     }
     return parsedValue;

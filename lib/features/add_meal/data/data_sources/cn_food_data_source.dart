@@ -557,11 +557,57 @@ class CnFoodDataSource {
     ),
   ];
 
+  static const int _maskStaple = 1 << 0;
+  static const int _maskProtein = 1 << 1;
+  static const int _maskVeggie = 1 << 2;
+  static const int _maskDrink = 1 << 3;
+
+  static int _computeFilterMask(String category) {
+    var mask = 0;
+    if (_containsAny(category, const ['谷', '薯', '主食', '面', '米', '豆'])) {
+      mask |= _maskStaple;
+    }
+    if (_containsAny(category, const ['肉', '禽', '蛋', '奶', '乳', '鱼', '虾', '水产'])) {
+      mask |= _maskProtein;
+    }
+    if (_containsAny(category, const ['菜', '果', '菌', '藻', '蔬'])) {
+      mask |= _maskVeggie;
+    }
+    if (_containsAny(category, const ['饮', '茶', '零食', '坚果', '甜', '小吃'])) {
+      mask |= _maskDrink;
+    }
+    return mask;
+  }
+
+  static _CnFoodEntry _buildEntry(FoodLibraryItem item) {
+    final nameLower = item.name.toLowerCase();
+    final baseName = nameLower.replaceFirst(_aliasSuffixPattern, '').trim();
+    final categoryLower =
+        '${item.category} ${item.brand ?? ''} ${item.timingTag ?? ''}'
+            .toLowerCase();
+    return _CnFoodEntry(
+      nameLower: nameLower,
+      baseName: baseName,
+      categoryLower: categoryLower,
+      nameCodeUnits: nameLower.codeUnits,
+      filterMask: _computeFilterMask(item.category),
+      item: item,
+      meal: item.toMealEntity(),
+    );
+  }
+
+  static final List<_CnFoodEntry> _builtInSupplementEntries =
+      builtInSupplements.map(_buildEntry).toList(growable: false);
+  static final List<_CnFoodEntry> _builtInFruitEntries =
+      builtInCommonFruits.map(_buildEntry).toList(growable: false);
+
   List<_CnFoodEntry>? _assetEntries;
+  Map<int, List<int>> _assetCharIndex = const {};
   Future<List<_CnFoodEntry>>? _loadingAsset;
   Box<String>? _customBox;
   Box<bool>? _favBox;
   List<FoodLibraryItem>? _customCache;
+  List<_CnFoodEntry>? _customEntryCache;
   Set<String>? _favIdsCache;
 
   Future<List<_CnFoodEntry>> _ensureAssetLoaded() {
@@ -630,16 +676,25 @@ class CnFoodDataSource {
     }
   }
 
+  Future<List<_CnFoodEntry>> _getCustomEntries() async {
+    if (_customEntryCache != null) return _customEntryCache!;
+    final items = await getCustomFoods();
+    _customEntryCache = items.map(_buildEntry).toList(growable: false);
+    return _customEntryCache!;
+  }
+
   Future<void> upsertCustomFood(FoodLibraryItem item) async {
     final box = await _openCustomBox();
     await box.put(item.id, jsonEncode(item.toMap()));
     _customCache = null;
+    _customEntryCache = null;
   }
 
   Future<void> deleteCustomFood(String id) async {
     final box = await _openCustomBox();
     await box.delete(id);
     _customCache = null;
+    _customEntryCache = null;
   }
 
   Future<List<_CnFoodEntry>> _loadFromAsset() async {
@@ -647,6 +702,7 @@ class CnFoodDataSource {
       final raw = await rootBundle.loadString(_assetPath);
       final list = jsonDecode(raw) as List<dynamic>;
       final parsed = <_CnFoodEntry>[];
+      final charIndex = <int, List<int>>{};
       for (final item in list) {
         if (item is! Map<String, dynamic>) continue;
         final id = (item['id'] ?? '').toString();
@@ -663,21 +719,89 @@ class CnFoodDataSource {
           carbs100: (item['ch'] as num?)?.toDouble() ?? 0.0,
           isCurated: id.startsWith('cn_cur_'),
         );
-        parsed.add(
-          _CnFoodEntry(
-            nameLower: name.toLowerCase(),
-            categoryLower: category.toLowerCase(),
-            item: foodItem,
-            meal: foodItem.toMealEntity(),
-          ),
-        );
+        final idx = parsed.length;
+        final entry = _buildEntry(foodItem);
+        parsed.add(entry);
+
+        final seenChars = <int>{};
+        for (final u in entry.nameCodeUnits) {
+          if (seenChars.add(u)) {
+            (charIndex[u] ??= <int>[]).add(idx);
+          }
+        }
+        for (final u in entry.categoryLower.codeUnits) {
+          if (seenChars.add(u)) {
+            (charIndex[u] ??= <int>[]).add(idx);
+          }
+        }
       }
       _assetEntries = parsed;
+      _assetCharIndex = charIndex;
       return parsed;
     } catch (_) {
       _assetEntries = const [];
+      _assetCharIndex = const {};
       return const [];
     }
+  }
+
+  /// 利用倒排字符索引，将 1,676 条内置食物的全表扫描缩减为极小候选集（数学无损超集）。
+  List<int>? _candidateAssetIndices(List<int> qUnits) {
+    if (qUnits.isEmpty) return null;
+    List<int>? smallest;
+    List<int>? secondSmallest;
+    for (var i = 0; i < qUnits.length; i++) {
+      final posting = _assetCharIndex[qUnits[i]];
+      if (posting == null) return const [];
+      if (smallest == null || posting.length < smallest.length) {
+        secondSmallest = smallest;
+        smallest = posting;
+      } else if (secondSmallest == null ||
+          (!identical(posting, smallest) &&
+              posting.length < secondSmallest.length)) {
+        secondSmallest = posting;
+      }
+    }
+    if (smallest == null) return const [];
+    if (secondSmallest == null || identical(smallest, secondSmallest)) {
+      return smallest;
+    }
+    final merged = <int>[];
+    var i = 0;
+    var j = 0;
+    while (i < smallest.length && j < secondSmallest.length) {
+      final a = smallest[i];
+      final b = secondSmallest[j];
+      if (a == b) {
+        merged.add(a);
+        i++;
+        j++;
+      } else if (a < b) {
+        i++;
+      } else {
+        j++;
+      }
+    }
+    return merged;
+  }
+
+  static bool _matchFilterEntry(
+    _CnFoodEntry entry,
+    String filterKey,
+    Set<String> favs,
+  ) {
+    final item = entry.item;
+    return switch (filterKey) {
+      'favorite' => favs.contains(item.id),
+      'custom' => item.isUserCustom,
+      'supplement' => item.isSupplement || item.category == '补给品',
+      'curated' => item.isCurated || item.isUserCustom,
+      'staple' => (entry.filterMask & _maskStaple) != 0,
+      'protein' => (entry.filterMask & _maskProtein) != 0,
+      'veggie' => (entry.filterMask & _maskVeggie) != 0,
+      'drink' => (entry.filterMask & _maskDrink) != 0,
+      _ => true,
+    };
   }
 
   /// 食物库页面检索与分类浏览：常用收藏 & 自建食物优先置顶。
@@ -686,88 +810,76 @@ class CnFoodDataSource {
     String filterKey = 'all',
     int limit = 100,
   }) async {
-    final customs = await getCustomFoods();
+    final customEntries = await _getCustomEntries();
     final assets = await _ensureAssetLoaded();
     final favs = await getFavoriteIds();
     final q = query.trim().toLowerCase();
 
-    bool matchFilter(FoodLibraryItem item) {
-      return switch (filterKey) {
-        'favorite' => favs.contains(item.id),
-        'custom' => item.isUserCustom,
-        'supplement' => item.isSupplement || item.category == '补给品',
-        'curated' => item.isCurated || item.isUserCustom,
-        'staple' => _containsAny(item.category, const ['谷', '薯', '主食', '面', '米', '豆']),
-        'protein' => _containsAny(item.category, const ['肉', '禽', '蛋', '奶', '乳', '鱼', '虾', '水产']),
-        'veggie' => _containsAny(item.category, const ['菜', '果', '菌', '藻', '蔬']),
-        'drink' => _containsAny(item.category, const ['饮', '茶', '零食', '坚果', '甜', '小吃']),
-        _ => true,
-      };
-    }
-
-    final allSupplements = [
-      ...customs.where((c) => c.isSupplement || c.category == '补给品'),
-      ...builtInSupplements,
-    ];
-
     if (q.isEmpty) {
       if (filterKey == 'supplement') {
+        final allSupplements = [
+          ...customEntries
+              .where((c) => c.item.isSupplement || c.item.category == '补给品')
+              .map((c) => c.item),
+          ...builtInSupplements,
+        ];
         return allSupplements.take(limit).toList();
       }
       final result = <FoodLibraryItem>[];
       final seen = <String>{};
-      void addIfMatch(FoodLibraryItem item) {
+      void addIfMatch(_CnFoodEntry entry) {
         if (result.length >= limit) return;
-        if (!seen.contains(item.id) && matchFilter(item)) {
-          seen.add(item.id);
-          result.add(item);
+        if (!seen.contains(entry.item.id) &&
+            _matchFilterEntry(entry, filterKey, favs)) {
+          seen.add(entry.item.id);
+          result.add(entry.item);
         }
       }
 
       // 1. 收藏置顶
-      for (final c in customs) {
-        if (favs.contains(c.id)) addIfMatch(c);
+      for (final c in customEntries) {
+        if (favs.contains(c.item.id)) addIfMatch(c);
       }
-      for (final s in builtInSupplements) {
-        if (favs.contains(s.id)) addIfMatch(s);
+      for (final s in _builtInSupplementEntries) {
+        if (favs.contains(s.item.id)) addIfMatch(s);
       }
-      for (final f in builtInCommonFruits) {
-        if (favs.contains(f.id)) addIfMatch(f);
+      for (final f in _builtInFruitEntries) {
+        if (favs.contains(f.item.id)) addIfMatch(f);
       }
       for (final e in assets) {
-        if (favs.contains(e.item.id)) addIfMatch(e.item);
+        if (favs.contains(e.item.id)) addIfMatch(e);
       }
       // 2. 自建食物
-      for (final c in customs) {
+      for (final c in customEntries) {
         addIfMatch(c);
       }
       // 3. 补给品 + 精选水果 + 精选常见中餐
       if (filterKey != 'custom') {
-        for (final s in builtInSupplements) {
+        for (final s in _builtInSupplementEntries) {
           addIfMatch(s);
         }
-        for (final f in builtInCommonFruits) {
+        for (final f in _builtInFruitEntries) {
           addIfMatch(f);
         }
         for (final e in assets) {
-          if (e.item.isCurated) addIfMatch(e.item);
+          if (e.item.isCurated) addIfMatch(e);
         }
         for (final e in assets) {
-          if (!e.item.isCurated) addIfMatch(e.item);
+          if (!e.item.isCurated) addIfMatch(e);
         }
       }
       return result;
     }
 
     final scored = <({FoodLibraryItem item, int score})>[];
-    final qChars = q.replaceAll(RegExp(r'\s+'), '').runes.toList();
+    final qCompact = q.replaceAll(RegExp(r'\s+'), '');
+    final qUnits = qCompact.codeUnits;
 
-    void scoreCandidate(FoodLibraryItem item) {
-      if (!matchFilter(item)) return;
-      final nameLower = item.name.toLowerCase();
-      final catLower = '${item.category} ${item.brand ?? ''} ${item.timingTag ?? ''}'.toLowerCase();
-      int score = _scoreQuery(nameLower, catLower, q, qChars);
+    void scoreEntry(_CnFoodEntry entry) {
+      if (!_matchFilterEntry(entry, filterKey, favs)) return;
+      var score = _scoreQueryEntry(entry, q, qUnits);
       if (score > 0) {
+        final item = entry.item;
         if (favs.contains(item.id)) score += 20;
         if (item.isUserCustom) score += 30;
         if (item.isSupplement) score += 15;
@@ -776,18 +888,25 @@ class CnFoodDataSource {
       }
     }
 
-    for (final c in customs) {
-      scoreCandidate(c);
+    for (final c in customEntries) {
+      scoreEntry(c);
     }
     if (filterKey != 'custom') {
-      for (final s in builtInSupplements) {
-        scoreCandidate(s);
+      for (final s in _builtInSupplementEntries) {
+        scoreEntry(s);
       }
-      for (final f in builtInCommonFruits) {
-        scoreCandidate(f);
+      for (final f in _builtInFruitEntries) {
+        scoreEntry(f);
       }
-      for (final e in assets) {
-        scoreCandidate(e.item);
+      final candidateIds = _candidateAssetIndices(qUnits);
+      if (candidateIds != null) {
+        for (var i = 0; i < candidateIds.length; i++) {
+          scoreEntry(assets[candidateIds[i]]);
+        }
+      } else {
+        for (final e in assets) {
+          scoreEntry(e);
+        }
       }
     }
 
@@ -799,53 +918,50 @@ class CnFoodDataSource {
   Future<List<MealEntity>> search(String query, {int limit = 25}) async {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return const [];
-    final customs = await getCustomFoods();
+    final customEntries = await _getCustomEntries();
     final entries = await _ensureAssetLoaded();
 
     final scored = <({MealEntity meal, int score})>[];
-    final qChars = q.replaceAll(RegExp(r'\s+'), '').runes.toList();
+    final qUnits = q.replaceAll(RegExp(r'\s+'), '').codeUnits;
 
-    for (final c in customs) {
-      final score = _scoreQuery(
-        c.name.toLowerCase(),
-        '${c.category} ${c.brand ?? ''}'.toLowerCase(),
-        q,
-        qChars,
-      );
+    for (final c in customEntries) {
+      final score = _scoreQueryEntry(c, q, qUnits);
       if (score > 0) {
-        scored.add((meal: c.toMealEntity(), score: score + 30));
+        scored.add((meal: c.meal, score: score + 30));
       }
     }
 
-    for (final s in builtInSupplements) {
-      final score = _scoreQuery(
-        s.name.toLowerCase(),
-        '${s.category} ${s.timingTag ?? ''}'.toLowerCase(),
-        q,
-        qChars,
-      );
+    for (final s in _builtInSupplementEntries) {
+      final score = _scoreQueryEntry(s, q, qUnits);
       if (score > 0) {
-        scored.add((meal: s.toMealEntity(), score: score + 18));
+        scored.add((meal: s.meal, score: score + 18));
       }
     }
 
-    for (final f in builtInCommonFruits) {
-      final score = _scoreQuery(
-        f.name.toLowerCase(),
-        f.category.toLowerCase(),
-        q,
-        qChars,
-      );
+    for (final f in _builtInFruitEntries) {
+      final score = _scoreQueryEntry(f, q, qUnits);
       if (score > 0) {
-        scored.add((meal: f.toMealEntity(), score: score + 18));
+        scored.add((meal: f.meal, score: score + 18));
       }
     }
 
-    for (final e in entries) {
-      int score = _scoreQuery(e.nameLower, e.categoryLower, q, qChars);
-      if (score > 0) {
-        if (e.item.isCurated) score += 12;
-        scored.add((meal: e.meal, score: score));
+    final candidateIds = _candidateAssetIndices(qUnits);
+    if (candidateIds != null) {
+      for (var i = 0; i < candidateIds.length; i++) {
+        final e = entries[candidateIds[i]];
+        var score = _scoreQueryEntry(e, q, qUnits);
+        if (score > 0) {
+          if (e.item.isCurated) score += 12;
+          scored.add((meal: e.meal, score: score));
+        }
+      }
+    } else {
+      for (final e in entries) {
+        var score = _scoreQueryEntry(e, q, qUnits);
+        if (score > 0) {
+          if (e.item.isCurated) score += 12;
+          scored.add((meal: e.meal, score: score));
+        }
       }
     }
 
@@ -862,29 +978,37 @@ class CnFoodDataSource {
 
   static final _aliasSuffixPattern = RegExp(r'[（(\[［].*$');
 
-  static int _scoreQuery(
-    String nameLower,
-    String categoryLower,
+  static int _scoreQueryEntry(
+    _CnFoodEntry entry,
     String q,
-    List<int> qChars,
+    List<int> qUnits,
   ) {
+    final nameLower = entry.nameLower;
     if (nameLower == q) return 140;
-    final baseName = nameLower.replaceFirst(_aliasSuffixPattern, '').trim();
-    if (baseName == q) return 125;
+    if (entry.baseName == q) return 125;
     if (nameLower.startsWith(q)) {
       return 100 - (nameLower.length - q.length).clamp(0, 20);
     }
     if (nameLower.contains(q)) {
       return 72 - (nameLower.length - q.length).clamp(0, 20);
     }
-    if (categoryLower.contains(q)) return 45;
-    if (qChars.length >= 2) {
-      // 按顺序子序列匹配，避免无关词组零散命中
-      int pos = 0;
-      for (final r in qChars) {
-        final idx = nameLower.indexOf(String.fromCharCode(r), pos);
-        if (idx == -1) return 0;
-        pos = idx + 1;
+    if (entry.categoryLower.contains(q)) return 45;
+    if (qUnits.length >= 2) {
+      // 按顺序子序列匹配，直接比较 UTF-16 codeUnits 避免循环内 String.fromCharCode 分配
+      final targetUnits = entry.nameCodeUnits;
+      var pos = 0;
+      for (var i = 0; i < qUnits.length; i++) {
+        final wanted = qUnits[i];
+        var found = false;
+        while (pos < targetUnits.length) {
+          if (targetUnits[pos] == wanted) {
+            pos++;
+            found = true;
+            break;
+          }
+          pos++;
+        }
+        if (!found) return 0;
       }
       return 48 - nameLower.length.clamp(0, 15);
     }
@@ -894,13 +1018,19 @@ class CnFoodDataSource {
 
 class _CnFoodEntry {
   final String nameLower;
+  final String baseName;
   final String categoryLower;
+  final List<int> nameCodeUnits;
+  final int filterMask;
   final FoodLibraryItem item;
   final MealEntity meal;
 
   const _CnFoodEntry({
     required this.nameLower,
+    required this.baseName,
     required this.categoryLower,
+    required this.nameCodeUnits,
+    required this.filterMask,
     required this.item,
     required this.meal,
   });

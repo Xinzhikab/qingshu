@@ -46,12 +46,78 @@ class SupplyItem {
   int checkedTodayFor(String todayKey) =>
       lastCheckDateKey == todayKey ? checkedCountToday : 0;
 
-  bool isDoneTodayFor(String todayKey) => checkedTodayFor(todayKey) >= usesPerDay;
+  /// 当日完成判定：至少需要每日目标 ≥ 1 且今日打卡次数达到目标，避免 usesPerDay <= 0 时未打卡却误判已完成。
+  bool isDoneTodayFor(String todayKey) =>
+      usesPerDay > 0 && checkedTodayFor(todayKey) >= usesPerDay;
 
   int? get estimatedDaysLeft {
     final dailyUse = consumePerUse * usesPerDay;
-    if (dailyUse <= 0) return null;
+    if (dailyUse <= 0 || !remainingQuantity.isFinite) return null;
     return (remainingQuantity / dailyUse).floor();
+  }
+
+  static final _normPattern = RegExp(r'\([^)]*\)|（[^）]*）|\s+');
+
+  /// 标准化名称（小写、去括号规格与空白），供日用品自动打卡匹配复用。
+  static String normalizeName(String s) =>
+      s.toLowerCase().replaceAll(_normPattern, '');
+
+  /// 纯函数：从日用品列表中选择与本次饮食记录 [mealName] 自动联动打卡的目标项。
+  /// 规则：
+  /// 1. 存在标准化后完全同名的项时，只返回精确匹配项（绝不误伤更长名称的复合产品，
+  ///    如吃「维生素D3」绝不误打卡「维生素D3钙片」）；
+  /// 2. 无精确匹配时，仅允许「食物名包含日用品名」（如「XX品牌乳清蛋白粉」匹配「乳清蛋白粉」），
+  ///    禁止反向子串匹配，且仅返回名称最长、最具体的一条。
+  static List<SupplyItem> selectAutoCheckInTargets(
+    List<SupplyItem> items,
+    String? mealName,
+  ) {
+    final raw = mealName?.trim() ?? '';
+    if (raw.length < 2 || items.isEmpty) return const [];
+    final mealNorm = normalizeName(raw);
+    if (mealNorm.length < 2) return const [];
+
+    final exactMatches = <SupplyItem>[];
+    for (final item in items) {
+      final supNorm = normalizeName(item.name);
+      if (supNorm.length >= 2 && supNorm == mealNorm) {
+        exactMatches.add(item);
+      }
+    }
+    if (exactMatches.isNotEmpty) return exactMatches;
+
+    SupplyItem? best;
+    var bestLen = 0;
+    for (final item in items) {
+      final supNorm = normalizeName(item.name);
+      if (supNorm.length < 2) continue;
+      if (mealNorm.contains(supNorm) && supNorm.length > bestLen) {
+        best = item;
+        bestLen = supNorm.length;
+      }
+    }
+    return best != null ? [best] : const [];
+  }
+
+  /// 纯函数：计算自动打卡后的新库存状态（按单次消耗换算本次打卡次数）。
+  SupplyItem applyAutoCheckIn({
+    required double amount,
+    required String unit,
+    required String todayKey,
+  }) {
+    final sameUnit =
+        this.unit.trim().toLowerCase() == unit.trim().toLowerCase() &&
+        amount > 0;
+    final delta = sameUnit ? amount : consumePerUse;
+    final checkIncrement = (sameUnit && consumePerUse > 0)
+        ? (amount / consumePerUse).round().clamp(1, 99)
+        : 1;
+    final nextChecked = checkedTodayFor(todayKey) + checkIncrement;
+    return copyWith(
+      consumedQuantity: consumedQuantity + delta,
+      lastCheckDateKey: todayKey,
+      checkedCountToday: nextChecked,
+    );
   }
 
   SupplyItem copyWith({

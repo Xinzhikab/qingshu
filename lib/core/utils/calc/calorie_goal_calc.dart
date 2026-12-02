@@ -48,9 +48,9 @@ class CalorieGoalCalc {
       taperEnabled: caloriesTaperEnabled,
     );
     final tdee = getTdee(userEntity);
-    // 减脂模式安全底线：系统自动缺口不低于基础代谢 BMR（避免过度节食；用户仍可通过手动预算覆盖）
+    // 减脂/负缺口安全底线：只要系统自动缺口为负，就不低于基础代谢 BMR（避免过度节食；用户仍可通过手动预算覆盖）
     var autoTarget = tdee + adjustment;
-    if (userEntity.goal == UserWeightGoalEntity.loseWeight && adjustment < 0) {
+    if (adjustment < 0) {
       final bmr = TDEECalc.getBmrMifflinStJeor(userEntity);
       if (autoTarget < bmr) {
         autoTarget = bmr;

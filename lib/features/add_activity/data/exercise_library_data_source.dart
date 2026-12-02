@@ -147,6 +147,156 @@ class ExerciseLibraryItem {
   }
 }
 
+/// 预构建的倒排字符索引与部位分桶，将 1,324 动作的每次按键检索从全表扫描降为 O(命中数)。
+class ExerciseSearchIndex {
+  final List<_IndexedExercise> _entries;
+  final Map<String, List<int>> _byBodyPart;
+  final Map<int, List<int>> _charIndex;
+
+  ExerciseSearchIndex._(this._entries, this._byBodyPart, this._charIndex);
+
+  factory ExerciseSearchIndex.build(List<ExerciseLibraryItem> items) {
+    final entries = <_IndexedExercise>[];
+    final byBodyPart = <String, List<int>>{};
+    final charIndex = <int, List<int>>{};
+
+    for (var i = 0; i < items.length; i++) {
+      final item = items[i];
+      final nameZhLower = item.nameZh.toLowerCase();
+      final nameEnLower = item.name.toLowerCase();
+      final metaLower =
+          '${item.bodyPartZh}\u0000${item.targetZh}\u0000${item.equipmentZh}'
+              .toLowerCase();
+      final stepsLower = item.stepsZh.join('\u0000').toLowerCase();
+
+      entries.add(
+        _IndexedExercise(
+          item: item,
+          nameZhLower: nameZhLower,
+          nameEnLower: nameEnLower,
+          metaLower: metaLower,
+          stepsLower: stepsLower,
+        ),
+      );
+      (byBodyPart[item.bodyPartCode] ??= <int>[]).add(i);
+
+      final seenChars = <int>{};
+      void addChars(String s) {
+        final units = s.codeUnits;
+        for (var j = 0; j < units.length; j++) {
+          final u = units[j];
+          if (u != 0 && seenChars.add(u)) {
+            (charIndex[u] ??= <int>[]).add(i);
+          }
+        }
+      }
+
+      addChars(nameZhLower);
+      addChars(nameEnLower);
+      addChars(metaLower);
+      addChars(stepsLower);
+    }
+
+    return ExerciseSearchIndex._(entries, byBodyPart, charIndex);
+  }
+
+  List<ExerciseLibraryItem> search({
+    String query = '',
+    String bodyPartCode = 'all',
+    int limit = 120,
+  }) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) {
+      if (bodyPartCode == 'all') {
+        final end = limit < _entries.length ? limit : _entries.length;
+        return [for (var i = 0; i < end; i++) _entries[i].item];
+      }
+      final bucket = _byBodyPart[bodyPartCode];
+      if (bucket == null || bucket.isEmpty) return const [];
+      final end = limit < bucket.length ? limit : bucket.length;
+      return [for (var i = 0; i < end; i++) _entries[bucket[i]].item];
+    }
+
+    // 利用倒排字符表：若查询中任意字符不存在于任何动作文本中，直接 O(1) 返回空
+    final qUnits = q.codeUnits;
+    List<int>? smallest;
+    List<int>? secondSmallest;
+    for (var i = 0; i < qUnits.length; i++) {
+      final posting = _charIndex[qUnits[i]];
+      if (posting == null) return const [];
+      if (smallest == null || posting.length < smallest.length) {
+        secondSmallest = smallest;
+        smallest = posting;
+      } else if (secondSmallest == null ||
+          (posting != smallest && posting.length < secondSmallest.length)) {
+        secondSmallest = posting;
+      }
+    }
+
+    var candidates = smallest!;
+    if (secondSmallest != null && !identical(smallest, secondSmallest)) {
+      candidates = _intersectSorted(candidates, secondSmallest);
+      if (candidates.isEmpty) return const [];
+    }
+    if (bodyPartCode != 'all') {
+      final bucket = _byBodyPart[bodyPartCode];
+      if (bucket == null || bucket.isEmpty) return const [];
+      candidates = _intersectSorted(candidates, bucket);
+      if (candidates.isEmpty) return const [];
+    }
+
+    final primary = <ExerciseLibraryItem>[];
+    final secondary = <ExerciseLibraryItem>[];
+    for (var k = 0; k < candidates.length; k++) {
+      final entry = _entries[candidates[k]];
+      if (entry.nameZhLower.contains(q) || entry.nameEnLower.contains(q)) {
+        primary.add(entry.item);
+        if (primary.length >= limit) return primary;
+      } else if (entry.metaLower.contains(q) || entry.stepsLower.contains(q)) {
+        secondary.add(entry.item);
+      }
+    }
+    if (primary.length >= limit) return primary.take(limit).toList();
+    return [...primary, ...secondary.take(limit - primary.length)];
+  }
+
+  static List<int> _intersectSorted(List<int> a, List<int> b) {
+    final result = <int>[];
+    var i = 0;
+    var j = 0;
+    while (i < a.length && j < b.length) {
+      final va = a[i];
+      final vb = b[j];
+      if (va == vb) {
+        result.add(va);
+        i++;
+        j++;
+      } else if (va < vb) {
+        i++;
+      } else {
+        j++;
+      }
+    }
+    return result;
+  }
+}
+
+class _IndexedExercise {
+  final ExerciseLibraryItem item;
+  final String nameZhLower;
+  final String nameEnLower;
+  final String metaLower;
+  final String stepsLower;
+
+  const _IndexedExercise({
+    required this.item,
+    required this.nameZhLower,
+    required this.nameEnLower,
+    required this.metaLower,
+    required this.stepsLower,
+  });
+}
+
 class ExerciseLibraryDataSource {
   ExerciseLibraryDataSource._();
   static final ExerciseLibraryDataSource instance =
@@ -219,15 +369,18 @@ class ExerciseLibraryDataSource {
   };
 
   List<ExerciseLibraryItem>? _cache;
+  ExerciseSearchIndex? _index;
 
   Future<List<ExerciseLibraryItem>> loadAll() async {
     if (_cache != null) return _cache!;
     final raw = await rootBundle.loadString('assets/data/exercises_zh.json');
     final decoded = jsonDecode(raw) as List<dynamic>;
-    _cache = decoded
+    final list = decoded
         .map((e) => ExerciseLibraryItem.fromJson(e as Map<String, dynamic>))
         .toList(growable: false);
-    return _cache!;
+    _cache = list;
+    _index = ExerciseSearchIndex.build(list);
+    return list;
   }
 
   Future<List<ExerciseLibraryItem>> search({
@@ -235,30 +388,11 @@ class ExerciseLibraryDataSource {
     String bodyPartCode = 'all',
     int limit = 120,
   }) async {
-    final all = await loadAll();
-    final q = query.trim().toLowerCase();
-    final primary = <ExerciseLibraryItem>[];
-    final secondary = <ExerciseLibraryItem>[];
-    for (final item in all) {
-      if (bodyPartCode != 'all' && item.bodyPartCode != bodyPartCode) {
-        continue;
-      }
-      if (q.isEmpty) {
-        primary.add(item);
-        if (primary.length >= limit) break;
-      } else {
-        if (item.nameZh.toLowerCase().contains(q) ||
-            item.name.toLowerCase().contains(q)) {
-          primary.add(item);
-        } else if (item.bodyPartZh.contains(q) ||
-            item.targetZh.contains(q) ||
-            item.equipmentZh.contains(q) ||
-            item.stepsZh.any((s) => s.toLowerCase().contains(q))) {
-          secondary.add(item);
-        }
-      }
-    }
-    if (primary.length >= limit) return primary.take(limit).toList();
-    return [...primary, ...secondary.take(limit - primary.length)];
+    await loadAll();
+    return _index!.search(
+      query: query,
+      bodyPartCode: bodyPartCode,
+      limit: limit,
+    );
   }
 }
