@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Java 21
         uses: actions/setup-java@v4
@@ -57,14 +59,47 @@ jobs:
       - name: Build arm64-v8a Release APK
         run: flutter build apk --flavor develop --release --split-per-abi
 
-      - name: Rename release APK
+      - name: Rename release APK & generate notes
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
           if [ -z "$TAG_NAME" ] || [ "$TAG_NAME" = "main" ]; then
             TAG_NAME="v$(grep '^version:' pubspec.yaml | sed 's/version: //' | cut -d'+' -f1)"
           fi
           mkdir -p release-assets
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-develop-release.apk "release-assets/qingshu-${TAG_NAME}-arm64.apk"
+          APK_FILE="release-assets/qingshu-${TAG_NAME}-arm64.apk"
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-develop-release.apk "$APK_FILE"
+          APK_BYTES=$(stat -c%s "$APK_FILE")
+          APK_MB=$(awk "BEGIN {printf \"%.1f\", $APK_BYTES / 1048576}")
+
+          PREV_TAG=$(git tag --sort=-v:refname | grep -E '^v[0-9]' | grep -vx "$TAG_NAME" | head -n 1 || true)
+          if [ -n "$PREV_TAG" ]; then
+            CHANGES=$(git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"- %s")
+            COMPARE_LINE="**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG_NAME}"
+          else
+            CHANGES=$(git log -n 10 --no-merges --pretty=format:"- %s")
+            COMPARE_LINE="**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/commits/${TAG_NAME}"
+          fi
+          if [ -z "$CHANGES" ]; then
+            CHANGES="- 常规优化与问题修复"
+          fi
+
+          cat > release-assets/release_notes.md <<EOF
+          ## 轻数 ${TAG_NAME}
+
+          基于 OpenNutriTracker 深度定制的热量与运动记录应用「轻数」。
+
+          ### ✨ 本次更新
+
+          ${CHANGES}
+
+          ### 📥 下载与安装
+
+          - 下载下方 **qingshu-${TAG_NAME}-arm64.apk**（${APK_MB} MB，适用于 \`arm64-v8a\` 架构，即绝大多数安卓手机）
+          - 本包签名与历史版本一致，可直接**覆盖安装**，无需卸载旧版
+
+          ${COMPARE_LINE}
+          EOF
+
           echo "RELEASE_TAG=${TAG_NAME}" >> "$GITHUB_ENV"
 
       - name: Publish GitHub Release
@@ -72,7 +107,7 @@ jobs:
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: 轻数 ${{ env.RELEASE_TAG }}
-          generate_release_notes: true
+          body_path: release-assets/release_notes.md
           make_latest: true
           files: |
             release-assets/*.apk
