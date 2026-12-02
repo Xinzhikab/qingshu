@@ -1,8 +1,31 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
+
+/// 应用内 APK 下载取消令牌。
+class ApkDownloadCancelToken {
+  bool _cancelled = false;
+  http.Client? _client;
+
+  bool get isCancelled => _cancelled;
+
+  void _attach(http.Client client) {
+    _client = client;
+  }
+
+  void cancel() {
+    _cancelled = true;
+    try {
+      _client?.close();
+    } catch (_) {}
+  }
+}
 
 /// GitHub Release 信息模型（参考开源 Flutter/Android 应用标准更新方案）。
 class AppReleaseInfo {
@@ -102,9 +125,117 @@ class AppUpdateService {
     await box.put(_lastAutoCheckDayKey, _todayKey());
   }
 
+  static const MethodChannel _installerChannel =
+      MethodChannel('com.qingshu.app/apk_installer');
+
   /// 为国内网络提供可选加速下载链接（GitHub 原链同样保留）。
   static String buildAcceleratedUrl(String rawUrl) =>
       'https://gh-proxy.com/$rawUrl';
+
+  /// 应用内流式下载 APK 至缓存目录 `apk_updates/`，实时回调进度并支持取消。
+  static Future<String> downloadApk({
+    required String url,
+    required String fileName,
+    int? expectedBytes,
+    ApkDownloadCancelToken? cancelToken,
+    required void Function(int receivedBytes, int totalBytes) onProgress,
+  }) async {
+    final cacheDir = await getTemporaryDirectory();
+    final updateDir = Directory('${cacheDir.path}/apk_updates');
+    if (!await updateDir.exists()) {
+      await updateDir.create(recursive: true);
+    }
+
+    // 清理旧版本缓存 APK，避免长期占用手机空间
+    try {
+      await for (final entity in updateDir.list()) {
+        if (entity is File && entity.path.toLowerCase().endsWith('.apk')) {
+          await entity.delete();
+        }
+      }
+    } catch (_) {}
+
+    final safeName = fileName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    final targetPath =
+        '${updateDir.path}/${safeName.endsWith('.apk') ? safeName : '$safeName.apk'}';
+    final file = File(targetPath);
+
+    final client = http.Client();
+    cancelToken?._attach(client);
+    IOSink? sink;
+
+    try {
+      final request = http.Request('GET', Uri.parse(url))
+        ..headers['User-Agent'] = 'qingshu-android-app';
+      final response = await client
+          .send(request)
+          .timeout(const Duration(seconds: 25));
+
+      if (response.statusCode != 200) {
+        throw HttpException('下载失败（HTTP ${response.statusCode}）');
+      }
+
+      final totalBytes =
+          (response.contentLength != null && response.contentLength! > 0)
+              ? response.contentLength!
+              : (expectedBytes ?? 0);
+
+      sink = file.openWrite();
+      var received = 0;
+      var lastEmitMs = 0;
+      onProgress(0, totalBytes);
+
+      await for (final chunk in response.stream) {
+        if (cancelToken?.isCancelled == true) {
+          throw const _DownloadCancelledException();
+        }
+        sink.add(chunk);
+        received += chunk.length;
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (nowMs - lastEmitMs >= 80 || (totalBytes > 0 && received >= totalBytes)) {
+          lastEmitMs = nowMs;
+          onProgress(received, totalBytes);
+        }
+      }
+
+      await sink.flush();
+      await sink.close();
+      sink = null;
+
+      if (cancelToken?.isCancelled == true) {
+        throw const _DownloadCancelledException();
+      }
+      if (!await file.exists() || await file.length() <= 0) {
+        throw const FileSystemException('下载的安装包为空');
+      }
+      onProgress(received, totalBytes > 0 ? totalBytes : received);
+      return targetPath;
+    } catch (e) {
+      try {
+        await sink?.close();
+      } catch (_) {}
+      try {
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+      rethrow;
+    } finally {
+      client.close();
+    }
+  }
+
+  /// 调用 Android 原生 FileProvider + 系统安装器直接安装已下载的 APK。
+  /// 返回值：`'ok'` | `'need_permission'` | `'file_missing'` | `'error'`。
+  static Future<String> installApk(String filePath) async {
+    try {
+      final res = await _installerChannel.invokeMethod<String>(
+        'installApk',
+        {'path': filePath},
+      );
+      return res ?? 'error';
+    } catch (_) {
+      return 'error';
+    }
+  }
 
   static Future<String> getCurrentVersionLabel() async {
     final info = await PackageInfo.fromPlatform();
@@ -244,4 +375,8 @@ class AppUpdateService {
     }
     return false;
   }
+}
+
+class _DownloadCancelledException implements Exception {
+  const _DownloadCancelledException();
 }

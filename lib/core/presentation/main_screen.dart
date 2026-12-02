@@ -30,6 +30,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   int _selectedPageIndex = 0;
   bool _isDemoData = false;
   bool _checkingHealthRationale = false;
+  final List<bool> _visitedTabs = [true, false, false, false];
 
   late List<Widget> _bodyPages;
   late List<PreferredSizeWidget> _appbarPages;
@@ -173,7 +174,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               Expanded(
                 child: IndexedStack(
                   index: _selectedPageIndex,
-                  children: _bodyPages,
+                  children: [
+                    for (var i = 0; i < _bodyPages.length; i++)
+                      _visitedTabs[i] ? _bodyPages[i] : const SizedBox.shrink(),
+                  ],
                 ),
               ),
             ],
@@ -281,7 +285,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   void _selectTab(int index) {
     if (index == _selectedPageIndex) return;
     HapticFeedback.selectionClick();
-    setState(() => _selectedPageIndex = index);
+    setState(() {
+      _visitedTabs[index] = true;
+      _selectedPageIndex = index;
+    });
   }
 }
 
