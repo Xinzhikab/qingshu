@@ -40,14 +40,14 @@ TextTheme appTextTheme(AppPalette p) {
 /// Builds the friendly-flat [ThemeData] for a palette. Component themes carry
 /// the rounded shapes and flat surfaces so the look propagates app-wide; depth
 /// lives in the [AppCard] widget rather than in heavy elevation here.
-ThemeData buildAppTheme(AppPalette p) {
+ThemeData buildAppTheme(AppPalette p, {bool hasWallpaper = false}) {
   final scheme = p.colorScheme;
   final text = appTextTheme(p);
   const pill = StadiumBorder();
   return ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
-    scaffoldBackgroundColor: p.canvas,
+    scaffoldBackgroundColor: hasWallpaper ? Colors.transparent : p.canvas,
     textTheme: text,
     splashFactory: InkSparkle.splashFactory,
     cardTheme: CardThemeData(
@@ -61,7 +61,7 @@ ThemeData buildAppTheme(AppPalette p) {
       margin: EdgeInsets.zero,
     ),
     appBarTheme: AppBarThemeData(
-      backgroundColor: p.canvas,
+      backgroundColor: hasWallpaper ? Colors.transparent : p.canvas,
       surfaceTintColor: Colors.transparent,
       foregroundColor: p.textStrong,
       elevation: 0,
@@ -181,15 +181,59 @@ ThemeData buildAppTheme(AppPalette p) {
         borderRadius: BorderRadius.vertical(top: Radius.circular(Dimens.radiusXL)),
       ),
     ),
-    pageTransitionsTheme: const PageTransitionsTheme(
+    // 开启壁纸时使用透明背景转场，避免 FadeForwardsPageTransitionsBuilder 默认用
+    // 不透明 colorScheme.surface 铺底导致返回/跳转动画期间壁纸突然消失。
+    pageTransitionsTheme: PageTransitionsTheme(
       builders: {
-        TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
-        TargetPlatform.linux: FadeForwardsPageTransitionsBuilder(),
-        TargetPlatform.windows: FadeForwardsPageTransitionsBuilder(),
-        TargetPlatform.fuchsia: FadeForwardsPageTransitionsBuilder(),
-        TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-        TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.android: hasWallpaper
+            ? const _WallpaperSafePageTransitionsBuilder()
+            : const FadeForwardsPageTransitionsBuilder(),
+        TargetPlatform.linux: const FadeForwardsPageTransitionsBuilder(),
+        TargetPlatform.windows: const FadeForwardsPageTransitionsBuilder(),
+        TargetPlatform.fuchsia: const FadeForwardsPageTransitionsBuilder(),
+        TargetPlatform.iOS: hasWallpaper
+            ? const _WallpaperSafePageTransitionsBuilder()
+            : const CupertinoPageTransitionsBuilder(),
+        TargetPlatform.macOS: const CupertinoPageTransitionsBuilder(),
       },
     ),
   );
+}
+
+/// 透明安全的平滑路由转场：不铺设任何不透明底色，确保底层固定壁纸在进/退页期间始终连续可见。
+class _WallpaperSafePageTransitionsBuilder extends PageTransitionsBuilder {
+  const _WallpaperSafePageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final enterCurve = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    final exitCurve = CurvedAnimation(
+      parent: secondaryAnimation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    return FadeTransition(
+      opacity: enterCurve,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0.06, 0.0),
+          end: Offset.zero,
+        ).animate(enterCurve),
+        child: FadeTransition(
+          opacity: Tween<double>(begin: 1.0, end: 0.0).animate(exitCurve),
+          child: child,
+        ),
+      ),
+    );
+  }
 }

@@ -12,11 +12,13 @@ import 'package:opennutritracker/core/utils/energy_unit_provider.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/reload_diary_and_trends.dart';
 import 'package:opennutritracker/core/utils/theme_mode_provider.dart';
+import 'package:opennutritracker/core/utils/wallpaper_provider.dart';
 import 'package:opennutritracker/features/home/data/pending_meal_photo_store.dart';
 import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 import 'package:opennutritracker/features/profile/presentation/bloc/profile_bloc.dart';
 import 'package:opennutritracker/features/settings/data/app_update_service.dart';
 import 'package:opennutritracker/features/settings/presentation/bloc/settings_bloc.dart';
+import 'package:opennutritracker/features/settings/presentation/screens/wallpaper_settings_screen.dart';
 import 'package:opennutritracker/features/settings/presentation/widgets/app_update_dialog.dart';
 import 'package:opennutritracker/features/settings/presentation/widgets/export_import_dialog.dart';
 import 'package:opennutritracker/features/webdav/presentation/webdav_sync_page.dart';
@@ -346,6 +348,69 @@ class _CleanSettingsScreenState extends State<CleanSettingsScreen> {
                     ),
                   ],
                 ),
+              ),
+              const SizedBox(height: 10),
+              // 个性化固定壁纸与毛玻璃入口
+              Builder(
+                builder: (context) {
+                  final wp = context.watch<WallpaperProvider>();
+                  final cfg = wp.config;
+                  final statusText = cfg.hasWallpaper
+                      ? '已开启 · 背景模糊 ${cfg.wallpaperBlur.round()} · 毛玻璃 ${cfg.glassBlur.round()}'
+                      : '自定义相册壁纸、背景模糊与卡片毛玻璃';
+                  return AppCard(
+                    borderRadius: 20,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    onTap: () {
+                      HapticFeedback.lightImpact();
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const WallpaperSettingsScreen(),
+                        ),
+                      );
+                    },
+                    child: Row(
+                      children: [
+                        _badge(
+                          Icons.wallpaper_rounded,
+                          const Color(0xFF8E6CEF),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '个性化壁纸与毛玻璃',
+                                style: text.titleSmall?.copyWith(
+                                  color: palette.textStrong,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                statusText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: text.bodySmall?.copyWith(
+                                  color: palette.textMuted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          color: palette.textMuted,
+                        ),
+                      ],
+                    ),
+                  );
+                },
               ),
               const SizedBox(height: 20),
 

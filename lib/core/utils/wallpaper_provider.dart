@@ -1,0 +1,262 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:hive_ce_flutter/hive_flutter.dart';
+import 'package:path_provider/path_provider.dart';
+
+/// 内置氛围渐变壁纸预设（零网络依赖，开箱即享毛玻璃效果）。
+class WallpaperPreset {
+  final String id;
+  final String name;
+  final List<Color> lightColors;
+  final List<Color> darkColors;
+  final Color accentGlow;
+
+  const WallpaperPreset({
+    required this.id,
+    required this.name,
+    required this.lightColors,
+    required this.darkColors,
+    required this.accentGlow,
+  });
+
+  static const List<WallpaperPreset> all = [
+    WallpaperPreset(
+      id: 'aurora_teal',
+      name: '晨雾青岚',
+      lightColors: [Color(0xFFD9F3EA), Color(0xFFE7F0FD), Color(0xFFF6F2FA)],
+      darkColors: [Color(0xFF0A2622), Color(0xFF0F202D), Color(0xFF141824)],
+      accentGlow: Color(0xFF2CC896),
+    ),
+    WallpaperPreset(
+      id: 'sunset_peach',
+      name: '暮光暖橘',
+      lightColors: [Color(0xFFFFE4D6), Color(0xFFFFF0DB), Color(0xFFFCE3EC)],
+      darkColors: [Color(0xFF2D1917), Color(0xFF2A1D24), Color(0xFF181622)],
+      accentGlow: Color(0xFFFF8F5A),
+    ),
+    WallpaperPreset(
+      id: 'midnight_ocean',
+      name: '深海极光',
+      lightColors: [Color(0xFFD6E6FF), Color(0xFFDCF6F3), Color(0xFFEAE3FF)],
+      darkColors: [Color(0xFF0B1930), Color(0xFF0C2632), Color(0xFF1A1432)],
+      accentGlow: Color(0xFF4BA3FF),
+    ),
+    WallpaperPreset(
+      id: 'sakura_mist',
+      name: '樱落云霞',
+      lightColors: [Color(0xFFFDE2EC), Color(0xFFF3E8FF), Color(0xFFE6F4FF)],
+      darkColors: [Color(0xFF2A1624), Color(0xFF1E172E), Color(0xFF141C2B)],
+      accentGlow: Color(0xFFF48FB1),
+    ),
+  ];
+
+  static WallpaperPreset? byId(String? id) {
+    if (id == null || id.isEmpty) return null;
+    for (final p in all) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
+}
+
+/// 壁纸与毛玻璃全局配置。
+class WallpaperConfig {
+  final String? imagePath;
+  final String? presetId;
+  final double wallpaperBlur; // 0.0 ~ 30.0（固定背景模糊，GPU 纹理缓存）
+  final double glassBlur; // 0.0 ~ 24.0（卡片/底栏毛玻璃 BackdropFilter）
+  final double cardOpacity; // 0.25 ~ 0.95（玻璃卡片不透明度）
+  final double overlayOpacity; // 0.0 ~ 0.70（背景柔光/暗角遮罩深浅）
+  final int imageVersion;
+
+  const WallpaperConfig({
+    this.imagePath,
+    this.presetId,
+    this.wallpaperBlur = 6.0,
+    this.glassBlur = 14.0,
+    this.cardOpacity = 0.72,
+    this.overlayOpacity = 0.16,
+    this.imageVersion = 0,
+  });
+
+  bool get hasCustomImage => imagePath != null && imagePath!.isNotEmpty;
+  bool get hasPreset => WallpaperPreset.byId(presetId) != null;
+  bool get hasWallpaper => hasCustomImage || hasPreset;
+
+  WallpaperConfig copyWith({
+    String? imagePath,
+    bool clearImagePath = false,
+    String? presetId,
+    bool clearPresetId = false,
+    double? wallpaperBlur,
+    double? glassBlur,
+    double? cardOpacity,
+    double? overlayOpacity,
+    int? imageVersion,
+  }) {
+    return WallpaperConfig(
+      imagePath: clearImagePath ? null : (imagePath ?? this.imagePath),
+      presetId: clearPresetId ? null : (presetId ?? this.presetId),
+      wallpaperBlur:
+          (wallpaperBlur ?? this.wallpaperBlur).clamp(0.0, 30.0),
+      glassBlur: (glassBlur ?? this.glassBlur).clamp(0.0, 24.0),
+      cardOpacity: (cardOpacity ?? this.cardOpacity).clamp(0.25, 0.95),
+      overlayOpacity:
+          (overlayOpacity ?? this.overlayOpacity).clamp(0.0, 0.70),
+      imageVersion: imageVersion ?? this.imageVersion,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'imagePath': imagePath,
+        'presetId': presetId,
+        'wallpaperBlur': wallpaperBlur,
+        'glassBlur': glassBlur,
+        'cardOpacity': cardOpacity,
+        'overlayOpacity': overlayOpacity,
+        'imageVersion': imageVersion,
+      };
+
+  factory WallpaperConfig.fromMap(Map<String, dynamic> map) => WallpaperConfig(
+        imagePath: map['imagePath'] as String?,
+        presetId: map['presetId'] as String?,
+        wallpaperBlur:
+            ((map['wallpaperBlur'] as num?)?.toDouble() ?? 6.0).clamp(0.0, 30.0),
+        glassBlur:
+            ((map['glassBlur'] as num?)?.toDouble() ?? 14.0).clamp(0.0, 24.0),
+        cardOpacity:
+            ((map['cardOpacity'] as num?)?.toDouble() ?? 0.72).clamp(0.25, 0.95),
+        overlayOpacity:
+            ((map['overlayOpacity'] as num?)?.toDouble() ?? 0.16).clamp(0.0, 0.70),
+        imageVersion: (map['imageVersion'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// 全局壁纸与毛玻璃状态管理（Hive 持久化，启动即加载，改动实时生效）。
+class WallpaperProvider extends ChangeNotifier {
+  static const _boxName = 'WallpaperSettingsBox';
+  static const _configKey = 'config_v1';
+
+  Box<String>? _box;
+  WallpaperConfig _config = const WallpaperConfig();
+
+  WallpaperConfig get config => _config;
+  bool get hasWallpaper => _config.hasWallpaper;
+
+  Future<Box<String>> _openBox() async {
+    if (_box != null && _box!.isOpen) return _box!;
+    _box = await Hive.openBox<String>(_boxName);
+    return _box!;
+  }
+
+  Future<void> load() async {
+    try {
+      final box = await _openBox();
+      final raw = box.get(_configKey);
+      if (raw == null || raw.isEmpty) return;
+      final parsed = WallpaperConfig.fromMap(
+        jsonDecode(raw) as Map<String, dynamic>,
+      );
+      if (parsed.hasCustomImage && !File(parsed.imagePath!).existsSync()) {
+        _config = parsed.copyWith(clearImagePath: true);
+      } else {
+        _config = parsed;
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _persist() async {
+    try {
+      final box = await _openBox();
+      await box.put(_configKey, jsonEncode(_config.toMap()));
+    } catch (_) {}
+  }
+
+  /// 将相册选中的图片拷贝至应用私有目录持久化，避免原图被清理导致壁纸失效。
+  Future<void> setCustomImage(String sourcePath) async {
+    final src = File(sourcePath);
+    if (!await src.exists()) return;
+
+    final docDir = await getApplicationDocumentsDirectory();
+    final dir = Directory('${docDir.path}/wallpaper');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+
+    final oldPath = _config.imagePath;
+    final nextVersion = _config.imageVersion + 1;
+    final ext = sourcePath.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
+    final destPath = '${dir.path}/bg_$nextVersion.$ext';
+    await src.copy(destPath);
+
+    // 清理旧壁纸文件与图片缓存
+    if (oldPath != null && oldPath != destPath) {
+      try {
+        final oldFile = File(oldPath);
+        if (await oldFile.exists()) {
+          await oldFile.delete();
+        }
+        PaintingBinding.instance.imageCache.evict(FileImage(oldFile));
+      } catch (_) {}
+    }
+
+    _config = _config.copyWith(
+      imagePath: destPath,
+      clearPresetId: true,
+      imageVersion: nextVersion,
+    );
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setPreset(String presetId) async {
+    if (WallpaperPreset.byId(presetId) == null) return;
+    _config = _config.copyWith(
+      presetId: presetId,
+      clearImagePath: true,
+    );
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> updateEffects({
+    double? wallpaperBlur,
+    double? glassBlur,
+    double? cardOpacity,
+    double? overlayOpacity,
+    bool persist = true,
+  }) async {
+    _config = _config.copyWith(
+      wallpaperBlur: wallpaperBlur,
+      glassBlur: glassBlur,
+      cardOpacity: cardOpacity,
+      overlayOpacity: overlayOpacity,
+    );
+    notifyListeners();
+    if (persist) {
+      await _persist();
+    }
+  }
+
+  Future<void> clearWallpaper() async {
+    final oldPath = _config.imagePath;
+    if (oldPath != null) {
+      try {
+        final oldFile = File(oldPath);
+        if (await oldFile.exists()) {
+          await oldFile.delete();
+        }
+        PaintingBinding.instance.imageCache.evict(FileImage(oldFile));
+      } catch (_) {}
+    }
+    _config = _config.copyWith(
+      clearImagePath: true,
+      clearPresetId: true,
+    );
+    notifyListeners();
+    await _persist();
+  }
+}

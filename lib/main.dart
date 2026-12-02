@@ -13,6 +13,7 @@ import 'package:opennutritracker/core/l10n/app_locales.dart';
 import 'package:opennutritracker/core/presentation/main_screen.dart';
 import 'package:opennutritracker/core/presentation/splash_screen.dart';
 import 'package:opennutritracker/core/presentation/storage_recovery_app.dart';
+import 'package:opennutritracker/core/presentation/widgets/global_wallpaper_layer.dart';
 import 'package:opennutritracker/core/presentation/widgets/image_full_screen.dart';
 import 'package:opennutritracker/core/presentation/widgets/keyboard_dismisser.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
@@ -20,6 +21,7 @@ import 'package:opennutritracker/core/styles/app_theme.dart';
 import 'package:opennutritracker/core/utils/app_locale_service.dart';
 import 'package:opennutritracker/core/utils/app_locale_sync.dart';
 import 'package:opennutritracker/core/utils/daily_reminder_scheduler.dart';
+import 'package:opennutritracker/core/utils/wallpaper_provider.dart';
 import 'package:opennutritracker/core/utils/widget/calorie_widget_writer.dart';
 import 'package:opennutritracker/core/utils/env.dart';
 import 'package:opennutritracker/core/utils/hive_storage_integrity_exception.dart';
@@ -145,6 +147,8 @@ Future<void> _bootstrapApp() async {
   final savedUsesKilojoules = config.usesKilojoules;
   final savedUseMaterialYou = config.useMaterialYou;
   final savedAccentColor = config.accentColor;
+  final wallpaperProvider = WallpaperProvider();
+  await wallpaperProvider.load();
 
   // If the user has accepted anonymous data collection, run the app with
   // sentry enabled, else run without it
@@ -157,6 +161,7 @@ Future<void> _bootstrapApp() async {
       savedUsesKilojoules,
       savedUseMaterialYou,
       savedAccentColor,
+      wallpaperProvider,
     );
   } else {
     log.info('Starting App ...');
@@ -167,6 +172,7 @@ Future<void> _bootstrapApp() async {
       savedUsesKilojoules,
       savedUseMaterialYou,
       savedAccentColor,
+      wallpaperProvider,
     );
   }
 }
@@ -178,6 +184,7 @@ void _runAppWithSentryReporting(
   bool savedUsesKilojoules,
   bool savedUseMaterialYou,
   int? savedAccentColor,
+  WallpaperProvider wallpaperProvider,
 ) async {
   await SentryFlutter.init(
     (options) => configureSentryOptions(options, dsn: Env.sentryDns),
@@ -188,6 +195,7 @@ void _runAppWithSentryReporting(
       savedUsesKilojoules,
       savedUseMaterialYou,
       savedAccentColor,
+      wallpaperProvider,
     ),
   );
 }
@@ -199,6 +207,7 @@ void runAppWithChangeNotifiers(
   bool savedUsesKilojoules,
   bool savedUseMaterialYou,
   int? savedAccentColor,
+  WallpaperProvider wallpaperProvider,
 ) => runApp(
   MultiProvider(
     providers: [
@@ -220,6 +229,7 @@ void runAppWithChangeNotifiers(
       ChangeNotifierProvider(
         create: (_) => EnergyUnitProvider(usesKilojoules: savedUsesKilojoules),
       ),
+      ChangeNotifierProvider<WallpaperProvider>.value(value: wallpaperProvider),
     ],
     child: OpenNutriTrackerApp(userInitialized: userInitialized),
   ),
@@ -359,12 +369,13 @@ class _OpenNutriTrackerAppState extends State<OpenNutriTrackerApp>
     AppPalette lightPalette,
     AppPalette darkPalette,
   ) {
+    final hasWallpaper = context.watch<WallpaperProvider>().hasWallpaper;
     return MaterialApp(
       title: '轻数',
       onGenerateTitle: (context) => S.of(context).appTitle,
       debugShowCheckedModeBanner: false,
-      theme: buildAppTheme(lightPalette),
-      darkTheme: buildAppTheme(darkPalette),
+      theme: buildAppTheme(lightPalette, hasWallpaper: hasWallpaper),
+      darkTheme: buildAppTheme(darkPalette, hasWallpaper: hasWallpaper),
       themeMode: Provider.of<ThemeModeProvider>(context).themeMode,
       locale: Provider.of<LocaleProvider>(context).locale,
       localizationsDelegates: const [
@@ -374,9 +385,18 @@ class _OpenNutriTrackerAppState extends State<OpenNutriTrackerApp>
         GlobalWidgetsLocalizations.delegate,
       ],
       supportedLocales: _appLocales,
-      // Above the Navigator, so dialogs and sheets are covered too.
-      builder: (context, child) =>
+      // 固定壁纸层置于 Navigator 之外，永不随任何列表滑动移动；
+      // 内部由 RepaintBoundary 缓存 GPU 纹理，保障全屏毛玻璃下的 120Hz 流畅度。
+      builder: (context, child) => Stack(
+        fit: StackFit.expand,
+        children: [
+          if (hasWallpaper)
+            const Positioned.fill(
+              child: IgnorePointer(child: GlobalWallpaperLayer()),
+            ),
           KeyboardDismisser(child: child ?? const SizedBox.shrink()),
+        ],
+      ),
       initialRoute: NavigationOptions.splashRoute,
       routes: {
         NavigationOptions.splashRoute: (context) =>
