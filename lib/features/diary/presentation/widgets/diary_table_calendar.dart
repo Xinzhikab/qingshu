@@ -114,14 +114,29 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
           : palette.textStrong;
     }
 
+    final fillRatio = (hasEntry && trackedDay.calorieGoal > 0)
+        ? (trackedDay.caloriesTracked / trackedDay.calorieGoal).clamp(0.18, 1.0)
+        : 0.0;
+
     return Center(
-      child: Container(
-        width: 38,
-        height: 38,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        width: 40,
+        height: 40,
         decoration: BoxDecoration(
           color: bgColor,
           border: border,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(13),
+          boxShadow: isSelected
+              ? [
+                  BoxShadow(
+                    color: scheme.primary.withValues(alpha: 0.28),
+                    blurRadius: 8,
+                    offset: const Offset(0, 3),
+                  ),
+                ]
+              : null,
         ),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -130,6 +145,7 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
               '${day.day}',
               style: textTheme.bodyMedium?.copyWith(
                 color: textColor,
+                fontFeatures: const [FontFeature.tabularFigures()],
                 fontWeight: (isSelected || isToday || hasEntry)
                     ? FontWeight.w700
                     : FontWeight.w500,
@@ -137,13 +153,25 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
               ),
             ),
             if (hasEntry && !isOutside) ...[
-              const SizedBox(height: 2),
+              const SizedBox(height: 3),
               Container(
-                width: 4.5,
-                height: 4.5,
+                width: 16,
+                height: 3,
+                alignment: Alignment.centerLeft,
                 decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: isSelected ? scheme.onPrimary : statusColor,
+                  color: isSelected
+                      ? scheme.onPrimary.withValues(alpha: 0.28)
+                      : statusColor.withValues(alpha: 0.22),
+                  borderRadius: BorderRadius.circular(99),
+                ),
+                child: FractionallySizedBox(
+                  widthFactor: fillRatio,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: isSelected ? scheme.onPrimary : statusColor,
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -166,6 +194,9 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
             ) ??
             const TextStyle();
     final stats = _monthStats();
+    final passRate = stats.loggedDays > 0
+        ? ((stats.onTargetDays / stats.loggedDays) * 100).round()
+        : 0;
     final viewingOtherDay = !isSameDay(widget.selectedDate, widget.currentDate);
 
     return Padding(
@@ -176,66 +207,101 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
         Dimens.spacing4,
       ),
       child: AppCard(
-        borderRadius: 22,
-        padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+        borderRadius: 24,
+        padding: const EdgeInsets.fromLTRB(12, 14, 12, 10),
         child: Column(
           children: [
-            // 顶部月度打卡汇总 + 图例 + 回到今天
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+            // 顶部三栏月度打卡数据条
+            Container(
+              margin: const EdgeInsets.fromLTRB(2, 0, 2, 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: palette.surfaceMuted.withValues(alpha: 0.7),
+                borderRadius: BorderRadius.circular(16),
+              ),
               child: Row(
                 children: [
+                  Expanded(
+                    child: _MonthStatTile(
+                      label: '本月打卡',
+                      value: '${stats.loggedDays} 天',
+                      color: palette.textStrong,
+                      palette: palette,
+                    ),
+                  ),
                   Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: scheme.primary.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(99),
+                    width: 1,
+                    height: 24,
+                    color: palette.border.withValues(alpha: 0.6),
+                  ),
+                  Expanded(
+                    child: _MonthStatTile(
+                      label: '热量达标',
+                      value: '${stats.onTargetDays} 天',
+                      color: const Color(0xFF2FA97A),
+                      palette: palette,
                     ),
-                    child: Text(
-                      '本月打卡 ${stats.loggedDays} 天 · 达标 ${stats.onTargetDays} 天',
-                      style: textTheme.labelSmall?.copyWith(
-                        color: scheme.primary,
-                        fontWeight: FontWeight.w700,
-                      ),
+                  ),
+                  Container(
+                    width: 1,
+                    height: 24,
+                    color: palette.border.withValues(alpha: 0.6),
+                  ),
+                  Expanded(
+                    child: _MonthStatTile(
+                      label: '达标率',
+                      value: stats.loggedDays > 0 ? '$passRate%' : '--',
+                      color: scheme.primary,
+                      palette: palette,
                     ),
+                  ),
+                ],
+              ),
+            ),
+            // 图例 + 回今天胶囊
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 0, 6, 4),
+              child: Row(
+                children: [
+                  _LegendDot(
+                    color: const Color(0xFF2FA97A),
+                    label: '达标',
+                    palette: palette,
+                  ),
+                  const SizedBox(width: 10),
+                  _LegendDot(
+                    color: scheme.error,
+                    label: '超标',
+                    palette: palette,
                   ),
                   const Spacer(),
                   if (viewingOtherDay)
-                    TextButton(
-                      onPressed: () {
+                    GestureDetector(
+                      onTap: () {
                         HapticFeedback.selectionClick();
                         widget.onDateSelected(
                           widget.currentDate,
                           widget.trackedDaysMap,
                         );
                       },
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        minimumSize: const Size(0, 28),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      child: Text(
-                        '回今天',
-                        style: textTheme.labelSmall?.copyWith(
-                          color: scheme.primary,
-                          fontWeight: FontWeight.w700,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.primary.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                        child: Text(
+                          '回到今天',
+                          style: textTheme.labelSmall?.copyWith(
+                            color: scheme.primary,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
-                    )
-                  else ...[
-                    _LegendDot(
-                      color: const Color(0xFF2FA97A),
-                      label: '达标',
-                      palette: palette,
                     ),
-                    const SizedBox(width: 8),
-                    _LegendDot(
-                      color: scheme.error,
-                      label: '超标',
-                      palette: palette,
-                    ),
-                  ],
                 ],
               ),
             ),
@@ -344,6 +410,46 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _MonthStatTile extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color color;
+  final AppPalette palette;
+
+  const _MonthStatTile({
+    required this.label,
+    required this.value,
+    required this.color,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          value,
+          style: text.titleSmall?.copyWith(
+            color: color,
+            fontWeight: FontWeight.w800,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+        const SizedBox(height: 1),
+        Text(
+          label,
+          style: text.labelSmall?.copyWith(
+            color: palette.textMuted,
+            fontSize: 10.5,
+          ),
+        ),
+      ],
     );
   }
 }

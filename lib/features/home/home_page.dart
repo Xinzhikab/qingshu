@@ -483,7 +483,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => FoodLibraryPage(
-                        targetDay: now,
+                        targetDay: selectedDay,
                         initialMealType: MealTypeSuggester.suggestFromTime(now),
                       ),
                     ),

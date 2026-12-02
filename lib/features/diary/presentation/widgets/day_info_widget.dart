@@ -6,11 +6,10 @@ import 'package:opennutritracker/core/domain/entity/tracked_day_entity.dart';
 import 'package:opennutritracker/core/domain/entity/user_activity_entity.dart';
 import 'package:opennutritracker/core/presentation/widgets/activity_vertial_list.dart';
 import 'package:opennutritracker/core/presentation/widgets/copy_or_delete_dialog.dart';
-import 'package:opennutritracker/core/presentation/widgets/macro_nutriments_widget.dart';
 import 'package:opennutritracker/core/presentation/widgets/copy_dialog.dart';
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
-import 'package:opennutritracker/core/presentation/widgets/empty_hint.dart';
 import 'package:opennutritracker/core/presentation/widgets/delete_dialog.dart';
+import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/calc/unit_calc.dart';
 import 'package:opennutritracker/core/utils/custom_icons.dart';
@@ -186,82 +185,87 @@ class _DayInfoWidgetState extends State<DayInfoWidget> {
   @override
   Widget build(BuildContext context) {
     final trackedDay = widget.trackedDayEntity;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = isDark ? AppPalette.dark : AppPalette.light;
+    final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final isZh = Localizations.localeOf(context).languageCode == 'zh';
+    final weekdayNames = const ['一', '二', '三', '四', '五', '六', '日'];
+    final dateTitle = isZh
+        ? '${widget.selectedDay.month}月${widget.selectedDay.day}日 · 周${weekdayNames[widget.selectedDay.weekday - 1]}'
+        : DateFormat.yMMMMEEEEd().format(widget.selectedDay);
+
+    final totalProteins =
+        _allIntakes.fold(0.0, (sum, i) => sum + i.totalProteinsGram);
+    final totalCarbs =
+        _allIntakes.fold(0.0, (sum, i) => sum + i.totalCarbsGram);
+    final totalFats =
+        _allIntakes.fold(0.0, (sum, i) => sum + i.totalFatsGram);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(
-            Dimens.spacing20,
-            Dimens.spacing8,
-            Dimens.spacing20,
-            Dimens.spacing4,
-          ),
-          child: Text(
-            DateFormat.yMMMMEEEEd().format(widget.selectedDay),
-            style: textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: Dimens.spacing16),
+          child: trackedDay == null
+              ? AppCard(
+                  borderRadius: 22,
+                  padding: const EdgeInsets.fromLTRB(18, 18, 18, 18),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: palette.surfaceMuted,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Icon(
+                          Icons.event_note_outlined,
+                          color: palette.textMuted,
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              dateTitle,
+                              style: textTheme.titleMedium?.copyWith(
+                                color: palette.textStrong,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              S.of(context).nothingAddedLabel,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: palette.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : _buildDaySummaryCard(
+                  context,
+                  trackedDay: trackedDay,
+                  dateTitle: dateTitle,
+                  palette: palette,
+                  scheme: scheme,
+                  totalProteins: totalProteins,
+                  totalCarbs: totalCarbs,
+                  totalFats: totalFats,
+                ),
         ),
         const SizedBox(height: Dimens.spacing8),
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            trackedDay == null
-                ? EmptyHint(
-                    icon: Icons.restaurant_rounded,
-                    title: S.of(context).nothingAddedLabel,
-                  )
-                : const SizedBox(),
-            trackedDay != null
-                ? Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: Dimens.spacing16),
-                    child: AppCard(
-                      padding: const EdgeInsets.fromLTRB(
-                        Dimens.spacing20,
-                        Dimens.spacing20,
-                        Dimens.spacing20,
-                        Dimens.spacing20,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: Dimens.spacing16,
-                              vertical: Dimens.spacing12,
-                            ),
-                            decoration: BoxDecoration(
-                              color: widget.trackedDayEntity
-                                  ?.getRatingDayTextBackgroundColor(context),
-                              borderRadius: Dimens.borderRadiusM,
-                            ),
-                            child: Text(
-                              _getCaloriesTrackedDisplayString(
-                                  context, trackedDay),
-                              style: textTheme.titleLarge?.copyWith(
-                                color: widget.trackedDayEntity
-                                    ?.getRatingDayTextColor(context),
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: Dimens.spacing16),
-                          MacroNutrientsView(
-                            totalCarbsIntake: _allIntakes
-                                .fold(0.0, (sum, i) => sum + i.totalCarbsGram),
-                            totalFatsIntake: _allIntakes
-                                .fold(0.0, (sum, i) => sum + i.totalFatsGram),
-                            totalProteinsIntake: _allIntakes
-                                .fold(0.0, (sum, i) => sum + i.totalProteinsGram),
-                            totalCarbsGoal: trackedDay.carbsGoal ?? 0.0,
-                            totalFatsGoal: trackedDay.fatGoal ?? 0.0,
-                            totalProteinsGoal: trackedDay.proteinGoal ?? 0.0,
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                : const SizedBox(),
             // #160 + #173 + #404: Daily micronutrient panel — aggregates
             // ten nutrients (fibre, sodium, saturated fat, sugar, calcium,
             // iron, potassium, vitamin D, vitamin B12, magnesium) across
@@ -414,22 +418,6 @@ class _DayInfoWidgetState extends State<DayInfoWidget> {
         ...widget.snackIntake,
       ];
 
-  String _getCaloriesTrackedDisplayString(
-      BuildContext context, TrackedDayEntity trackedDay) {
-    final actualKcal = _allIntakes.fold(0.0, (sum, i) => sum + i.totalKcal);
-    final usesKilojoules =
-        context.watch<EnergyUnitProvider>().usesKilojoules;
-    final clampedKcal = actualKcal < 0 ? 0.0 : actualKcal;
-    final displayActual = usesKilojoules
-        ? UnitCalc.kcalToKj(clampedKcal).round()
-        : clampedKcal.round();
-    final displayGoal = usesKilojoules
-        ? UnitCalc.kcalToKj(trackedDay.calorieGoal).round()
-        : trackedDay.calorieGoal.round();
-    final unit = usesKilojoules ? S.of(context).kjLabel : S.of(context).kcalLabel;
-    return '$displayActual/$displayGoal $unit';
-  }
-
   bool get _showsCurrentDay =>
       DateUtils.isSameDay(widget.selectedDay, widget.currentDay);
 
@@ -530,5 +518,202 @@ class _DayInfoWidgetState extends State<DayInfoWidget> {
         }
       }
     }
+  }
+
+  Widget _buildDaySummaryCard(
+    BuildContext context, {
+    required TrackedDayEntity trackedDay,
+    required String dateTitle,
+    required AppPalette palette,
+    required ColorScheme scheme,
+    required double totalProteins,
+    required double totalCarbs,
+    required double totalFats,
+  }) {
+    final text = Theme.of(context).textTheme;
+    final usesKj = context.watch<EnergyUnitProvider>().usesKilojoules;
+    final isZh = Localizations.localeOf(context).languageCode == 'zh';
+    final unit = usesKj
+        ? S.of(context).kjLabel
+        : (isZh ? '千卡' : S.of(context).kcalLabel);
+    final tracked = usesKj
+        ? UnitCalc.kcalToKj(trackedDay.caloriesTracked)
+        : trackedDay.caloriesTracked;
+    final goal = usesKj
+        ? UnitCalc.kcalToKj(trackedDay.calorieGoal)
+        : trackedDay.calorieGoal;
+    final isOver = tracked > goal * 1.05 && goal > 0;
+    final progress = goal > 0 ? (tracked / goal).clamp(0.0, 1.0) : 0.0;
+    final statusColor = isOver ? scheme.error : const Color(0xFF2FA97A);
+    final diff = (goal - tracked).round();
+    final statusLabel = isOver
+        ? '超出 ${diff.abs()} $unit'
+        : (goal > 0 ? '余 $diff $unit' : '已记录');
+
+    return AppCard(
+      borderRadius: 22,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  dateTitle,
+                  style: text.titleMedium?.copyWith(
+                    color: palette.textStrong,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(99),
+                ),
+                child: Text(
+                  statusLabel,
+                  style: text.labelSmall?.copyWith(
+                    color: statusColor,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                '${tracked.round()}',
+                style: text.headlineMedium?.copyWith(
+                  color: isOver ? scheme.error : palette.textStrong,
+                  fontWeight: FontWeight.w800,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '/ ${goal.round()} $unit',
+                style: text.bodyMedium?.copyWith(
+                  color: palette.textMuted,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(99),
+            child: LinearProgressIndicator(
+              value: progress,
+              minHeight: 7,
+              backgroundColor: palette.surfaceMuted,
+              valueColor: AlwaysStoppedAnimation<Color>(statusColor),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: _DiaryMacroColumn(
+                  label: S.of(context).proteinLabel,
+                  intake: totalProteins,
+                  goal: trackedDay.proteinGoal ?? 0.0,
+                  color: palette.proteinColor,
+                  palette: palette,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _DiaryMacroColumn(
+                  label: S.of(context).carbsLabel,
+                  intake: totalCarbs,
+                  goal: trackedDay.carbsGoal ?? 0.0,
+                  color: palette.carbsColor,
+                  palette: palette,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _DiaryMacroColumn(
+                  label: S.of(context).fatLabel,
+                  intake: totalFats,
+                  goal: trackedDay.fatGoal ?? 0.0,
+                  color: palette.fatColor,
+                  palette: palette,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DiaryMacroColumn extends StatelessWidget {
+  final String label;
+  final double intake;
+  final double goal;
+  final Color color;
+  final AppPalette palette;
+
+  const _DiaryMacroColumn({
+    required this.label,
+    required this.intake,
+    required this.goal,
+    required this.color,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final ratio = goal > 0 ? (intake / goal).clamp(0.0, 1.0) : 0.0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: text.labelSmall?.copyWith(color: palette.textMuted),
+            ),
+          ],
+        ),
+        const SizedBox(height: 3),
+        Text(
+          goal > 0
+              ? '${intake.round()}/${goal.round()}g'
+              : '${intake.round()}g',
+          style: text.labelMedium?.copyWith(
+            color: palette.textStrong,
+            fontWeight: FontWeight.w700,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+        const SizedBox(height: 4),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(99),
+          child: LinearProgressIndicator(
+            value: ratio,
+            minHeight: 4.5,
+            backgroundColor: palette.surfaceMuted,
+            valueColor: AlwaysStoppedAnimation<Color>(color),
+          ),
+        ),
+      ],
+    );
   }
 }

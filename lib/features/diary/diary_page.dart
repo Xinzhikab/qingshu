@@ -121,7 +121,7 @@ class _DiaryPageState extends State<DiaryPage> with WidgetsBindingObserver {
     Set<String> daysWithEntries,
   ) {
     return ListView(
-      padding: const EdgeInsets.only(bottom: Dimens.spacing16),
+      padding: const EdgeInsets.only(bottom: 112),
       children: [
         DiaryTableCalendar(
           trackedDaysMap: trackedDaysMap,
@@ -132,17 +132,6 @@ class _DiaryPageState extends State<DiaryPage> with WidgetsBindingObserver {
           selectedDate: _selectedDate,
           focusedDate: _focusedDate,
         ),
-        if (!DateUtils.isSameDay(_selectedDate, _currentDate))
-          Align(
-            alignment: Alignment.centerRight,
-            child: Padding(
-              padding: const EdgeInsets.only(right: Dimens.spacing8),
-              child: IconButton(
-                icon: const Icon(Icons.today_rounded),
-                onPressed: () => _onDateSelected(_currentDate, trackedDaysMap),
-              ),
-            ),
-          ),
         const SizedBox(height: Dimens.spacing8),
         // Swipe horizontally on the day's detail to step a day back / forward.
         GestureDetector(

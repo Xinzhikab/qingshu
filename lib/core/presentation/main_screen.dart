@@ -12,6 +12,7 @@ import 'package:opennutritracker/core/utils/meal_type_suggester.dart';
 import 'package:opennutritracker/core/utils/navigation_options.dart';
 import 'package:opennutritracker/core/presentation/widgets/home_appbar.dart';
 import 'package:opennutritracker/features/home/home_page.dart';
+import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 import 'package:opennutritracker/core/presentation/widgets/main_appbar.dart';
 import 'package:opennutritracker/features/profile/profile_page.dart';
 import 'package:opennutritracker/features/supplies/presentation/supplies_page.dart';
@@ -95,6 +96,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     HapticFeedback.lightImpact();
     final config = await locator<GetConfigUsecase>().getConfig();
     if (!context.mounted) return;
+    final homeBloc = locator<HomeBloc>();
+    final selectedDay = homeBloc.selectedDay ?? homeBloc.currentDay;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -103,7 +106,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       elevation: 0,
       builder: (BuildContext context) {
         return AddItemBottomSheet(
-          day: DateTime.now(),
+          day: selectedDay,
           showActivityTracking: config.showActivityTracking,
           usesImperialUnits: config.usesImperialFoodUnits,
           suggestedType: MealTypeSuggester.suggestFromTime(

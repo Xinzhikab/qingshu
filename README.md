@@ -100,4 +100,4 @@ git push origin v3.5.6
 ## 致谢与协议
 
 - 本项目基于开源项目 [OpenNutriTracker](https://github.com/simonoppowa/OpenNutriTracker) 二次开发与深度重构，遵循 **GPLv3** 协议开源。
-- 内置中文动作库文字数据来自开源项目 [hasaneyldrm/exercises-dataset](https://github.com/hasaneyldrm/exercises-dataset)（MIT 协议，仅收录纯中文文字要领，不含第三方图片/动图）。
+- 内置中文动作库文字数据来自开源项目 [hasaneyldrm/exercises-dataset](https://github.com/hasaneyldrm/exercises-dataset) 与全中文汉化版 [marcomarcogd/exercises-dataset-zh-cn](https://github.com/marcomarcogd/exercises-dataset-zh-cn)（MIT 协议，仅收录纯中文名称与文字要领，不含第三方图片/动图）。

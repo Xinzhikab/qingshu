@@ -1,11 +1,99 @@
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:hive_ce_flutter/hive_flutter.dart';
+
+/// 最近使用过的动作记录（用于置顶显示 + 预填上次组数/次数/负重）。
+class RecentExerciseLog {
+  final String exerciseId;
+  final bool bySets;
+  final int sets;
+  final int reps;
+  final double weightKg;
+  final int minutes;
+  final int updatedAtMs;
+
+  const RecentExerciseLog({
+    required this.exerciseId,
+    required this.bySets,
+    required this.sets,
+    required this.reps,
+    required this.weightKg,
+    required this.minutes,
+    required this.updatedAtMs,
+  });
+
+  String get shortSummary {
+    if (!bySets) return '$minutes分钟';
+    final w = weightKg > 0
+        ? ' ${weightKg == weightKg.roundToDouble() ? weightKg.round() : weightKg.toStringAsFixed(1)}kg'
+        : '';
+    return '$sets组×$reps次$w';
+  }
+
+  Map<String, dynamic> toMap() => {
+        'id': exerciseId,
+        'bySets': bySets,
+        'sets': sets,
+        'reps': reps,
+        'weightKg': weightKg,
+        'minutes': minutes,
+        'updatedAtMs': updatedAtMs,
+      };
+
+  factory RecentExerciseLog.fromMap(Map<String, dynamic> map) =>
+      RecentExerciseLog(
+        exerciseId: (map['id'] ?? '').toString(),
+        bySets: (map['bySets'] as bool?) ?? true,
+        sets: (map['sets'] as num?)?.toInt() ?? 4,
+        reps: (map['reps'] as num?)?.toInt() ?? 12,
+        weightKg: (map['weightKg'] as num?)?.toDouble() ?? 0.0,
+        minutes: (map['minutes'] as num?)?.toInt() ?? 20,
+        updatedAtMs: (map['updatedAtMs'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class RecentExerciseStore {
+  static const _boxName = 'RecentExerciseBox';
+  static Box<String>? _box;
+
+  static Future<Box<String>> _openBox() async {
+    if (_box != null && _box!.isOpen) return _box!;
+    _box = await Hive.openBox<String>(_boxName);
+    return _box!;
+  }
+
+  static Future<void> record(RecentExerciseLog log) async {
+    try {
+      final box = await _openBox();
+      await box.put(log.exerciseId, jsonEncode(log.toMap()));
+    } catch (_) {}
+  }
+
+  static Future<Map<String, RecentExerciseLog>> loadMap() async {
+    final result = <String, RecentExerciseLog>{};
+    try {
+      final box = await _openBox();
+      for (final key in box.keys) {
+        final raw = box.get(key);
+        if (raw == null || raw.isEmpty) continue;
+        final item = RecentExerciseLog.fromMap(
+          jsonDecode(raw) as Map<String, dynamic>,
+        );
+        if (item.exerciseId.isNotEmpty) {
+          result[item.exerciseId] = item;
+        }
+      }
+    } catch (_) {}
+    return result;
+  }
+}
 
 /// 一条来自开源动作库（hasaneyldrm/exercises-dataset，MIT 协议，纯中文文字数据）的训练动作。
 class ExerciseLibraryItem {
   final String id;
   final String name;
+  final String nameZh;
   final String bodyPartCode;
   final String equipmentCode;
   final String targetCode;
@@ -14,11 +102,14 @@ class ExerciseLibraryItem {
   const ExerciseLibraryItem({
     required this.id,
     required this.name,
+    required this.nameZh,
     required this.bodyPartCode,
     required this.equipmentCode,
     required this.targetCode,
     required this.stepsZh,
   });
+
+  String get displayName => nameZh.isNotEmpty ? nameZh : name;
 
   String get bodyPartZh =>
       ExerciseLibraryDataSource.bodyPartLabels[bodyPartCode] ?? bodyPartCode;
@@ -39,17 +130,21 @@ class ExerciseLibraryItem {
         _ => 3.2,
       };
 
-  factory ExerciseLibraryItem.fromJson(Map<String, dynamic> map) =>
-      ExerciseLibraryItem(
-        id: (map['id'] ?? '').toString(),
-        name: (map['n'] ?? '').toString(),
-        bodyPartCode: (map['b'] ?? '').toString(),
-        equipmentCode: (map['e'] ?? '').toString(),
-        targetCode: (map['t'] ?? '').toString(),
-        stepsZh: (map['s'] is List)
-            ? (map['s'] as List).map((e) => e.toString()).toList()
-            : const [],
-      );
+  factory ExerciseLibraryItem.fromJson(Map<String, dynamic> map) {
+    final en = (map['n'] ?? '').toString();
+    final zh = (map['nz'] ?? '').toString().trim();
+    return ExerciseLibraryItem(
+      id: (map['id'] ?? '').toString(),
+      name: en,
+      nameZh: zh.isNotEmpty ? zh : en,
+      bodyPartCode: (map['b'] ?? '').toString(),
+      equipmentCode: (map['e'] ?? '').toString(),
+      targetCode: (map['t'] ?? '').toString(),
+      stepsZh: (map['s'] is List)
+          ? (map['s'] as List).map((e) => e.toString()).toList()
+          : const [],
+    );
+  }
 }
 
 class ExerciseLibraryDataSource {
@@ -142,23 +237,28 @@ class ExerciseLibraryDataSource {
   }) async {
     final all = await loadAll();
     final q = query.trim().toLowerCase();
-    final results = <ExerciseLibraryItem>[];
+    final primary = <ExerciseLibraryItem>[];
+    final secondary = <ExerciseLibraryItem>[];
     for (final item in all) {
       if (bodyPartCode != 'all' && item.bodyPartCode != bodyPartCode) {
         continue;
       }
       if (q.isEmpty) {
-        results.add(item);
+        primary.add(item);
+        if (primary.length >= limit) break;
       } else {
-        final matched = item.name.toLowerCase().contains(q) ||
-            item.bodyPartZh.contains(q) ||
+        if (item.nameZh.toLowerCase().contains(q) ||
+            item.name.toLowerCase().contains(q)) {
+          primary.add(item);
+        } else if (item.bodyPartZh.contains(q) ||
             item.targetZh.contains(q) ||
             item.equipmentZh.contains(q) ||
-            item.stepsZh.any((s) => s.toLowerCase().contains(q));
-        if (matched) results.add(item);
+            item.stepsZh.any((s) => s.toLowerCase().contains(q))) {
+          secondary.add(item);
+        }
       }
-      if (results.length >= limit) break;
     }
-    return results;
+    if (primary.length >= limit) return primary.take(limit).toList();
+    return [...primary, ...secondary.take(limit - primary.length)];
   }
 }
