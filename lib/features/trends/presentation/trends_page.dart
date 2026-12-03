@@ -16,9 +16,11 @@ import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/calc/unit_calc.dart';
+import 'package:opennutritracker/core/utils/calc/weight_moving_average.dart';
 import 'package:opennutritracker/core/utils/energy_display.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/features/profile/presentation/bloc/profile_bloc.dart';
+import 'package:opennutritracker/features/profile/presentation/widgets/set_target_weight_dialog.dart';
 import 'package:opennutritracker/features/profile/presentation/widgets/set_weight_dialog.dart';
 import 'package:opennutritracker/features/profile/presentation/widgets/weight_trend_chart.dart';
 import 'package:opennutritracker/features/trends/presentation/bloc/trends_bloc.dart';
@@ -78,6 +80,15 @@ class _TrendsView extends StatelessWidget {
             const SizedBox(height: Dimens.spacing12),
             _RangeSelector(rangeDays: state.rangeDays),
             const SizedBox(height: Dimens.spacing12),
+            _TrendInsightBanner(
+              days: state.days,
+              weightEntries: state.weight,
+              bodyWeightUnit: state.bodyWeightUnit,
+              targetWeightKg: state.targetWeightKg,
+              rangeDays: state.windowDays,
+              palette: palette,
+            ),
+            const SizedBox(height: Dimens.spacing12),
             _WeightCard(
               entries: state.weight,
               bodyWeightUnit: state.bodyWeightUnit,
@@ -120,27 +131,238 @@ class _RangeSelector extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isZh = Localizations.localeOf(context).languageCode == 'zh';
-    return SizedBox(
-      width: double.infinity,
-      child: Semantics(
-        identifier: 'trends-range-selector',
-        child: SegmentedButton<int>(
-          showSelectedIcon: false,
-          segments: [
-            ButtonSegment(value: 7, label: Text(isZh ? '近一周' : '7d', maxLines: 1)),
-            ButtonSegment(value: 30, label: Text(isZh ? '近一月' : '30d', maxLines: 1)),
-            ButtonSegment(value: 90, label: Text(isZh ? '近90天' : '90d', maxLines: 1)),
-            ButtonSegment(
-              value: 0,
-              label: Text(isZh ? '全部' : S.of(context).allItemsLabel, maxLines: 1),
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = isDark ? AppPalette.dark : AppPalette.light;
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final options = <(int, String)>[
+      (7, isZh ? '近一周' : '7d'),
+      (30, isZh ? '近一月' : '30d'),
+      (90, isZh ? '近90天' : '90d'),
+      (0, isZh ? '全部' : S.of(context).allItemsLabel),
+    ];
+
+    return Semantics(
+      identifier: 'trends-range-selector',
+      child: AppCard(
+        borderRadius: 99,
+        padding: const EdgeInsets.all(4),
+        child: Row(
+          children: [
+            for (final (value, label) in options)
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    if (value == rangeDays) return;
+                    HapticFeedback.selectionClick();
+                    context
+                        .read<TrendsBloc>()
+                        .add(LoadTrendsEvent(rangeDays: value));
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    height: 36,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: value == rangeDays
+                          ? scheme.primary
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.labelLarge?.copyWith(
+                        fontSize: 13.5,
+                        fontWeight: value == rangeDays
+                            ? FontWeight.w800
+                            : FontWeight.w600,
+                        color: value == rangeDays
+                            ? scheme.onPrimary
+                            : palette.textStrong,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 阶段趋势暖心小结卡（借鉴 MacroFactor + 薄荷健康：用 7 日平滑趋势与缓冲区间解读数据，减少焦虑）
+class _TrendInsightBanner extends StatelessWidget {
+  final List<TrackedDayEntity> days;
+  final List<WeightLogEntity> weightEntries;
+  final BodyWeightUnit bodyWeightUnit;
+  final double? targetWeightKg;
+  final int rangeDays;
+  final AppPalette palette;
+
+  const _TrendInsightBanner({
+    required this.days,
+    required this.weightEntries,
+    required this.bodyWeightUnit,
+    required this.targetWeightKg,
+    required this.rangeDays,
+    required this.palette,
+  });
+
+  double _toUnit(double kg) => switch (bodyWeightUnit) {
+        BodyWeightUnit.jin => UnitCalc.kgToJin(kg),
+        BodyWeightUnit.lb => UnitCalc.kgToLbs(kg),
+        BodyWeightUnit.st => kg * 2.20462 / 14,
+        BodyWeightUnit.kg => kg,
+      };
+
+  String get _unitLabel => switch (bodyWeightUnit) {
+        BodyWeightUnit.jin => '斤',
+        BodyWeightUnit.lb => 'lb',
+        BodyWeightUnit.st => 'st',
+        BodyWeightUnit.kg => 'kg',
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+
+    // 1. 7 日平滑趋势体重
+    final maSeries = WeightMovingAverage(windowDays: 7).compute(weightEntries);
+    final latestMaKg = maSeries.isNotEmpty ? maSeries.last.weightKg : null;
+    final prevMaKg = maSeries.length >= 2
+        ? maSeries[math.max(0, maSeries.length - 8)].weightKg
+        : null;
+    final maDeltaKg =
+        (latestMaKg != null && prevMaKg != null) ? latestMaKg - prevMaKg : null;
+
+    // 2. 饮食记录天数 & 缓冲区间内达标天数（目标 +100 kcal 缓冲，不制造焦虑）
+    final loggedDays = days.where((d) => d.caloriesTracked > 0).toList();
+    final onBudgetDays = loggedDays.where((d) {
+      if (d.calorieGoal <= 0) return true;
+      return d.caloriesTracked <= d.calorieGoal + 100;
+    }).length;
+    final avgProtein = loggedDays.isEmpty
+        ? 0.0
+        : loggedDays.fold<double>(0, (s, d) => s + (d.proteinTracked ?? 0)) /
+            loggedDays.length;
+
+    // 3. 拼装温和、说人话的一句话结论
+    final String headline;
+    final String detail;
+    if (loggedDays.isEmpty && weightEntries.isEmpty) {
+      headline = '慢慢来，随时都可以开始记录';
+      detail = '记下今天的第一顿饭或体重，这里会自动为你生成平滑趋势和阶段小结。';
+    } else if (maDeltaKg != null && targetWeightKg != null && latestMaKg != null) {
+      final wantLose = targetWeightKg! < latestMaKg;
+      final movingTowardGoal =
+          (wantLose && maDeltaKg <= -0.05) || (!wantLose && maDeltaKg >= 0.05);
+      final tinyFluctuation = maDeltaKg.abs() < 0.25;
+      if (movingTowardGoal) {
+        headline = '趋势稳步向目标靠拢';
+        detail = loggedDays.isNotEmpty
+            ? '7 日平滑趋势正在朝目标方向推进，已记录 ${loggedDays.length} 天饮食（$onBudgetDays 天在舒适预算内），继续保持这个节奏就好。'
+            : '7 日平滑趋势正稳步向目标靠近，保持当前作息与节奏即可。';
+      } else if (tinyFluctuation) {
+        headline = '近期体重平稳，短期小波动很正常';
+        detail = '盐分、碳水和水分都会让单日体重起伏 1~2 斤，看 7 日平滑趋势线更准，不用为某一天焦虑。';
+      } else {
+        headline = '近期趋势略有起伏，微调即可回归节奏';
+        detail = loggedDays.isNotEmpty
+            ? '已记录 ${loggedDays.length} 天饮食（$onBudgetDays 天在预算内），接下来几天略微控制晚餐碳水或增加一点步行就能平滑拉回。'
+            : '可以连续记几天饮食和体重，帮你更准确地找到热量平衡点。';
+      }
+    } else if (loggedDays.isNotEmpty) {
+      final rate = onBudgetDays / loggedDays.length;
+      headline = rate >= 0.7 ? '饮食节奏很稳，状态在线' : '保持记录本身就是很大的进步';
+      detail =
+          '本周期已记录 ${loggedDays.length} 天，其中 $onBudgetDays 天在舒适预算内，日均蛋白质约 ${avgProtein.round()}g。';
+    } else {
+      headline = '持续记录体重，趋势会越来越清晰';
+      detail = '建议每周称重 3~4 次，7 日平滑曲线会自动滤掉日常水分波动。';
+    }
+
+    final chips = <(String, Color)>[
+      if (latestMaKg != null)
+        ('7日趋势 ${_toUnit(latestMaKg).toStringAsFixed(1)} $_unitLabel', scheme.primary),
+      if (loggedDays.isNotEmpty)
+        ('预算内 $onBudgetDays/${loggedDays.length} 天', palette.proteinColor),
+      if (avgProtein >= 10)
+        ('日均蛋白 ${avgProtein.round()}g', palette.carbsColor),
+    ];
+
+    return AppCard(
+      borderRadius: 20,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: 0.14),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 16,
+                  color: scheme.primary,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  headline,
+                  style: text.titleSmall?.copyWith(
+                    color: palette.textStrong,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            detail,
+            style: text.bodySmall?.copyWith(
+              color: palette.textMuted,
+              height: 1.45,
+            ),
+          ),
+          if (chips.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                for (final (label, color) in chips)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                    child: Text(
+                      label,
+                      style: text.labelSmall?.copyWith(
+                        color: color,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ],
-          selected: {rangeDays},
-          onSelectionChanged: (s) {
-            HapticFeedback.selectionClick();
-            context.read<TrendsBloc>().add(LoadTrendsEvent(rangeDays: s.first));
-          },
-        ),
+        ],
       ),
     );
   }
@@ -264,94 +486,365 @@ class _WeekDeltaChip extends StatelessWidget {
   }
 }
 
-class _CaloriesTrendCard extends StatelessWidget {
+class _CaloriesTrendCard extends StatefulWidget {
   final List<TrackedDayEntity> days;
   final int rangeDays;
   final AppPalette palette;
-  const _CaloriesTrendCard({required this.days, required this.rangeDays, required this.palette});
+  const _CaloriesTrendCard({
+    required this.days,
+    required this.rangeDays,
+    required this.palette,
+  });
+
+  @override
+  State<_CaloriesTrendCard> createState() => _CaloriesTrendCardState();
+}
+
+class _CaloriesTrendCardState extends State<_CaloriesTrendCard> {
+  int? _selectedX;
+
+  @override
+  void didUpdateWidget(covariant _CaloriesTrendCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.rangeDays != widget.rangeDays) {
+      _selectedX = null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final days = widget.days;
+    final rangeDays = widget.rangeDays;
+    final palette = widget.palette;
     final text = Theme.of(context).textTheme;
     final accent = Theme.of(context).colorScheme.primary;
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final byDay = {for (final d in days) DateTime(d.day.year, d.day.month, d.day.day): d};
-    // Full per-day series across the window; missing days contribute 0 tracked.
-    // Values are converted to the user's energy unit up front (#1362), so the
-    // plotted line, the goal reference and the tooltip all read in kcal or kJ.
+    final byDay = {
+      for (final d in days) DateTime(d.day.year, d.day.month, d.day.day): d
+    };
     final spots = <FlSpot>[];
     final goals = <double>[];
+    final loggedValues = <double>[];
+    var onBudgetDays = 0;
+
     for (int i = 0; i < rangeDays; i++) {
       final day = today.subtract(Duration(days: rangeDays - 1 - i));
       final d = byDay[DateTime(day.year, day.month, day.day)];
       final tracked = d?.caloriesTracked ?? 0;
-      spots.add(FlSpot(i.toDouble(), EnergyDisplay.convert(context, tracked)));
+      final converted = EnergyDisplay.convert(context, tracked);
+      spots.add(FlSpot(i.toDouble(), converted));
+      if (tracked > 0) {
+        loggedValues.add(converted);
+        if (d != null &&
+            (d.calorieGoal <= 0 || tracked <= d.calorieGoal + 100)) {
+          onBudgetDays++;
+        }
+      }
       if (d != null && d.calorieGoal > 0) {
         goals.add(EnergyDisplay.convert(context, d.calorieGoal));
       }
     }
-    final avgGoal = goals.isEmpty ? 0.0 : goals.reduce((a, b) => a + b) / goals.length;
+
+    final avgGoal =
+        goals.isEmpty ? 0.0 : goals.reduce((a, b) => a + b) / goals.length;
+    final avgLogged = loggedValues.isEmpty
+        ? 0.0
+        : loggedValues.reduce((a, b) => a + b) / loggedValues.length;
+    final diffVsGoal = avgGoal > 0 && loggedValues.isNotEmpty
+        ? (avgLogged - avgGoal).round()
+        : null;
     final maxTracked = spots.fold<double>(0, (m, s) => s.y > m ? s.y : m);
-    final maxY = [maxTracked, avgGoal].reduce((a, b) => a > b ? a : b) * 1.15 + 1;
+    final maxY =
+        [maxTracked, avgGoal].reduce((a, b) => a > b ? a : b) * 1.18 + 1;
+    final labelInterval = (rangeDays / 4).ceilToDouble().clamp(1.0, 365.0);
+    final unit = EnergyDisplay.unitLabel(context);
+    final activeX =
+        (_selectedX != null && _selectedX! >= 0 && _selectedX! < spots.length)
+            ? _selectedX
+            : null;
+
+    // 舒适缓冲带（±100 kcal）：温和提示热量缺口/盈余，不制造焦虑
+    final String? balanceText;
+    final Color balanceColor;
+    if (diffVsGoal == null) {
+      balanceText = null;
+      balanceColor = palette.textMuted;
+    } else if (diffVsGoal.abs() <= 100) {
+      balanceText = '日均基本持平';
+      balanceColor = accent;
+    } else if (diffVsGoal < 0) {
+      balanceText = '日均缺口 ${diffVsGoal.abs()} $unit';
+      balanceColor = accent;
+    } else {
+      balanceText = '日均略高 +$diffVsGoal $unit';
+      balanceColor = palette.fatColor;
+    }
+
+    // Apple Health 风格原位头部切换：选中某天时直接替换右上角数值，不额外插入条幅、零跳动
+    final DateTime? selDay = activeX != null
+        ? today.subtract(Duration(days: rangeDays - 1 - activeX))
+        : null;
+    final int? selVal = activeX != null ? spots[activeX].y.round() : null;
+    final String? selStatus;
+    final Color selStatusColor;
+    if (selVal == null || avgGoal <= 0) {
+      selStatus = null;
+      selStatusColor = palette.textMuted;
+    } else if (selVal == 0) {
+      selStatus = '未记录';
+      selStatusColor = palette.textMuted;
+    } else if (selVal <= avgGoal + 100) {
+      selStatus = '舒适预算内';
+      selStatusColor = accent;
+    } else {
+      selStatus = '略高 +${(selVal - avgGoal).round()}';
+      selStatusColor = palette.fatColor;
+    }
+
+    final headerRightValue = selDay != null && selVal != null
+        ? '${selDay.month}/${selDay.day} · $selVal $unit'
+        : (loggedValues.isNotEmpty ? '日均 ${avgLogged.round()} $unit' : null);
+    final headerRightBadge = selDay != null ? selStatus : balanceText;
+    final headerRightBadgeColor = selDay != null ? selStatusColor : balanceColor;
 
     return AppCard(
       padding: const EdgeInsets.all(Dimens.spacing20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(S.of(context).trendsCaloriesLabel, style: text.titleMedium),
-          const SizedBox(height: Dimens.spacing20),
-          Semantics(
-            label: S.of(context).trendsCaloriesLabel,
-            child: SizedBox(
-            height: 140,
-            child: LineChart(
-              LineChartData(
-                minX: 0,
-                maxX: (rangeDays - 1).toDouble(),
-                minY: 0,
-                maxY: maxY,
-                gridData: const FlGridData(show: false),
-                borderData: FlBorderData(show: false),
-                titlesData: const FlTitlesData(show: false),
-                lineTouchData: LineTouchData(
-                  touchTooltipData: LineTouchTooltipData(
-                    getTooltipItems: (spots) => [
-                      for (final s in spots)
-                        LineTooltipItem(
-                          s.y.toInt().toString(),
-                          text.labelMedium ?? const TextStyle(),
-                        ),
+          SizedBox(
+            height: 44,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(S.of(context).trendsCaloriesLabel,
+                          style: text.titleMedium),
+                      const SizedBox(height: 2),
+                      Text(
+                        loggedValues.isEmpty
+                            ? '本周期暂无饮食记录'
+                            : '已记 ${loggedValues.length}/$rangeDays 天 · 预算内 $onBudgetDays 天',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            text.bodySmall?.copyWith(color: palette.textMuted),
+                      ),
                     ],
                   ),
                 ),
-                // Dashed average-goal reference: the line above/below it reads
-                // as days over / under goal at a glance.
-                extraLinesData: avgGoal <= 0
-                    ? const ExtraLinesData()
-                    : ExtraLinesData(horizontalLines: [
-                        HorizontalLine(
-                          y: avgGoal,
-                          color: palette.textMuted,
-                          strokeWidth: 1.2,
-                          dashArray: const [6, 4],
+                if (headerRightValue != null)
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: selDay != null
+                        ? () => setState(() => _selectedX = null)
+                        : null,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          headerRightValue,
+                          style: text.titleSmall?.copyWith(
+                            color: selDay != null ? accent : palette.textStrong,
+                            fontWeight: FontWeight.w800,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
                         ),
-                      ]),
-                lineBarsData: [
-                  LineChartBarData(
-                    spots: spots,
-                    isCurved: true,
-                    preventCurveOverShooting: true,
-                    color: accent,
-                    barWidth: 3,
-                    dotData: FlDotData(show: rangeDays <= 7),
-                    belowBarData: BarAreaData(show: true, color: accent.withValues(alpha: 0.12)),
+                        if (headerRightBadge != null) ...[
+                          const SizedBox(height: 2),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 1.5),
+                            decoration: BoxDecoration(
+                              color:
+                                  headerRightBadgeColor.withValues(alpha: 0.13),
+                              borderRadius: BorderRadius.circular(99),
+                            ),
+                            child: Text(
+                              headerRightBadge,
+                              style: text.labelSmall?.copyWith(
+                                color: headerRightBadgeColor,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 10.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
-                ],
-              ),
+              ],
             ),
           ),
+          const SizedBox(height: Dimens.spacing12),
+          Semantics(
+            label: S.of(context).trendsCaloriesLabel,
+            child: SizedBox(
+              height: 165,
+              child: LineChart(
+                LineChartData(
+                  minX: 0,
+                  maxX: (rangeDays - 1).toDouble(),
+                  minY: 0,
+                  maxY: maxY,
+                  gridData: FlGridData(
+                    show: true,
+                    drawVerticalLine: false,
+                    horizontalInterval: (maxY / 3).clamp(100, 2000),
+                    getDrawingHorizontalLine: (_) => FlLine(
+                      color: palette.textMuted.withValues(alpha: 0.12),
+                      strokeWidth: 1,
+                    ),
+                  ),
+                  borderData: FlBorderData(show: false),
+                  titlesData: FlTitlesData(
+                    topTitles: const AxisTitles(
+                        sideTitles: SideTitles(showTitles: false)),
+                    rightTitles: const AxisTitles(
+                        sideTitles: SideTitles(showTitles: false)),
+                    leftTitles: AxisTitles(
+                      sideTitles: SideTitles(
+                        showTitles: true,
+                        reservedSize: 40,
+                        interval: (maxY / 3).clamp(100, 2000),
+                        minIncluded: false,
+                        maxIncluded: false,
+                        getTitlesWidget: (value, meta) => Text(
+                          value.round().toString(),
+                          style: text.labelSmall?.copyWith(
+                              color: palette.textMuted, fontSize: 10.5),
+                        ),
+                      ),
+                    ),
+                    bottomTitles: AxisTitles(
+                      sideTitles: SideTitles(
+                        showTitles: true,
+                        reservedSize: 24,
+                        interval: labelInterval,
+                        getTitlesWidget: (value, meta) {
+                          final idx = value.round();
+                          if (idx < 0 || idx >= rangeDays) {
+                            return const SizedBox.shrink();
+                          }
+                          final day = today
+                              .subtract(Duration(days: rangeDays - 1 - idx));
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              '${day.month}/${day.day}',
+                              style: text.labelSmall?.copyWith(
+                                  color: palette.textMuted, fontSize: 10.5),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                  lineTouchData: LineTouchData(
+                    handleBuiltInTouches: false,
+                    touchSpotThreshold: double.infinity,
+                    touchCallback: (event, response) {
+                      final isTapUp = event is FlTapUpEvent;
+                      final isDrag = event is FlPanUpdateEvent ||
+                          event is FlLongPressStart ||
+                          event is FlLongPressMoveUpdate;
+                      if (!isTapUp && !isDrag) return;
+                      final touched = response?.lineBarSpots;
+                      if (touched == null || touched.isEmpty) return;
+                      final nextX = touched.first.x.round();
+                      if (isTapUp && nextX == _selectedX) {
+                        HapticFeedback.selectionClick();
+                        setState(() => _selectedX = null);
+                        return;
+                      }
+                      if (nextX != _selectedX) {
+                        HapticFeedback.selectionClick();
+                        setState(() => _selectedX = nextX);
+                      }
+                    },
+                  ),
+                  extraLinesData: ExtraLinesData(
+                    horizontalLines: [
+                      if (avgGoal > 0)
+                        HorizontalLine(
+                          y: avgGoal,
+                          color: palette.textMuted.withValues(alpha: 0.65),
+                          strokeWidth: 1.2,
+                          dashArray: const [6, 4],
+                          label: HorizontalLineLabel(
+                            show: true,
+                            alignment: Alignment.topRight,
+                            style: text.labelSmall?.copyWith(
+                              color: palette.textMuted,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                            ),
+                            labelResolver: (_) => '目标 ${avgGoal.round()}',
+                          ),
+                        ),
+                    ],
+                    verticalLines: [
+                      if (activeX != null)
+                        VerticalLine(
+                          x: activeX.toDouble(),
+                          color: accent.withValues(alpha: 0.45),
+                          strokeWidth: 1.4,
+                          dashArray: const [4, 4],
+                        ),
+                    ],
+                  ),
+                  lineBarsData: [
+                    LineChartBarData(
+                      spots: spots,
+                      isCurved: true,
+                      preventCurveOverShooting: true,
+                      color: accent,
+                      barWidth: 2.8,
+                      dotData: FlDotData(
+                        show: rangeDays <= 14 || activeX != null,
+                        checkToShowDot: (spot, _) =>
+                            rangeDays <= 14 || spot.x.round() == activeX,
+                        getDotPainter: (spot, percent, bar, index) {
+                          final isSelected =
+                              activeX != null && spot.x.round() == activeX;
+                          return FlDotCirclePainter(
+                            radius: isSelected ? 5.5 : (spot.y > 0 ? 3 : 2),
+                            color: isSelected
+                                ? accent
+                                : (spot.y > 0
+                                    ? Colors.white
+                                    : palette.textMuted.withValues(alpha: 0.4)),
+                            strokeWidth: isSelected ? 2.5 : 2,
+                            strokeColor: isSelected
+                                ? Colors.white
+                                : (spot.y > 0
+                                    ? accent
+                                    : palette.textMuted.withValues(alpha: 0.4)),
+                          );
+                        },
+                      ),
+                      belowBarData: BarAreaData(
+                        show: true,
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            accent.withValues(alpha: 0.16),
+                            accent.withValues(alpha: 0.0),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ],
       ),
@@ -359,7 +852,7 @@ class _CaloriesTrendCard extends StatelessWidget {
   }
 }
 
-class _WaterTrendCard extends StatelessWidget {
+class _WaterTrendCard extends StatefulWidget {
   final Map<DateTime, int> waterByDay;
   final int goalMl;
   final int rangeDays;
@@ -373,13 +866,29 @@ class _WaterTrendCard extends StatelessWidget {
     this.usesImperialUnits = false,
   });
 
-  // #1306: plot, label and tooltip in fl oz with imperial food units, the way
-  // the calorie card follows the energy unit (#1362).
+  @override
+  State<_WaterTrendCard> createState() => _WaterTrendCardState();
+}
+
+class _WaterTrendCardState extends State<_WaterTrendCard> {
+  int? _selectedX;
+
+  @override
+  void didUpdateWidget(covariant _WaterTrendCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.rangeDays != widget.rangeDays) {
+      _selectedX = null;
+    }
+  }
+
   double _toUnit(num ml) =>
-      usesImperialUnits ? UnitCalc.mlToFlOz(ml.toDouble()) : ml.toDouble();
+      widget.usesImperialUnits ? UnitCalc.mlToFlOz(ml.toDouble()) : ml.toDouble();
 
   @override
   Widget build(BuildContext context) {
+    final rangeDays = widget.rangeDays;
+    final palette = widget.palette;
+    final goalMl = widget.goalMl;
     final text = Theme.of(context).textTheme;
     final color = palette.proteinColor;
     final now = DateTime.now();
@@ -387,89 +896,246 @@ class _WaterTrendCard extends StatelessWidget {
     final spots = <FlSpot>[];
     var sum = 0;
     var loggedDays = 0;
+    var reachedGoalDays = 0;
     for (int i = 0; i < rangeDays; i++) {
       final day = today.subtract(Duration(days: rangeDays - 1 - i));
-      final ml = waterByDay[DateTime(day.year, day.month, day.day)] ?? 0;
+      final ml = widget.waterByDay[DateTime(day.year, day.month, day.day)] ?? 0;
       spots.add(FlSpot(i.toDouble(), _toUnit(ml)));
       if (ml > 0) {
         sum += ml;
         loggedDays++;
+        if (goalMl > 0 && ml >= goalMl) reachedGoalDays++;
       }
     }
-    final avgMl = loggedDays == 0 ? 0 : (sum / rangeDays).round();
+    // 按已记录天数计算日均，避免漏记拉低平均值
+    final avgMl = loggedDays == 0 ? 0 : (sum / loggedDays).round();
     final goal = _toUnit(goalMl);
     final maxWater = spots.fold<double>(0, (m, s) => s.y > m ? s.y : m);
-    final maxY = [maxWater, goal].reduce((a, b) => a > b ? a : b) * 1.15 + 1;
+    final maxY = [maxWater, goal].reduce((a, b) => a > b ? a : b) * 1.18 + 1;
+    final labelInterval = (rangeDays / 4).ceilToDouble().clamp(1.0, 365.0);
+    final unitStr = widget.usesImperialUnits ? 'fl oz' : 'ml';
+    final activeX =
+        (_selectedX != null && _selectedX! >= 0 && _selectedX! < spots.length)
+            ? _selectedX
+            : null;
+
+    final DateTime? selDay = activeX != null
+        ? today.subtract(Duration(days: rangeDays - 1 - activeX))
+        : null;
+    final int? selVal = activeX != null ? spots[activeX].y.round() : null;
+    final int? selPct =
+        (selVal != null && goal > 0) ? ((selVal / goal) * 100).round() : null;
 
     return AppCard(
       padding: const EdgeInsets.all(Dimens.spacing20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: AutoSizeText(S.of(context).trendsWaterLabel,
-                    style: text.titleMedium,
-                    maxLines: 1,
-                    minFontSize: 12,
-                    overflow: TextOverflow.ellipsis),
-              ),
-              Text(
-                usesImperialUnits
-                    ? S.of(context).waterChipLabelFlOz(
-                        _toUnit(avgMl).round(), goal.round())
-                    : S.of(context).waterChipLabel(avgMl, goalMl),
-                style: text.bodySmall?.copyWith(
-                    color: palette.textMuted, fontWeight: FontWeight.w700),
-              ),
-            ],
+          SizedBox(
+            height: 44,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      AutoSizeText(
+                        S.of(context).trendsWaterLabel,
+                        style: text.titleMedium,
+                        maxLines: 1,
+                        minFontSize: 12,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        loggedDays == 0
+                            ? '本周期暂无饮水记录'
+                            : '已记 $loggedDays/$rangeDays 天 · 达标 $reachedGoalDays 天',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            text.bodySmall?.copyWith(color: palette.textMuted),
+                      ),
+                    ],
+                  ),
+                ),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: selDay != null
+                      ? () => setState(() => _selectedX = null)
+                      : null,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        selDay != null && selVal != null
+                            ? '${selDay.month}/${selDay.day} · $selVal $unitStr'
+                            : (widget.usesImperialUnits
+                                ? S.of(context).waterChipLabelFlOz(
+                                    _toUnit(avgMl).round(), goal.round())
+                                : S.of(context).waterChipLabel(avgMl, goalMl)),
+                        style: text.titleSmall?.copyWith(
+                          color: selDay != null ? color : palette.textStrong,
+                          fontWeight: FontWeight.w800,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      if (selPct != null) ...[
+                        const SizedBox(height: 2),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: color.withValues(alpha: 0.13),
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                          child: Text(
+                            '达标 $selPct%',
+                            style: text.labelSmall?.copyWith(
+                              color: color,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 10.5,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
-          const SizedBox(height: Dimens.spacing20),
+          const SizedBox(height: Dimens.spacing12),
           Semantics(
             label: S.of(context).trendsWaterLabel,
             child: SizedBox(
-              height: 140,
+              height: 155,
               child: LineChart(
                 LineChartData(
                   minX: 0,
                   maxX: (rangeDays - 1).toDouble(),
                   minY: 0,
                   maxY: maxY,
-                  gridData: const FlGridData(show: false),
-                  borderData: FlBorderData(show: false),
-                  titlesData: const FlTitlesData(show: false),
-                  lineTouchData: LineTouchData(
-                    touchTooltipData: LineTouchTooltipData(
-                      getTooltipItems: (spots) => [
-                        for (final s in spots)
-                          LineTooltipItem(
-                            s.y.round().toString(),
-                            text.labelMedium ?? const TextStyle(),
-                          ),
-                      ],
+                  gridData: FlGridData(
+                    show: true,
+                    drawVerticalLine: false,
+                    horizontalInterval: (maxY / 3).clamp(10, 2000),
+                    getDrawingHorizontalLine: (_) => FlLine(
+                      color: palette.textMuted.withValues(alpha: 0.12),
+                      strokeWidth: 1,
                     ),
                   ),
-                  extraLinesData: goalMl <= 0
-                      ? const ExtraLinesData()
-                      : ExtraLinesData(horizontalLines: [
-                          HorizontalLine(
-                            y: goal,
-                            color: palette.textMuted,
-                            strokeWidth: 1.2,
-                            dashArray: const [6, 4],
-                          ),
-                        ]),
+                  borderData: FlBorderData(show: false),
+                  titlesData: FlTitlesData(
+                    topTitles: const AxisTitles(
+                        sideTitles: SideTitles(showTitles: false)),
+                    rightTitles: const AxisTitles(
+                        sideTitles: SideTitles(showTitles: false)),
+                    leftTitles: const AxisTitles(
+                        sideTitles: SideTitles(showTitles: false)),
+                    bottomTitles: AxisTitles(
+                      sideTitles: SideTitles(
+                        showTitles: true,
+                        reservedSize: 24,
+                        interval: labelInterval,
+                        getTitlesWidget: (value, meta) {
+                          final idx = value.round();
+                          if (idx < 0 || idx >= rangeDays) {
+                            return const SizedBox.shrink();
+                          }
+                          final day = today
+                              .subtract(Duration(days: rangeDays - 1 - idx));
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              '${day.month}/${day.day}',
+                              style: text.labelSmall?.copyWith(
+                                  color: palette.textMuted, fontSize: 10.5),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                  lineTouchData: LineTouchData(
+                    handleBuiltInTouches: false,
+                    touchSpotThreshold: double.infinity,
+                    touchCallback: (event, response) {
+                      final isTapUp = event is FlTapUpEvent;
+                      final isDrag = event is FlPanUpdateEvent ||
+                          event is FlLongPressStart ||
+                          event is FlLongPressMoveUpdate;
+                      if (!isTapUp && !isDrag) return;
+                      final touched = response?.lineBarSpots;
+                      if (touched == null || touched.isEmpty) return;
+                      final nextX = touched.first.x.round();
+                      if (isTapUp && nextX == _selectedX) {
+                        HapticFeedback.selectionClick();
+                        setState(() => _selectedX = null);
+                        return;
+                      }
+                      if (nextX != _selectedX) {
+                        HapticFeedback.selectionClick();
+                        setState(() => _selectedX = nextX);
+                      }
+                    },
+                  ),
+                  extraLinesData: ExtraLinesData(
+                    horizontalLines: [
+                      if (goalMl > 0)
+                        HorizontalLine(
+                          y: goal,
+                          color: palette.textMuted.withValues(alpha: 0.65),
+                          strokeWidth: 1.2,
+                          dashArray: const [6, 4],
+                        ),
+                    ],
+                    verticalLines: [
+                      if (activeX != null)
+                        VerticalLine(
+                          x: activeX.toDouble(),
+                          color: color.withValues(alpha: 0.45),
+                          strokeWidth: 1.4,
+                          dashArray: const [4, 4],
+                        ),
+                    ],
+                  ),
                   lineBarsData: [
                     LineChartBarData(
                       spots: spots,
                       isCurved: true,
                       preventCurveOverShooting: true,
                       color: color,
-                      barWidth: 3,
-                      dotData: FlDotData(show: rangeDays <= 7),
+                      barWidth: 2.8,
+                      dotData: FlDotData(
+                        show: rangeDays <= 14 || activeX != null,
+                        checkToShowDot: (spot, _) =>
+                            rangeDays <= 14 || spot.x.round() == activeX,
+                        getDotPainter: (spot, percent, bar, index) {
+                          final isSelected =
+                              activeX != null && spot.x.round() == activeX;
+                          return FlDotCirclePainter(
+                            radius: isSelected ? 5.5 : 3,
+                            color: isSelected ? color : Colors.white,
+                            strokeWidth: isSelected ? 2.5 : 2,
+                            strokeColor: isSelected ? Colors.white : color,
+                          );
+                        },
+                      ),
                       belowBarData: BarAreaData(
-                          show: true, color: color.withValues(alpha: 0.12)),
+                        show: true,
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            color.withValues(alpha: 0.16),
+                            color.withValues(alpha: 0.0),
+                          ],
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -492,43 +1158,116 @@ class _MacrosTrendCard extends StatelessWidget {
     required this.rangeDays,
   });
 
-  double _avg(Iterable<double?> values) {
-    final present = values.whereType<double>().toList();
-    if (present.isEmpty) return 0;
-    return present.reduce((a, b) => a + b) / rangeDays;
-  }
-
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
+    // 只统计有饮食记录的天数，避免在「近一月/近90天」下被未记录的 0 天稀释成假低值
+    final loggedDays = days.where((d) => d.caloriesTracked > 0).toList();
+    final denom = loggedDays.isEmpty ? 1 : loggedDays.length;
+
+    double avgOf(double? Function(TrackedDayEntity) pick) {
+      if (loggedDays.isEmpty) return 0;
+      return loggedDays.fold<double>(0, (s, d) => s + (pick(d) ?? 0)) / denom;
+    }
+
+    final carbsIn = avgOf((d) => d.carbsTracked);
+    final carbsGoal = avgOf((d) => d.carbsGoal);
+    final fatIn = avgOf((d) => d.fatTracked);
+    final fatGoal = avgOf((d) => d.fatGoal);
+    final proteinIn = avgOf((d) => d.proteinTracked);
+    final proteinGoal = avgOf((d) => d.proteinGoal);
+
+    final totalMacroKcal = carbsIn * 4 + proteinIn * 4 + fatIn * 9;
+    final carbsPct = totalMacroKcal > 0 ? (carbsIn * 4 / totalMacroKcal * 100).round() : 0;
+    final proteinPct = totalMacroKcal > 0 ? (proteinIn * 4 / totalMacroKcal * 100).round() : 0;
+    final fatPct = totalMacroKcal > 0 ? (100 - carbsPct - proteinPct).clamp(0, 100) : 0;
+
     final rows = [
-      (S.of(context).carbsLabel, _avg(days.map((d) => d.carbsTracked)),
-          _avg(days.map((d) => d.carbsGoal)), palette.carbs),
-      (S.of(context).fatLabel, _avg(days.map((d) => d.fatTracked)),
-          _avg(days.map((d) => d.fatGoal)), palette.fat),
-      (S.of(context).proteinLabel, _avg(days.map((d) => d.proteinTracked)),
-          _avg(days.map((d) => d.proteinGoal)), palette.protein),
+      (S.of(context).carbsLabel, carbsIn, carbsGoal, palette.carbs, carbsPct),
+      (S.of(context).proteinLabel, proteinIn, proteinGoal, palette.protein, proteinPct),
+      (S.of(context).fatLabel, fatIn, fatGoal, palette.fat, fatPct),
     ];
+
     return AppCard(
       padding: const EdgeInsets.all(Dimens.spacing20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Average intake vs goal over the window — daily-average macros.
-          Text(S.of(context).trendsDailyAverageLabel, style: text.titleMedium),
+          Row(
+            children: [
+              Expanded(
+                child: Text(S.of(context).trendsDailyAverageLabel,
+                    style: text.titleMedium),
+              ),
+              Text(
+                loggedDays.isEmpty
+                    ? '暂无记录'
+                    : '按已记 ${loggedDays.length} 天日均',
+                style: text.labelSmall?.copyWith(color: palette.textMuted),
+              ),
+            ],
+          ),
+          if (totalMacroKcal > 0) ...[
+            const SizedBox(height: 12),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(99),
+              child: SizedBox(
+                height: 8,
+                child: Row(
+                  children: [
+                    if (carbsPct > 0)
+                      Expanded(
+                        flex: carbsPct,
+                        child: Container(color: palette.carbs),
+                      ),
+                    if (proteinPct > 0)
+                      Expanded(
+                        flex: proteinPct,
+                        child: Container(color: palette.protein),
+                      ),
+                    if (fatPct > 0)
+                      Expanded(
+                        flex: fatPct,
+                        child: Container(color: palette.fat),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '供能比：碳水 $carbsPct% · 蛋白 $proteinPct% · 脂肪 $fatPct%',
+              style: text.labelSmall?.copyWith(color: palette.textMuted),
+            ),
+          ],
           const SizedBox(height: Dimens.spacing16),
-          for (final (label, intake, goal, color) in rows) ...[
+          for (final (label, intake, goal, color, _) in rows) ...[
             Row(
               children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+                ),
+                const SizedBox(width: 6),
                 Expanded(
-                  child: Text(label,
-                      style: text.labelMedium,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis),
+                  child: Text(
+                    label,
+                    style: text.labelMedium,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
                 const SizedBox(width: Dimens.spacing8),
-                Text('${intake.toInt()} / ${goal.toInt()} g',
-                    style: text.bodySmall?.copyWith(color: palette.textStrong, fontWeight: FontWeight.w700)),
+                Text(
+                  goal > 0
+                      ? '${intake.round()} / ${goal.round()} g (${((intake / goal) * 100).round()}%)'
+                      : '${intake.round()} g',
+                  style: text.bodySmall?.copyWith(
+                    color: palette.textStrong,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 6),
@@ -541,7 +1280,7 @@ class _MacrosTrendCard extends StatelessWidget {
                 valueColor: AlwaysStoppedAnimation(color),
               ),
             ),
-            const SizedBox(height: Dimens.spacing16),
+            const SizedBox(height: Dimens.spacing12),
           ],
         ],
       ),
@@ -549,7 +1288,7 @@ class _MacrosTrendCard extends StatelessWidget {
   }
 }
 
-class _WeightCard extends StatelessWidget {
+class _WeightCard extends StatefulWidget {
   final List<WeightLogEntity> entries;
   final BodyWeightUnit bodyWeightUnit;
   final double? targetWeightKg;
@@ -564,50 +1303,161 @@ class _WeightCard extends StatelessWidget {
   });
 
   @override
+  State<_WeightCard> createState() => _WeightCardState();
+}
+
+class _WeightCardState extends State<_WeightCard> {
+  WeightChartSelection? _selected;
+  int _clearSignal = 0;
+
+  List<WeightLogEntity> get entries => widget.entries;
+  BodyWeightUnit get bodyWeightUnit => widget.bodyWeightUnit;
+  double? get targetWeightKg => widget.targetWeightKg;
+  int get rangeDays => widget.rangeDays;
+  AppPalette get palette => widget.palette;
+
+  @override
+  void didUpdateWidget(covariant _WeightCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.rangeDays != widget.rangeDays) {
+      _selected = null;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
     final projection = weightProjection(
       [for (final e in entries) (date: e.date, kg: e.weightKg)],
       targetWeightKg,
     );
+    final sel = _selected;
+
     return AppCard(
       padding: const EdgeInsets.all(Dimens.spacing20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: AutoSizeText(S.of(context).weightHistoryWeightLabel,
-                    style: text.titleMedium,
-                    maxLines: 1,
-                    minFontSize: 12,
-                    overflow: TextOverflow.ellipsis),
-              ),
-              Semantics(
-                identifier: 'trends-log-weight',
-                // Tight bounds: without this the node inherits the whole
-                // card's box (the container gotcha) and coordinate taps miss.
-                container: true,
-                child: IconButton(
-                  tooltip: S.of(context).weightHistoryAddEntry,
-                  icon: const Icon(Icons.add_rounded),
-                  onPressed: () => _logWeight(context),
+          // Apple Health 风格固定高度头部：选中某天时原位切换为当日实测+7日趋势，零跳动、无黑条幅
+          SizedBox(
+            height: 48,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: sel != null
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.baseline,
+                              textBaseline: TextBaseline.alphabetic,
+                              children: [
+                                if (sel.rawValue case final raw?)
+                                  Text(
+                                    '${raw.toStringAsFixed(1)}${sel.unitSuffix}',
+                                    style: text.titleLarge?.copyWith(
+                                      color: palette.textStrong,
+                                      fontWeight: FontWeight.w800,
+                                      height: 1.1,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures()
+                                      ],
+                                    ),
+                                  ),
+                                if (sel.trendValue case final tr?) ...[
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 7, vertical: 1.5),
+                                    decoration: BoxDecoration(
+                                      color:
+                                          scheme.primary.withValues(alpha: 0.13),
+                                      borderRadius: BorderRadius.circular(99),
+                                    ),
+                                    child: Text(
+                                      '趋势 ${tr.toStringAsFixed(1)}${sel.unitSuffix}',
+                                      style: text.labelSmall?.copyWith(
+                                        color: scheme.primary,
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 10.5,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures()
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${sel.date.month}月${sel.date.day}日 · 再次轻点可取消锁定',
+                              style: text.bodySmall
+                                  ?.copyWith(color: palette.textMuted),
+                            ),
+                          ],
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            AutoSizeText(
+                              S.of(context).weightHistoryWeightLabel,
+                              style: text.titleMedium,
+                              maxLines: 1,
+                              minFontSize: 12,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (projection != null)
+                              Text(
+                                _projectionLabel(context, projection),
+                                style: text.bodySmall
+                                    ?.copyWith(color: palette.textMuted),
+                              ),
+                          ],
+                        ),
                 ),
-              ),
-            ],
-          ),
-          if (projection != null)
-            Text(
-              _projectionLabel(context, projection),
-              style: text.bodySmall?.copyWith(color: palette.textMuted),
+                if (sel != null)
+                  IconButton(
+                    tooltip: '恢复默认视图',
+                    icon: Icon(Icons.close_rounded,
+                        size: 20, color: palette.textMuted),
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _selected = null;
+                        _clearSignal++;
+                      });
+                    },
+                  )
+                else
+                  Semantics(
+                    identifier: 'trends-log-weight',
+                    container: true,
+                    child: IconButton(
+                      tooltip: S.of(context).weightHistoryAddEntry,
+                      icon: const Icon(Icons.add_rounded),
+                      onPressed: () => _logWeight(context),
+                    ),
+                  ),
+              ],
             ),
-          const SizedBox(height: Dimens.spacing12),
+          ),
+          const SizedBox(height: 6),
+          _buildLegend(context),
+          const SizedBox(height: 4),
           WeightTrendChart(
             entries: entries,
             bodyWeightUnit: bodyWeightUnit,
             targetWeightKg: targetWeightKg,
             windowDays: rangeDays,
+            clearSignal: _clearSignal,
+            onSelectionChanged: (selection) {
+              setState(() => _selected = selection);
+            },
           ),
           if (entries.isNotEmpty) ...[
             const SizedBox(height: Dimens.spacing12),
@@ -618,69 +1468,152 @@ class _WeightCard extends StatelessWidget {
     );
   }
 
+  Widget _buildLegend(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    return Wrap(
+      spacing: 14,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 14,
+              height: 3,
+              decoration: BoxDecoration(
+                color: scheme.primary,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(width: 5),
+            Text('7日平滑趋势',
+                style: text.labelSmall?.copyWith(
+                    color: palette.textStrong, fontWeight: FontWeight.w600)),
+          ],
+        ),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                shape: BoxShape.circle,
+                border: Border.all(color: scheme.primary, width: 1.8),
+              ),
+            ),
+            const SizedBox(width: 5),
+            Text('实测体重',
+                style: text.labelSmall?.copyWith(color: palette.textMuted)),
+          ],
+        ),
+        if (targetWeightKg != null)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('---',
+                  style: text.labelSmall?.copyWith(
+                      color: palette.textMuted, letterSpacing: -1)),
+              const SizedBox(width: 4),
+              Text('目标',
+                  style: text.labelSmall?.copyWith(color: palette.textMuted)),
+            ],
+          ),
+      ],
+    );
+  }
+
   Widget _buildSummaryPill(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     final isLb = bodyWeightUnit == BodyWeightUnit.lb;
     final isJin = bodyWeightUnit == BodyWeightUnit.jin;
     final unit = isJin ? '斤' : (isLb ? 'lb' : 'kg');
-    final latest = entries.last;
-    final first = entries.first;
-    final latestVal = isJin
-        ? UnitCalc.kgToJin(latest.weightKg)
-        : (isLb ? UnitCalc.kgToLbs(latest.weightKg) : latest.weightKg);
-    final rawDiff = latest.weightKg - first.weightKg;
+    double conv(double kg) => isJin
+        ? UnitCalc.kgToJin(kg)
+        : (isLb ? UnitCalc.kgToLbs(kg) : kg);
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final windowStart =
+        DateTime(today.year, today.month, today.day - (rangeDays - 1));
+    final inWindow = entries
+        .where((e) => !e.date.isBefore(windowStart) && !e.date.isAfter(today))
+        .toList();
+    final scope = inWindow.isNotEmpty ? inWindow : entries;
+
+    final maSeries = WeightMovingAverage(windowDays: 7).compute(entries);
+    final trendVal = maSeries.isNotEmpty
+        ? conv(maSeries.last.weightKg)
+        : conv(scope.last.weightKg);
+    final rawDiff = scope.last.weightKg - scope.first.weightKg;
     final diffVal = isJin
         ? rawDiff * 2.0
         : (isLb ? rawDiff * 2.20462 : rawDiff);
-    final diffStr = diffVal == 0
+    final diffStr = diffVal.abs() < 0.05
         ? '0.0'
         : '${diffVal > 0 ? '+' : ''}${diffVal.toStringAsFixed(1)}';
-    final dateStr = '${latest.date.month}/${latest.date.day}';
+    final minVal = conv(
+        scope.map((e) => e.weightKg).reduce((a, b) => a < b ? a : b));
+    final maxVal = conv(
+        scope.map((e) => e.weightKg).reduce((a, b) => a > b ? a : b));
+
+    Widget metricCol(String label, String value, Color valueColor) {
+      return Expanded(
+        child: Column(
+          children: [
+            Text(label,
+                style: text.labelSmall?.copyWith(
+                    color: palette.textMuted, fontSize: 10.5)),
+            const SizedBox(height: 2),
+            Text(
+              value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: text.labelMedium?.copyWith(
+                color: valueColor,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
       decoration: BoxDecoration(
         color: palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(14),
       ),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text.rich(
-            TextSpan(
-              style: text.labelSmall?.copyWith(color: palette.textMuted),
-              children: [
-                const TextSpan(text: '最新 '),
-                TextSpan(
-                  text: '${latestVal.toStringAsFixed(1)} $unit',
-                  style: TextStyle(
-                    color: scheme.primary,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
+          metricCol(
+            '7日趋势',
+            '${trendVal.toStringAsFixed(1)} $unit',
+            scheme.primary,
           ),
-          Text.rich(
-            TextSpan(
-              style: text.labelSmall?.copyWith(color: palette.textMuted),
-              children: [
-                const TextSpan(text: '区间 '),
-                TextSpan(
-                  text: '$diffStr $unit',
-                  style: TextStyle(
-                    color: diffVal <= 0 ? scheme.primary : palette.fatColor,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
+          Container(
+              width: 1,
+              height: 24,
+              color: palette.textMuted.withValues(alpha: 0.18)),
+          metricCol(
+            '区间变化',
+            '$diffStr $unit',
+            diffVal <= 0 ? scheme.primary : palette.fatColor,
           ),
-          Text(
-            dateStr,
-            style: text.labelSmall?.copyWith(color: palette.textMuted),
+          Container(
+              width: 1,
+              height: 24,
+              color: palette.textMuted.withValues(alpha: 0.18)),
+          metricCol(
+            '区间波动',
+            '${minVal.toStringAsFixed(1)}~${maxVal.toStringAsFixed(1)}',
+            palette.textStrong,
           ),
         ],
       ),
@@ -826,6 +1759,33 @@ class _BodyMetricsHeroCardState extends State<_BodyMetricsHeroCard> {
     await _loadUser();
   }
 
+  Future<void> _editTargetWeight() async {
+    HapticFeedback.selectionClick();
+    final trendsBloc = context.read<TrendsBloc>();
+    final rangeDays = trendsBloc.state is TrendsLoaded
+        ? (trendsBloc.state as TrendsLoaded).rangeDays
+        : 7;
+    final user = _user ?? await locator<GetUserUsecase>().getUserData();
+    if (!mounted) return;
+    final currentKg = widget.weightEntries.isNotEmpty
+        ? widget.weightEntries.last.weightKg
+        : user.weightKG;
+    final result = await showDialog<TargetWeightDialogResult>(
+      context: context,
+      builder: (_) => SetTargetWeightDialog(
+        initialKg: widget.targetWeightKg ?? currentKg,
+        hasExistingTarget: widget.targetWeightKg != null,
+        unit: widget.bodyWeightUnit,
+      ),
+    );
+    if (result == null || !mounted) return;
+    user.targetWeightKg = result.clear ? null : result.value;
+    await locator<ProfileBloc>().updateUser(user);
+    if (!mounted) return;
+    trendsBloc.add(LoadTrendsEvent(rangeDays: rangeDays));
+    await _loadUser();
+  }
+
   String _bmiLabel(double bmi) {
     if (bmi < 18.5) return '偏瘦';
     if (bmi < 24.0) return '健康';
@@ -883,13 +1843,49 @@ class _BodyMetricsHeroCardState extends State<_BodyMetricsHeroCard> {
 
     double? progress;
     String? progressSub;
+    String? nextMilestoneText;
     if (targetKg != null && currentKg > 0) {
-      final startKg = widget.weightEntries.isNotEmpty ? widget.weightEntries.first.weightKg : currentKg;
+      final isLosing = targetKg < currentKg;
+      // 减脂时以历史最高/起始体重作起点，增重时以历史最低/起始体重作起点，避免小幅反弹把进度归零
+      final startKg = widget.weightEntries.isNotEmpty
+          ? (isLosing
+              ? widget.weightEntries
+                  .map((e) => e.weightKg)
+                  .reduce((a, b) => a > b ? a : b)
+              : widget.weightEntries
+                  .map((e) => e.weightKg)
+                  .reduce((a, b) => a < b ? a : b))
+          : currentKg;
       final totalSpan = (startKg - targetKg).abs();
       final diff = (currentKg - targetKg).abs();
       final displayDiff = isJin ? diff * 2.0 : (isLb ? diff * 2.20462 : diff);
-      progress = totalSpan <= 0.05 ? 1.0 : (1.0 - (diff / totalSpan)).clamp(0.0, 1.0);
-      progressSub = diff <= 0.1 ? '已达成目标' : '还差 ${displayDiff.toStringAsFixed(1)} $unitStr';
+      progress =
+          totalSpan <= 0.05 ? 1.0 : (1.0 - (diff / totalSpan)).clamp(0.0, 1.0);
+      progressSub = diff <= 0.1
+          ? '已达成目标'
+          : '距总目标还差 ${displayDiff.toStringAsFixed(1)} $unitStr';
+
+      // Happy Scale 式阶段小目标：每 2 斤 / 1 kg 拆一个小台阶，降低心理压力
+      if (diff > 0.1) {
+        final step = isJin ? 2.0 : 1.0;
+        if (displayDiff > step * 1.1) {
+          final nextVal = isLosing
+              ? (displayWeight / step).floor() * step == displayWeight
+                  ? displayWeight - step
+                  : (displayWeight / step).floor() * step
+              : (displayWeight / step).ceil() * step == displayWeight
+                  ? displayWeight + step
+                  : (displayWeight / step).ceil() * step;
+          final clampedNext = isLosing
+              ? math.max(nextVal, displayTarget!)
+              : math.min(nextVal, displayTarget!);
+          final toNext = (displayWeight - clampedNext).abs();
+          if (toNext >= 0.15) {
+            nextMilestoneText =
+                '下一小目标 ${clampedNext.toStringAsFixed(1)} $unitStr（还差 ${toNext.toStringAsFixed(1)} $unitStr）';
+          }
+        }
+      }
     }
 
     return AppCard(
@@ -935,13 +1931,31 @@ class _BodyMetricsHeroCardState extends State<_BodyMetricsHeroCard> {
                         Text(unitStr, style: text.bodyMedium?.copyWith(color: palette.textMuted)),
                       ],
                     ),
-                    if (displayTarget != null) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        '目标 ${displayTarget.toStringAsFixed(1)} $unitStr',
-                        style: text.labelSmall?.copyWith(color: palette.textMuted),
+                    const SizedBox(height: 4),
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _editTargetWeight,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            displayTarget != null
+                                ? '目标 ${displayTarget.toStringAsFixed(1)} $unitStr'
+                                : '点击设置目标体重',
+                            style: text.labelSmall?.copyWith(
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: 3),
+                          Icon(
+                            Icons.edit_rounded,
+                            size: 12,
+                            color: scheme.primary,
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                     if (_estimateBodyFat(bmi) case final bf?) ...[
                       const SizedBox(height: 6),
                       Row(
@@ -1041,6 +2055,24 @@ class _BodyMetricsHeroCardState extends State<_BodyMetricsHeroCard> {
                 valueColor: AlwaysStoppedAnimation<Color>(scheme.primary),
               ),
             ),
+            if (nextMilestoneText != null) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Icon(Icons.flag_rounded, size: 14, color: scheme.primary),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      nextMilestoneText,
+                      style: text.labelSmall?.copyWith(
+                        color: palette.textStrong,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ],
         ],
       ),

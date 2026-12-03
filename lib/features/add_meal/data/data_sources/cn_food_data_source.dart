@@ -138,6 +138,55 @@ class FoodLibraryItem {
     };
   }
 
+  /// 将 [micronutrients] 中的微量元素（如 `维D: 2000 IU`、`钙: 600mg`、`钾: 150mg`）
+  /// 换算为每 100g 对应的标准数值（矿物质 mg、维D/维B12 µg），供打卡页「今日营养素」统计。
+  double? _extractMicroPer100(
+    List<String> keyKeywords, {
+    required bool targetIsUg,
+    bool isVitaminD = false,
+  }) {
+    if (micronutrients.isEmpty) return null;
+    final baseG = effectiveMicroBaseGrams;
+    if (baseG <= 0) return null;
+    for (final entry in micronutrients.entries) {
+      final k = entry.key.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '');
+      var matched = false;
+      for (final kw in keyKeywords) {
+        if (k == kw || k.contains(kw)) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) continue;
+      final parsed = MicroDoseParser.parse(entry.value);
+      if (parsed == null || parsed.value <= 0) continue;
+      final u = parsed.unit.toLowerCase();
+      double amountInTargetUnit;
+      if (targetIsUg) {
+        if (isVitaminD && (u == 'iu' || u == '国际单位')) {
+          amountInTargetUnit = parsed.value * 0.025; // 1 IU 维D = 0.025 µg
+        } else if (u == 'mg' || u == '毫克') {
+          amountInTargetUnit = parsed.value * 1000.0;
+        } else if (u == 'g' || u == '克') {
+          amountInTargetUnit = parsed.value * 1000000.0;
+        } else {
+          amountInTargetUnit = parsed.value; // 默认 µg / ug / mcg
+        }
+      } else {
+        // 目标单位 mg
+        if (u == 'g' || u == '克') {
+          amountInTargetUnit = parsed.value * 1000.0;
+        } else if (u == 'ug' || u == 'µg' || u == 'μg' || u == 'mcg' || u == '微克') {
+          amountInTargetUnit = parsed.value / 1000.0;
+        } else {
+          amountInTargetUnit = parsed.value; // 默认 mg
+        }
+      }
+      return amountInTargetUnit * (100.0 / baseG);
+    }
+    return null;
+  }
+
   MealEntity toMealEntity() {
     final primary = primaryServing;
     final hasServing = primary != null && primary.grams > 0;
@@ -146,6 +195,8 @@ class FoodLibraryItem {
         : (isUserCustom
             ? '我的食物库 · $category'
             : (isSupplement ? '运动补给品 · $category' : '中国食物成分表 · $category'));
+    final resolvedSodiumMg100 =
+        sodiumMg100 ?? _extractMicroPer100(const ['钠', 'sodium'], targetIsUg: false);
     return MealEntity(
       code: id,
       name: name,
@@ -168,7 +219,23 @@ class FoodLibraryItem {
         sugars100: sugars100,
         saturatedFat100: saturatedFat100,
         fiber100: fiber100,
-        sodium100: sodiumMg100 != null ? sodiumMg100! / 1000.0 : null,
+        // MealNutrimentsEntity.sodium100 的存储单位即为 mg/100g，不可再除以 1000
+        sodium100: resolvedSodiumMg100,
+        potassium100: _extractMicroPer100(const ['钾', 'potassium'], targetIsUg: false),
+        magnesium100: _extractMicroPer100(const ['镁', 'magnesium'], targetIsUg: false),
+        calcium100: _extractMicroPer100(const ['钙', 'calcium'], targetIsUg: false),
+        iron100: _extractMicroPer100(const ['铁', 'iron'], targetIsUg: false),
+        zinc100: _extractMicroPer100(const ['锌', 'zinc'], targetIsUg: false),
+        vitaminC100: _extractMicroPer100(const ['维c', '维生素c', 'vc', 'vitaminc'], targetIsUg: false),
+        vitaminD100: _extractMicroPer100(
+          const ['维d', '维生素d', 'vd', 'vitamind'],
+          targetIsUg: true,
+          isVitaminD: true,
+        ),
+        vitaminB12100: _extractMicroPer100(
+          const ['维b12', '维生素b12', 'vb12', 'b12', 'vitaminb12'],
+          targetIsUg: true,
+        ),
       ),
       source: MealSourceEntity.custom,
     );
@@ -555,6 +622,21 @@ class CnFoodDataSource {
       ],
       isCurated: true,
     ),
+    FoodLibraryItem(
+      id: 'cn_cur_niangao',
+      name: '年糕',
+      category: '常见主食',
+      kcal100: 154,
+      protein100: 3.3,
+      carbs100: 34.7,
+      fat100: 0.6,
+      fiber100: 0.5,
+      servings: [
+        FoodServingOption(label: '1条', grams: 30),
+        FoodServingOption(label: '1份', grams: 100),
+      ],
+      isCurated: true,
+    ),
   ];
 
   static const int _maskStaple = 1 << 0;
@@ -914,10 +996,28 @@ class CnFoodDataSource {
     return scored.take(limit).map((e) => e.item).toList();
   }
 
+  static final _zhModifierPattern = RegExp(
+    r'五常|东北|泰国|香米|去骨|带皮|原味|红烧|清炒|爆炒|香煎|水煮|清蒸|酱卤|麻辣|香辣|蒜蓉|黑椒|'
+    r'中(?=[翅腿])|[段条块片丝丁粒糯嫩鲜香卤烤煎煮炖蒸炒]',
+  );
+
   /// 全局餐食检索（供 AddMealScreen 与 AI 识餐调用）：用户自建 > 运动补给品 > 精选高频中餐 > 中国食物成分表。
   Future<List<MealEntity>> search(String query, {int limit = 25}) async {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return const [];
+    final firstPass = await _searchCore(q, limit: limit);
+    if (firstPass.isNotEmpty) return firstPass;
+
+    // 针对中文复合词（如「鸡中翅」「糯鸡爪」「玉米段」「年糕条」「土豆块」「五常大米」），
+    // 剥离部位/切法/产地修饰词后再检索一次，避免命中不到本土食材库而误落回无关远端调味料（如「鸡粉」）。
+    final stripped = q.replaceAll(_zhModifierPattern, '').trim();
+    if (stripped.length >= 2 && stripped != q) {
+      return _searchCore(stripped, limit: limit);
+    }
+    return const [];
+  }
+
+  Future<List<MealEntity>> _searchCore(String q, {required int limit}) async {
     final customEntries = await _getCustomEntries();
     final entries = await _ensureAssetLoaded();
 
@@ -977,6 +1077,44 @@ class CnFoodDataSource {
   }
 
   static final _aliasSuffixPattern = RegExp(r'[（(\[［].*$');
+  static final _aliasBracketPattern = RegExp(r'[\[［]([^\]］]+)[\]］]');
+  static final _aliasDelimiterPattern = RegExp(r'[、，,/／\s]+');
+
+  static int _formPenalty(_CnFoodEntry entry, String q) {
+    final name = entry.nameLower;
+    final cat = entry.categoryLower;
+    var penalty = 0;
+    if (!q.contains('油') &&
+        (name.endsWith('油') || cat.contains('植物油') || cat.contains('油脂'))) {
+      penalty += 45;
+    }
+    if (!q.contains('粉') &&
+        !q.contains('淀粉') &&
+        !q.contains('精') &&
+        (name.endsWith('粉') || name.endsWith('淀粉') || name.endsWith('精'))) {
+      penalty += 30;
+    }
+    if (!q.contains('干') &&
+        !q.contains('脱水') &&
+        (name.contains('脱水') ||
+            name.contains('，干') ||
+            name.contains('、干') ||
+            name.contains('（干'))) {
+      penalty += 20;
+    }
+    return penalty;
+  }
+
+  static bool _matchesBracketAlias(String nameLower, String q) {
+    for (final m in _aliasBracketPattern.allMatches(nameLower)) {
+      final inner = m.group(1);
+      if (inner == null) continue;
+      for (final part in inner.split(_aliasDelimiterPattern)) {
+        if (part.trim() == q) return true;
+      }
+    }
+    return false;
+  }
 
   static int _scoreQueryEntry(
     _CnFoodEntry entry,
@@ -984,16 +1122,18 @@ class CnFoodDataSource {
     List<int> qUnits,
   ) {
     final nameLower = entry.nameLower;
-    if (nameLower == q) return 140;
-    if (entry.baseName == q) return 125;
-    if (nameLower.startsWith(q)) {
-      return 100 - (nameLower.length - q.length).clamp(0, 20);
-    }
-    if (nameLower.contains(q)) {
-      return 72 - (nameLower.length - q.length).clamp(0, 20);
-    }
-    if (entry.categoryLower.contains(q)) return 45;
-    if (qUnits.length >= 2) {
+    int rawScore;
+    if (nameLower == q) {
+      rawScore = 140;
+    } else if (entry.baseName == q || _matchesBracketAlias(nameLower, q)) {
+      rawScore = 125;
+    } else if (nameLower.startsWith(q)) {
+      rawScore = 100 - (nameLower.length - q.length).clamp(0, 20);
+    } else if (nameLower.contains(q)) {
+      rawScore = 72 - (nameLower.length - q.length).clamp(0, 20);
+    } else if (entry.categoryLower.contains(q)) {
+      rawScore = 45;
+    } else if (qUnits.length >= 2) {
       // 按顺序子序列匹配，直接比较 UTF-16 codeUnits 避免循环内 String.fromCharCode 分配
       final targetUnits = entry.nameCodeUnits;
       var pos = 0;
@@ -1010,9 +1150,12 @@ class CnFoodDataSource {
         }
         if (!found) return 0;
       }
-      return 48 - nameLower.length.clamp(0, 15);
+      rawScore = 48 - nameLower.length.clamp(0, 15);
+    } else {
+      return 0;
     }
-    return 0;
+    final adjusted = rawScore - _formPenalty(entry, q);
+    return adjusted > 0 ? adjusted : 1;
   }
 }
 

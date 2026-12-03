@@ -180,8 +180,8 @@ List<ParsedMealItem> mealItemsFromJson(Object? rawItems) {
 /// are none, because dropping every entry is not a batch with holes in it,
 /// it is a reply that was not the one asked for.
 ParsedMealItem? _mealItemFrom(Map<dynamic, dynamic> raw) {
-  final query = raw['query'];
-  if (query is! String) return null;
+  final query = raw['query'] ?? raw['name'] ?? raw['food'];
+  if (query is! String || query.trim().isEmpty) return null;
 
   // Numbers arrive as int or double depending on how the model wrote them; a
   // string is accepted too rather than dropping an otherwise fine item over

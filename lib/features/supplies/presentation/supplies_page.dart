@@ -307,48 +307,67 @@ class _SuppliesPageState extends State<SuppliesPage> {
 
     return Column(
       children: [
-        // 顶部紧凑工具栏：打卡汇总 + 视图切换 + 新增
+        // 顶部紧凑工具栏：磨砂卡片衬底，在壁纸上保持高对比度清晰可读
         Padding(
-          padding: const EdgeInsets.fromLTRB(Dimens.spacing16, 6, Dimens.spacing16, 8),
-          child: Row(
-            children: [
-              Text(
-                '今日打卡 $doneTodayCount/${_items.length}',
-                style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                '· 右滑补货 · 左滑撤销',
-                style: textTheme.labelSmall?.copyWith(color: palette.textMuted),
-              ),
-              const Spacer(),
-              IconButton(
-                tooltip: _gridMode ? '切换紧凑列表' : '切换双列磁贴',
-                onPressed: () {
-                  HapticFeedback.selectionClick();
-                  setState(() => _gridMode = !_gridMode);
-                },
-                icon: Icon(
-                  _gridMode ? Icons.view_agenda_outlined : Icons.grid_view_rounded,
-                  size: 20,
-                  color: palette.textMuted,
+          padding: const EdgeInsets.fromLTRB(Dimens.spacing16, 4, Dimens.spacing16, 8),
+          child: AppCard(
+            borderRadius: 18,
+            padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '今日打卡 $doneTodayCount/${_items.length}',
+                        style: textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          color: palette.textStrong,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        '右滑补货 · 左滑撤销',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: palette.textMuted,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                visualDensity: VisualDensity.compact,
-              ),
-              FilledButton.tonalIcon(
-                onPressed: () => _openEditor(),
-                icon: const Icon(Icons.add_rounded, size: 17),
-                label: const Text('新增'),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, 34),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                IconButton(
+                  tooltip: _gridMode ? '切换紧凑列表' : '切换双列磁贴',
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _gridMode = !_gridMode);
+                  },
+                  icon: Icon(
+                    _gridMode ? Icons.view_agenda_outlined : Icons.grid_view_rounded,
+                    size: 20,
+                    color: palette.textStrong,
+                  ),
+                  visualDensity: VisualDensity.compact,
                 ),
-              ),
-            ],
+                FilledButton.tonalIcon(
+                  onPressed: () => _openEditor(),
+                  icon: const Icon(Icons.add_rounded, size: 17),
+                  label: const Text('新增'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
 
-        // 待补货聚合提醒条
+        // 待补货聚合提醒条（高对比度暖色磨砂底）
         if (lowItems.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(Dimens.spacing16, 0, Dimens.spacing16, 8),
@@ -363,19 +382,28 @@ class _SuppliesPageState extends State<SuppliesPage> {
               },
               child: Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 decoration: BoxDecoration(
-                  color: palette.fatColor.withValues(alpha: isDark ? 0.18 : 0.12),
+                  color: isDark
+                      ? const Color(0xE62B1E12)
+                      : const Color(0xF2FFF7ED),
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(
-                    color: palette.fatColor.withValues(alpha: 0.35),
-                    width: 0.8,
+                    color: isDark
+                        ? const Color(0x88F59E0B)
+                        : const Color(0x66EA580C),
+                    width: 1.0,
                   ),
                 ),
                 child: Row(
                   children: [
-                    Icon(Icons.notifications_active_outlined,
-                        size: 16, color: palette.fatColor),
+                    Icon(
+                      Icons.notifications_active_rounded,
+                      size: 16,
+                      color: isDark
+                          ? const Color(0xFFFBBF24)
+                          : const Color(0xFFC2410C),
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -383,15 +411,20 @@ class _SuppliesPageState extends State<SuppliesPage> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: textTheme.labelMedium?.copyWith(
-                          color: palette.fatColor,
-                          fontWeight: FontWeight.w700,
+                          color: isDark
+                              ? const Color(0xFFFDE68A)
+                              : const Color(0xFF9A3412),
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
                     ),
                     Text(
                       _selectedCategory == '待补货' ? '看全部' : '去补货 >',
                       style: textTheme.labelSmall?.copyWith(
-                        color: palette.fatColor,
+                        color: isDark
+                            ? const Color(0xFFFBBF24)
+                            : const Color(0xFFC2410C),
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ],

@@ -15,8 +15,8 @@ void main() {
       expect(s.longest, 10);
     });
 
-    test('a gap breaks the run; longest is the best span', () {
-      // on track 1-3, off 4, on 5-9, off 10 (today off)
+    test('unfinished today preserves streak ending yesterday; longest is best span', () {
+      // on track 1-3, off 4, on 5-9, today (10th) not finished yet
       final onTrack = {
         _d(2026, 5, 1), _d(2026, 5, 2), _d(2026, 5, 3),
         _d(2026, 5, 5), _d(2026, 5, 6), _d(2026, 5, 7),
@@ -24,7 +24,14 @@ void main() {
       };
       final s = streakStats(onTrack, start, today);
       expect(s.longest, 5); // 5..9
-      expect(s.current, 0); // today (10th) not on track
+      expect(s.current, 5); // preserves 5..9 while today (10th) is in progress
+    });
+
+    test('missing both yesterday and today resets current to 0', () {
+      final onTrack = {_d(2026, 5, 5), _d(2026, 5, 6), _d(2026, 5, 7), _d(2026, 5, 8)};
+      final s = streakStats(onTrack, start, today);
+      expect(s.longest, 4);
+      expect(s.current, 0);
     });
 
     test('current counts the run ending today', () {

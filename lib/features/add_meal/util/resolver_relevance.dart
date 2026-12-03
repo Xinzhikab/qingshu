@@ -119,20 +119,123 @@ const noPortionsPenalty = 0.15;
 /// Unlike the shared ranker, a backend record with no labelled portion
 /// loses [noPortionsPenalty] — see there for why the Food tab never does,
 /// and why the data source's cut takes the same amount off.
-double scoreMealForResolution(MealEntity meal, String query) {
-  final queryTokens = tokenize(query);
-  if (queryTokens.isEmpty) return 0.0;
+/// 提取中文标准食物名中的主名与方括号/圆括号别名，例如：
+/// - `马铃薯［土豆、洋芋］` -> `马铃薯`, `土豆`, `洋芋`
+/// - `玉米（鲜）` -> `玉米`
+/// - `甘薯（红心）［山芋、红薯］` -> `甘薯`, `山芋`, `红薯`
+final _bracketStartPattern = RegExp(r'[（(\[［]');
+final _aliasGroupPattern = RegExp(r'[\[［]([^\]］]+)[\]］]');
+final _parenGroupPattern = RegExp(r'[（(]([^）)]+)[）)]');
+final _aliasSplitPattern = RegExp(r'[、，,/／\s]+');
 
-  final nameScore = scoreText(
+double _scoreNameWithChineseAliases(
+  MealEntity meal,
+  Set<String> queryTokens,
+) {
+  var best = scoreText(
     meal.scoringName,
     queryTokens,
     qualifiers: meal.scoringQualifiers,
   );
+  final rawName = meal.name?.trim();
+  if (rawName == null || rawName.isEmpty) return best;
+
+  final bracketIdx = rawName.indexOf(_bracketStartPattern);
+  if (bracketIdx > 0) {
+    final baseName = rawName.substring(0, bracketIdx).trim();
+    if (baseName.isNotEmpty) {
+      final baseScore = scoreText(baseName, queryTokens);
+      if (baseScore > best) best = baseScore;
+    }
+  }
+
+  for (final match in _aliasGroupPattern.allMatches(rawName)) {
+    final group = match.group(1);
+    if (group == null) continue;
+    for (final alias in group.split(_aliasSplitPattern)) {
+      final trimmed = alias.trim();
+      if (trimmed.isEmpty) continue;
+      final aliasScore = scoreText(trimmed, queryTokens);
+      if (aliasScore > best) best = aliasScore;
+    }
+  }
+
+  for (final match in _parenGroupPattern.allMatches(rawName)) {
+    final group = match.group(1);
+    if (group == null) continue;
+    for (final alias in group.split(_aliasSplitPattern)) {
+      final trimmed = alias.trim();
+      // 跳过纯状态/参数词，仅对长度 >= 2 的中文别名（如「小番茄」「西红柿」）加权
+      if (trimmed.length < 2 ||
+          trimmed == '代表值' ||
+          trimmed.startsWith('fat')) {
+        continue;
+      }
+      final aliasScore = scoreText(trimmed, queryTokens);
+      if (aliasScore > best) best = aliasScore;
+    }
+  }
+
+  return best;
+}
+
+/// 当查询词是普通食材（如「玉米」「土豆」「鸡翅」）时，对植物油、调味粉、干制/油炸零食
+/// 等高热量衍生品施加惩罚，防止「玉米 -> 玉米油(895kcal)」「土豆 -> 土豆片(584kcal)」。
+double _formMismatchPenalty(MealEntity meal, String query) {
+  final name = meal.name?.trim() ?? '';
+  if (name.isEmpty) return 0.0;
+  final brands = meal.brands ?? '';
+  var penalty = 0.0;
+
+  if (!query.contains('油') &&
+      (name.endsWith('油') ||
+          brands.contains('植物油') ||
+          brands.contains('油脂'))) {
+    penalty += 0.35;
+  }
+
+  if (!query.contains('粉') &&
+      !query.contains('淀粉') &&
+      !query.contains('精') &&
+      !query.contains('酱') &&
+      (name.endsWith('粉') ||
+          name.endsWith('淀粉') ||
+          name.endsWith('精') ||
+          name.endsWith('酱'))) {
+    penalty += 0.25;
+  }
+
+  if (!query.contains('干') &&
+      !query.contains('脱水') &&
+      !query.contains('片') &&
+      !query.contains('脆') &&
+      !query.contains('酥')) {
+    if (name.contains('脱水') ||
+        name.contains('（干') ||
+        name.contains('，干') ||
+        name.contains('、干') ||
+        name.endsWith('干') ||
+        name.endsWith('片') ||
+        name.contains('脆皮') ||
+        name.contains('薯片')) {
+      penalty += 0.15;
+    }
+  }
+
+  return penalty;
+}
+
+double scoreMealForResolution(MealEntity meal, String query) {
+  final queryTokens = tokenize(query);
+  if (queryTokens.isEmpty) return 0.0;
+
+  final nameScore = _scoreNameWithChineseAliases(meal, queryTokens);
   final brandScore = scoreText(meal.brands, queryTokens);
   var score = nameScore >= brandScore ? nameScore : brandScore * 0.6;
 
   if (meal.detailed) score += detailedBonus;
   if (meal.machineTranslatedName) score -= _machineTranslatedPenalty;
+  score -= _formMismatchPenalty(meal, query);
 
   // Backend records only. `MealEntity.portions` is filled from the
   // backend's portion lookup and from nowhere else, so an Open Food Facts

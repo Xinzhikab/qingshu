@@ -307,6 +307,7 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
             ),
             TableCalendar(
               locale: Localizations.localeOf(context).toLanguageTag(),
+              availableGestures: AvailableGestures.horizontalSwipe,
               rowHeight: 44,
               headerStyle: HeaderStyle(
                 titleCentered: true,

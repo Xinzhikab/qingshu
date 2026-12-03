@@ -68,6 +68,7 @@ class WallpaperConfig {
   final double wallpaperBlur; // 0.0 ~ 30.0（固定背景模糊，GPU 纹理缓存）
   final double glassBlur; // 0.0 ~ 24.0（卡片/底栏毛玻璃 BackdropFilter）
   final double cardOpacity; // 0.25 ~ 0.95（玻璃卡片不透明度）
+  final double navOpacity; // 0.40 ~ 1.00（底部导航栏独立不透明度）
   final double overlayOpacity; // 0.0 ~ 0.70（背景柔光/暗角遮罩深浅）
   final int imageVersion;
 
@@ -77,6 +78,7 @@ class WallpaperConfig {
     this.wallpaperBlur = 6.0,
     this.glassBlur = 14.0,
     this.cardOpacity = 0.72,
+    this.navOpacity = 0.94,
     this.overlayOpacity = 0.16,
     this.imageVersion = 0,
   });
@@ -93,6 +95,7 @@ class WallpaperConfig {
     double? wallpaperBlur,
     double? glassBlur,
     double? cardOpacity,
+    double? navOpacity,
     double? overlayOpacity,
     int? imageVersion,
   }) {
@@ -103,6 +106,7 @@ class WallpaperConfig {
           (wallpaperBlur ?? this.wallpaperBlur).clamp(0.0, 30.0),
       glassBlur: (glassBlur ?? this.glassBlur).clamp(0.0, 24.0),
       cardOpacity: (cardOpacity ?? this.cardOpacity).clamp(0.25, 0.95),
+      navOpacity: (navOpacity ?? this.navOpacity).clamp(0.40, 1.00),
       overlayOpacity:
           (overlayOpacity ?? this.overlayOpacity).clamp(0.0, 0.70),
       imageVersion: imageVersion ?? this.imageVersion,
@@ -115,6 +119,7 @@ class WallpaperConfig {
         'wallpaperBlur': wallpaperBlur,
         'glassBlur': glassBlur,
         'cardOpacity': cardOpacity,
+        'navOpacity': navOpacity,
         'overlayOpacity': overlayOpacity,
         'imageVersion': imageVersion,
       };
@@ -128,6 +133,8 @@ class WallpaperConfig {
             ((map['glassBlur'] as num?)?.toDouble() ?? 14.0).clamp(0.0, 24.0),
         cardOpacity:
             ((map['cardOpacity'] as num?)?.toDouble() ?? 0.72).clamp(0.25, 0.95),
+        navOpacity:
+            ((map['navOpacity'] as num?)?.toDouble() ?? 0.94).clamp(0.40, 1.00),
         overlayOpacity:
             ((map['overlayOpacity'] as num?)?.toDouble() ?? 0.16).clamp(0.0, 0.70),
         imageVersion: (map['imageVersion'] as num?)?.toInt() ?? 0,
@@ -226,6 +233,7 @@ class WallpaperProvider extends ChangeNotifier {
     double? wallpaperBlur,
     double? glassBlur,
     double? cardOpacity,
+    double? navOpacity,
     double? overlayOpacity,
     bool persist = true,
   }) async {
@@ -233,6 +241,7 @@ class WallpaperProvider extends ChangeNotifier {
       wallpaperBlur: wallpaperBlur,
       glassBlur: glassBlur,
       cardOpacity: cardOpacity,
+      navOpacity: navOpacity,
       overlayOpacity: overlayOpacity,
     );
     notifyListeners();

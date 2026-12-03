@@ -6,6 +6,7 @@ import 'package:opennutritracker/core/domain/entity/user_activity_entity.dart';
 import 'package:opennutritracker/core/utils/ai_credential_storage.dart';
 import 'package:opennutritracker/core/utils/ai_model_catalogue.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
+import 'package:opennutritracker/features/diary/presentation/widgets/daily_nutrient_panel.dart';
 
 class DailyDietSnapshot {
   final double totalKcalDaily;
@@ -247,21 +248,78 @@ class DailyDietAiException implements Exception {
 class DailyDietAnalysisService {
   static const _systemPrompt = '''
 你是一位务实、贴心的中文注册营养师与运动饮食顾问。
-请根据用户今日的饮食记录、热量剩余、三大营养素（蛋白质/碳水/脂肪）、饮水与运动情况，输出简洁、可执行、符合中国日常饮食习惯的点评。
+请根据用户今日的饮食记录、热量剩余、三大营养素（蛋白质/碳水/脂肪）、已记录微量元素（膳食纤维/钠/饱和脂肪/糖/钙/铁/钾/镁/维生素D/维生素B12）、饮水与运动情况，输出简洁、可执行、符合中国日常饮食习惯的点评。
 若数据标注了「分析对象：我的结伴对象」，请在点评与下一餐建议里兼顾伴侣关心视角（例如我可以顺手帮她准备/点什么、提醒她补水或补蛋白）。
 严格只输出一段合法的 JSON（不要任何 markdown 之外的多余解释）：
 {
   "score": 82,
   "headline": "一句话总结今天整体吃得怎么样（20-36字，温和客观有重点）",
   "highlights": ["做得不错的地方1（简短具体）", "做得不错的地方2"],
-  "gaps": ["需要注意或欠缺的地方1（如蛋白缺口/油脂偏高/喝水少/缺少蔬果）", "需要注意的地方2"],
-  "next_meal_advice": ["结合当前时间和剩余热量的具体下一餐或补给建议1（给出真实常见中式食物与大概份量）", "具体建议2"]
+  "gaps": ["需要注意或欠缺的地方1（如蛋白缺口/高钠或高糖/纤维偏低/喝水少/微量元素缺口）", "需要注意的地方2"],
+  "next_meal_advice": ["结合当前时间、剩余热量与微量元素缺口的具体下一餐或补给建议1（给出真实常见中式食物与大概份量）", "具体建议2"]
 }
 要求：
 1. score 为 0-100 整数；若今天还没记录任何餐食，score 给 60 左右并给出开餐建议。
-2. 每条建议控制在 18-45 字，直接讲重点，不要空泛说教。
-3. highlights、gaps、next_meal_advice 各给 2-3 条。
+2. 若提供了「今日已记录微量元素」，请结合高钠/高糖/高饱和脂肪、膳食纤维与维D/钙/镁等实际有数值的项目做精准点评；未列出或未标注的微量元素可能只是普通家常菜未记录，切勿武断判为严重缺乏。
+3. 每条建议控制在 18-45 字，直接讲重点，不要空泛说教。
+4. highlights、gaps、next_meal_advice 各给 2-3 条。
 ''';
+
+  static Future<String> _buildMicronutrientPromptSection(
+    DailyDietSnapshot snapshot,
+  ) async {
+    final allIntakes = [
+      ...snapshot.breakfast,
+      ...snapshot.lunch,
+      ...snapshot.dinner,
+      ...snapshot.snack,
+    ];
+    if (allIntakes.isEmpty) return '';
+    final fallbacks = await DailyNutrientPanel.loadCustomFallbackMaps();
+    final totals = NutrientPanelTotals.fromIntakes(
+      allIntakes,
+      fallbackByCode: fallbacks.byCode,
+      fallbackByName: fallbacks.byName,
+    );
+
+    String fmtVal(double v, String unit) =>
+        '${v.toStringAsFixed(v >= 10 ? 0 : 1)}$unit';
+
+    final items = <({
+      String key,
+      String label,
+      double val,
+      double ref,
+      String unit,
+      bool isLimit,
+    })>[
+      (key: NutrientPanelKeys.fiber, label: '膳食纤维', val: totals.fiberG, ref: DailyNutrientPanel.defaultFibreRefG, unit: 'g', isLimit: false),
+      (key: NutrientPanelKeys.sodium, label: '钠', val: totals.sodiumMg, ref: DailyNutrientPanel.defaultSodiumRefMg, unit: 'mg', isLimit: true),
+      (key: NutrientPanelKeys.saturatedFat, label: '饱和脂肪', val: totals.saturatedFatG, ref: DailyNutrientPanel.defaultSaturatedFatRefG, unit: 'g', isLimit: true),
+      (key: NutrientPanelKeys.sugar, label: '糖', val: totals.sugarG, ref: DailyNutrientPanel.defaultSugarRefG, unit: 'g', isLimit: true),
+      (key: NutrientPanelKeys.calcium, label: '钙', val: totals.calciumMg, ref: DailyNutrientPanel.defaultCalciumRefMg, unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.iron, label: '铁', val: totals.ironMg, ref: 14.0, unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.potassium, label: '钾', val: totals.potassiumMg, ref: DailyNutrientPanel.defaultPotassiumRefMg, unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.magnesium, label: '镁', val: totals.magnesiumMg, ref: DailyNutrientPanel.defaultMagnesiumRefMg, unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.vitaminD, label: '维生素D', val: totals.vitaminDMcg, ref: DailyNutrientPanel.defaultVitaminDRefUg, unit: 'µg', isLimit: false),
+      (key: NutrientPanelKeys.vitaminB12, label: '维生素B12', val: totals.vitaminB12Mcg, ref: DailyNutrientPanel.defaultVitaminB12RefUg, unit: 'µg', isLimit: false),
+    ];
+
+    final lines = <String>[];
+    for (final item in items) {
+      if (item.val <= 0) continue;
+      final refPrefix = item.isLimit ? '上限' : '参考';
+      final sources = totals.contributorsByKey[item.key];
+      final sourceText = (sources != null && sources.isNotEmpty)
+          ? '（主要来源：${sources.map((c) => '${c.name} ${fmtVal(c.amount, item.unit)}').join('、')}）'
+          : '';
+      lines.add(
+        '- ${item.label}：${fmtVal(item.val, item.unit)} / $refPrefix ${fmtVal(item.ref, item.unit)}$sourceText',
+      );
+    }
+    if (lines.isEmpty) return '';
+    return '\n今日已记录微量元素（仅统计有标注的记录，未列出项代表暂未标注）：\n${lines.join('\n')}\n';
+  }
 
   static Future<DailyDietAnalysisResult> analyzeWithAi(
     DailyDietSnapshot snapshot, {
@@ -296,8 +354,9 @@ class DailyDietAnalysisService {
     final targetDesc = (subjectName != null && subjectName.trim().isNotEmpty)
         ? '我对象（${subjectName.trim()}）今天'
         : '我今天';
+    final microSection = await _buildMicronutrientPromptSection(snapshot);
     final userPrompt =
-        '请分析$targetDesc的饮食数据并按 JSON 格式返回：\n\n${snapshot.toPromptSummary(subjectName: subjectName)}';
+        '请分析$targetDesc的饮食数据并按 JSON 格式返回：\n\n${snapshot.toPromptSummary(subjectName: subjectName)}$microSection';
     final raw = selection.provider == AiProvider.anthropic
         ? await _callAnthropic(selection, modelId, userPrompt)
         : await _callOpenAiCompatible(selection, modelId, userPrompt);

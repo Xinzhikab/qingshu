@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:logging/logging.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:opennutritracker/core/domain/entity/intake_type_entity.dart';
+import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/utils/ai_credential_storage.dart';
 import 'package:opennutritracker/features/add_meal/presentation/log_tray.dart';
 import 'package:opennutritracker/core/utils/navigation_predicates.dart';
@@ -44,9 +45,13 @@ class BulkAddScreenArguments {
   /// copy of the field they just filled in.
   final String? initialText;
 
-  /// Opened from the Snap meal tile: go straight to the camera, or to the AI
-  /// setup when no model that can read a photo is configured yet.
+  /// Opened from the Snap meal tile: go straight to the camera/gallery picker,
+  /// or to the AI setup when no model that can read a photo is configured yet.
   final bool startWithPhoto;
+
+  /// Optional path to an already-saved meal photo (e.g. from "先拍后记"),
+  /// sent straight to AI recognition without re-picking.
+  final String? initialPhotoPath;
 
   /// The add-food screen's "To log" list. With one, the button puts the
   /// checked rows on it and returns there instead of logging them.
@@ -58,6 +63,7 @@ class BulkAddScreenArguments {
     this.usesImperialUnits, {
     this.initialText,
     this.startWithPhoto = false,
+    this.initialPhotoPath,
     this.logTray,
   });
 }
@@ -97,6 +103,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
   /// whole batch, so reporting one at a time asks the user to resubmit for
   /// each. #1013.
   final _quantityErrors = <int, BulkAddQuantityError>{};
+  Uint8List? _lastPhotoBytes;
 
   /// Whether the photo action is offered at all. Held rather than resolved
   /// inside `build` — a future rebuilt on every frame would re-read the
@@ -321,12 +328,59 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _onParsePressed();
         });
+      } else if (_args.initialPhotoPath != null &&
+          _args.initialPhotoPath!.trim().isNotEmpty) {
+        final path = _args.initialPhotoPath!;
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => unawaited(_startWithSavedPhoto(path)),
+        );
       } else if (_args.startWithPhoto) {
         WidgetsBinding.instance.addPostFrameCallback(
           (_) => unawaited(_startWithPhoto()),
         );
       }
     }
+  }
+
+  Future<void> _startWithSavedPhoto(String photoPath) async {
+    if (!mounted) return;
+    if (await locator<AiCredentialStorage>().isHidden()) return;
+    if (!await _photoAvailable) {
+      if (!mounted) return;
+      await _openSettings(
+        arguments: const SettingsScreenArguments(openAiAssist: true),
+      );
+      if (!mounted || !await _photoAvailable) return;
+    }
+    if (!mounted) return;
+    final destination = await _photoDestination;
+    if (!mounted || destination == null) return;
+    final MealPhoto? photo;
+    try {
+      photo = await MealPhotoEncoder.encode(
+        photoPath,
+        format: MealPhotoFormat.forProvider(destination.provider),
+      );
+    } catch (e, stackTrace) {
+      _log.warning('Encoding saved meal photo failed', e, stackTrace);
+      if (!mounted) return;
+      _bloc.add(const ReadMealPhotoFailedEvent(BulkAddPhotoError.unreadable));
+      return;
+    }
+    if (!mounted) return;
+    if (photo == null) {
+      _bloc.add(const ReadMealPhotoFailedEvent(BulkAddPhotoError.unreadable));
+      return;
+    }
+    setState(() => _lastPhotoBytes = photo!.bytes);
+    _resetAmountControllers();
+    _bloc.add(
+      ReadMealPhotoEvent(
+        photo: photo,
+        localeCode: Localizations.localeOf(context).languageCode,
+        usesImperialUnits: _args.usesImperialUnits,
+      ),
+    );
   }
 
   /// The Snap meal tile's way in. Offered to everyone, so it has to have
@@ -534,40 +588,55 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
   Widget _buildPhotoSource(BuildContext context) {
     final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-      child: Row(
-        children: [
-          Container(
-            width: 56,
-            height: 56,
-            decoration: BoxDecoration(
-              color: theme.colorScheme.secondaryContainer,
-              borderRadius: BorderRadius.circular(16),
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+      child: AppCard(
+        borderRadius: 18,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                width: 52,
+                height: 52,
+                color: theme.colorScheme.secondaryContainer,
+                child: _lastPhotoBytes != null
+                    ? Image.memory(_lastPhotoBytes!, fit: BoxFit.cover)
+                    : Icon(
+                        Icons.image_outlined,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+              ),
             ),
-            child: Icon(
-              Icons.image_outlined,
-              color: theme.colorScheme.onSurfaceVariant,
+            const SizedBox(width: 12),
+            Expanded(
+              child: AutoSizeText(
+                S.of(context).bulkAddYourPhotoLabel,
+                maxLines: 1,
+                minFontSize: 12,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
             ),
-          ),
-          const SizedBox(width: 12),
-          // One line beside Retake at any text size (AGENTS.md, row titles).
-          Expanded(
-            child: AutoSizeText(
-              S.of(context).bulkAddYourPhotoLabel,
-              maxLines: 1,
-              minFontSize: 12,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleSmall,
+            Semantics(
+              identifier: 'bulk-add-photo-retake',
+              child: FilledButton.tonalIcon(
+                onPressed: _onPhotoPressed,
+                icon: const Icon(Icons.photo_camera_rounded, size: 16),
+                label: Text(S.of(context).bulkAddRetakeLabel),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                ),
+              ),
             ),
-          ),
-          Semantics(
-            identifier: 'bulk-add-photo-retake',
-            child: TextButton(
-              onPressed: _onPhotoPressed,
-              child: Text(S.of(context).bulkAddRetakeLabel),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1035,10 +1104,13 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
     // Both rows below decide between one line and two, so they need the width
     // they were actually given rather than the screen's.
     return Opacity(
-      opacity: row.skipped ? 0.5 : 1.0,
+      opacity: row.skipped ? 0.55 : 1.0,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        child: LayoutBuilder(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+        child: AppCard(
+          borderRadius: 18,
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          child: LayoutBuilder(
           builder: (context, constraints) {
             final available = constraints.maxWidth;
             final actions = _rowActions(context, index, row);
@@ -1166,6 +1238,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
             );
           },
         ),
+        ),
       ),
     );
   }
@@ -1237,7 +1310,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
     // the text scale, so at 2x on a 320dp screen this row wanted 532px of a
     // 288px slot and overflowed by 244. It scales now, like the other fixed
     // widths in the app. #824.
-    final fieldWidth = MediaQuery.textScalerOf(context).scale(110);
+    final fieldWidth = MediaQuery.textScalerOf(context).scale(84);
     final unitWidth = _unitDropdownWidth(context, row) + _unitPillPadding;
     final energyText = _energyLabel(context, row);
     final detailText = _energyDetailLabel(context, row);
@@ -1245,35 +1318,27 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       _textWidth(context, energyText, theme.textTheme.titleSmall),
       _textWidth(context, detailText, theme.textTheme.bodySmall),
     );
-    // Nothing flexes 532px into 288px. Where the three do not fit, they take
-    // a line each rather than share one: the unit is a whole word in some
-    // locales, and a clipped unit is not a narrower reading of the amount,
-    // it is a wrong one.
-    final stacked = available < fieldWidth + 12 + unitWidth + 8 + energyWidth;
+    final stacked = available < fieldWidth + 8 + unitWidth + 8 + math.min(energyWidth, 110);
 
     final field = TextField(
       controller: controller,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-      // Same shape the manual-entry field enforces, so the two paths accept
-      // exactly the same input.
       inputFormatters: [
         FilteringTextInputFormatter.allow(bulkAddQuantityPattern),
       ],
+      style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
       decoration: InputDecoration(
-        labelText: S.of(context).quantityLabel,
+        hintText: S.of(context).quantityLabel,
         isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         filled: true,
-        fillColor: theme.colorScheme.secondaryContainer,
+        fillColor: theme.colorScheme.secondaryContainer.withValues(alpha: 0.72),
         border: const OutlineInputBorder(
-          borderRadius: BorderRadius.all(Radius.circular(23)),
+          borderRadius: BorderRadius.all(Radius.circular(14)),
           borderSide: BorderSide.none,
         ),
       ),
       onChanged: (value) {
-        // The complaint belonged to the text that is no longer there.
-        // Re-checking as they type would put it back mid-keystroke, which
-        // is the thing `amountText` is a String to avoid; the next submit
-        // asks again.
         if (_quantityErrors.containsKey(index)) {
           setState(() => _quantityErrors.remove(index));
         }
@@ -1281,22 +1346,20 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       },
     );
 
-    // A pill like the amount beside it, rather than an underlined dropdown.
     final unit = Container(
-      padding: const EdgeInsets.symmetric(horizontal: _unitPillPadding / 2),
+      height: 40,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
-        color: theme.colorScheme.secondaryContainer,
-        borderRadius: BorderRadius.circular(23),
+        color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(14),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           value: row.effectiveUnit,
           items: _unitItems(context, row),
-          borderRadius: BorderRadius.circular(16),
-          // Only when it has a line to fill; on a shared line it takes the
-          // width its longest unit needs, which is what `stacked` was
-          // measured against.
-          isExpanded: stacked,
+          isDense: true,
+          borderRadius: BorderRadius.circular(14),
+          isExpanded: false,
           onChanged: (value) {
             if (value != null) _bloc.add(ChangeRowUnitEvent(index, value));
           },
@@ -1304,19 +1367,26 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       ),
     );
 
-    // The figure, and under it what it is made of: the macros for a weight
-    // or volume, or the weight a count of portions stands for — "3 eggs" is
-    // only checkable once it says how many grams that was taken to be.
     final energy = Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(energyText, style: theme.textTheme.titleSmall),
+        Text(
+          energyText,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.w800,
+          ),
+        ),
         if (detailText.isNotEmpty)
           Text(
             detailText,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
+              fontSize: 11.5,
             ),
           ),
       ],
@@ -1325,7 +1395,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
     final error = _quantityErrors[index];
 
     return Padding(
-      padding: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.only(top: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1333,23 +1403,25 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                field,
-                const SizedBox(height: 8),
-                unit,
-                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    SizedBox(width: fieldWidth, child: field),
+                    const SizedBox(width: 8),
+                    Flexible(child: unit),
+                  ],
+                ),
+                const SizedBox(height: 6),
                 Align(alignment: AlignmentDirectional.centerEnd, child: energy),
               ],
             )
-          // Unchanged wherever it fits, which is every ordinary text size:
-          // the figure stays on the same line, pushed to the trailing edge.
           else
             Row(
               children: [
                 SizedBox(width: fieldWidth, child: field),
-                const SizedBox(width: 12),
+                const SizedBox(width: 8),
                 unit,
-                const Spacer(),
-                energy,
+                const SizedBox(width: 8),
+                Expanded(child: energy),
               ],
             ),
           // The whole width, not the field's. `errorText` would put this
@@ -1615,7 +1687,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       AiProvider.ownServer =>
         S.of(context).bulkAddPhotoDisclosureOwnServer(destination.name),
     };
-    final shouldOpenCamera = await showModalBottomSheet<bool>(
+    final pickedSource = await showModalBottomSheet<ImageSource>(
       context: context,
       builder: (sheetContext) => SafeArea(
         child: Wrap(
@@ -1640,18 +1712,27 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
               child: ListTile(
                 leading: const Icon(Icons.photo_camera_rounded),
                 title: Text(S.of(sheetContext).mealImageTakePhoto),
-                onTap: () => Navigator.of(sheetContext).pop(true),
+                onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
+              ),
+            ),
+            Semantics(
+              identifier: 'bulk-add-photo-gallery',
+              child: ListTile(
+                leading: const Icon(Icons.photo_library_rounded),
+                title: const Text('从相册选择照片'),
+                onTap: () =>
+                    Navigator.of(sheetContext).pop(ImageSource.gallery),
               ),
             ),
           ],
         ),
       ),
     );
-    if (shouldOpenCamera != true || !mounted) return;
+    if (pickedSource == null || !mounted) return;
 
     final XFile? picked;
     try {
-      picked = await ImagePicker().pickImage(source: ImageSource.camera);
+      picked = await ImagePicker().pickImage(source: pickedSource);
     } catch (e, stackTrace) {
       _log.warning('Opening the meal photo camera failed', e, stackTrace);
       if (!mounted) return;
@@ -1687,6 +1768,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       return;
     }
 
+    setState(() => _lastPhotoBytes = photo!.bytes);
     // A photo replaces the previous batch, so the old controllers go with it.
     _resetAmountControllers();
 

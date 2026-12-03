@@ -28,7 +28,7 @@ class OpenAiMealItemsApi implements MealItemsApi {
 
   static const _maxOutputTokens = 1024;
 
-  static const defaultTimeout = Duration(seconds: 20);
+  static const defaultTimeout = Duration(seconds: 45);
 
   final http.Client _client;
   final String Function() _apiKey;

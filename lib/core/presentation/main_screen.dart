@@ -126,9 +126,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     final scheme = Theme.of(context).colorScheme;
     final wallpaper = context.watch<WallpaperProvider?>();
     final hasWallpaper = wallpaper != null && wallpaper.hasWallpaper;
-    final navAlpha = hasWallpaper
-        ? (wallpaper.config.cardOpacity + 0.10).clamp(0.45, 0.94)
-        : 0.92;
+    final navAlpha = hasWallpaper ? wallpaper.config.navOpacity : 0.96;
     return Scaffold(
       extendBody: true,
       appBar: _appbarPages[_selectedPageIndex],

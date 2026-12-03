@@ -5,7 +5,8 @@
 /// Current and longest run of on-track days within [windowStart]..[today]
 /// (both date-only, inclusive). A day not present in [onTrackDays] — whether
 /// off-track or simply untracked — breaks the run. [current] counts the run
-/// ending at [today]; if today isn't on track it's 0.
+/// ending at [today] when today is already on track, or falls back to ending
+/// at yesterday so an unfinished day never prematurely resets the streak to 0.
 ({int current, int longest}) streakStats(
   Set<DateTime> onTrackDays,
   DateTime windowStart,
@@ -26,8 +27,9 @@
     }
   }
 
+  final startOffset = onTrackDays.contains(today) ? 0 : 1;
   var current = 0;
-  for (var i = 0; i <= total; i++) {
+  for (var i = startOffset; i <= total; i++) {
     final day = DateTime(today.year, today.month, today.day - i);
     if (onTrackDays.contains(day)) {
       current++;

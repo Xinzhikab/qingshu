@@ -86,7 +86,7 @@ class OpenAiCompatibleMealItemsApi implements MealItemsApi {
 
   static const _maxTokens = 1024;
 
-  static const defaultTimeout = Duration(seconds: 20);
+  static const defaultTimeout = Duration(seconds: 45);
 
   final http.Client _client;
 
@@ -181,10 +181,47 @@ class OpenAiCompatibleMealItemsApi implements MealItemsApi {
     reasoningOff: toolCall == AiToolCall.forcedThinkingOff,
   );
 
+  static const _jsonFallbackInstruction =
+      '\n\nOutput ONLY a valid JSON object with no extra text: '
+      '{"items": [{"query": "食物名称", "quantity": 180, "unit": "g"}]}. '
+      'Use "g" or "ml" for estimated weight/volume, or integer "quantity" without "unit" for countable items. '
+      'If no food is visible, return {"items": []}.';
+
   @override
   Future<MealTextParseResult> requestItems({
     required MealContent content,
     required String system,
+  }) async {
+    try {
+      return await _sendRequest(
+        content: content,
+        system: system,
+        useTools: true,
+      );
+    } on MealInterpreterException catch (e) {
+      // 许多国产视觉模型（通义千问 VL / 智谱 GLM-4V / 豆包 / 硅基流动 / Ollama）
+      // 在带图请求里传 tools/tool_choice 会返回 400/404/422 或不返回 tool_calls；
+      // 此时自动降级为「纯 JSON 文本输出模式」重试一次，避免误判为不支持拍照。
+      final canFallbackToPlainJson =
+          e.failure == MealInterpreterFailure.unsupported ||
+          (content is MealPhotoContent &&
+              (e.statusCode == 400 ||
+                  e.statusCode == 404 ||
+                  e.statusCode == 422));
+      if (!canFallbackToPlainJson) rethrow;
+      _log.info('Retrying without tools in plain JSON mode (${e.reason})');
+      return _sendRequest(
+        content: content,
+        system: '$system$_jsonFallbackInstruction',
+        useTools: false,
+      );
+    }
+  }
+
+  Future<MealTextParseResult> _sendRequest({
+    required MealContent content,
+    required String system,
+    required bool useTools,
   }) async {
     final body = jsonEncode({
       'model': model,
@@ -200,76 +237,27 @@ class OpenAiCompatibleMealItemsApi implements MealItemsApi {
         {'role': 'system', 'content': system},
         {'role': 'user', 'content': _contentJson(content)},
       ],
-      'tools': [
-        {
-          'type': 'function',
-          'function': {
-            'name': mealItemsToolName,
-            'description': mealItemsToolDescription,
-            'parameters': mealItemsToolSchema,
-            // **No `strict: true`.** It looks like free rigour and is not.
-            //
-            // OpenAI's strict mode requires every key in `properties` to
-            // also appear in `required`, and refuses the whole request
-            // otherwise: "'required' is required to be supplied and to be an
-            // array including every key in properties. Missing 'quantity'."
-            // Measured — every call to every `openai/*` model failed with a
-            // 400, text included.
-            //
-            // That constraint is *not* the reason to skip it, though this
-            // comment used to say so. A nullable union satisfies strict
-            // while keeping the field optional — OpenAI sanctions exactly
-            // that: "it is possible to emulate an optional parameter by
-            // using a union type with `null`" — and `_mealItemFrom` already
-            // maps an explicit null to null, so absent and null already
-            // produce the identical item. The option exists; it was
-            // rejected for a reason that did not hold.
-            //
-            // The real reason is that strict buys this design nothing.
-            // Enforcement is in Dart: `_mealItemFrom` reads three keys and
-            // drops the rest, so a model emitting a calorie field loses it
-            // regardless. And what strict would add — constraining the unit
-            // enum, forbidding a missing `query` — `validateParsedMealItems`
-            // already handles *better*, dropping an unrecognised unit and
-            // keeping the food rather than refusing the whole reply.
-            //
-            // Settled in #683, which generalised it: the app never relies on
-            // provider-side constrained decoding. See `mealItemsToolSchema`.
-            //
-            // A direct OpenAI client would have to send `strict: false`
-            // explicitly — on the Responses API, omitting it normalises the
-            // schema into strict mode rather than leaving it alone.
+      if (useTools) ...{
+        'tools': [
+          {
+            'type': 'function',
+            'function': {
+              'name': mealItemsToolName,
+              'description': mealItemsToolDescription,
+              'parameters': mealItemsToolSchema,
+            },
           },
-        },
-      ],
-      if (toolChoice == ToolChoiceMode.namedFunction)
-        'tool_choice': {
-          'type': 'function',
-          'function': {'name': mealItemsToolName},
-        }
-      else if (toolChoice == ToolChoiceMode.anyTool)
-        'tool_choice': 'required',
+        ],
+        if (toolChoice == ToolChoiceMode.namedFunction)
+          'tool_choice': {
+            'type': 'function',
+            'function': {'name': mealItemsToolName},
+          }
+        else if (toolChoice == ToolChoiceMode.anyTool)
+          'tool_choice': 'required',
+      },
       if (broker != null) 'provider': {
-        // Without this, OpenRouter documents that a provider which does not
-        // support a parameter still receives the request and ignores it —
-        // and `tool_choice` is not in the set it steers by. A dropped
-        // `tool_choice` means a prose answer this client cannot read, which
-        // would surface as "malformed response" rather than as the
-        // capability problem it is. With it, an unfit provider is refused up
-        // front with a 404 the user can be told about.
-        // Not for a model asked not to think: OpenRouter's filter refuses a
-        // forced `tool_choice` to Haiku 5.5 on every endpoint (404, measured
-        // 2026-10-28), though Anthropic serves it with thinking off. The pin
-        // below still names who serves it.
-        if (!reasoningOff) 'require_parameters': true,
-        // Routing default is `allow`, meaning providers that store input
-        // non-transiently and may train on it are eligible. The app cannot
-        // promise a destination's behaviour it never asked for.
-        //
-        // Enforced here as a policy field rather than by reading the slug:
-        // free *usage* triggers the training clauses, not the `:free`
-        // suffix, so slug inspection would be a check that looks like one
-        // and is not.
+        if (useTools && !reasoningOff) 'require_parameters': true,
         'data_collection': 'deny',
         if (broker?.providers case final only?) ...{
           'only': only,
@@ -432,40 +420,69 @@ class OpenAiCompatibleMealItemsApi implements MealItemsApi {
 
     final message = choice['message'];
     final toolCalls = message is Map ? message['tool_calls'] : null;
-    if (toolCalls is! List) {
-      throw MealInterpreterException(
-        'response has no tool call',
-        // Not the default `transient`, which would send the user to check a
-        // connection that just delivered a 200. A model that will not call the
-        // tool will not call it next time either, and `unsupported` already
-        // names exactly this: "no provider of it honours a forced tool call".
-        // Ollama has no `tool_choice` field at all (#733), so on the most
-        // popular local runtime this is the expected failure rather than a
-        // rare one, and #779's probe has to be able to tell it from a blip.
-        failure: MealInterpreterFailure.unsupported,
-      );
+    if (toolCalls is List) {
+      for (final call in toolCalls) {
+        if (call is! Map) continue;
+        final function = call['function'];
+        if (function is! Map) continue;
+        if (function['name'] != mealItemsToolName) continue;
+
+        return mealItemsFromJson(_argumentsFrom(function['arguments']));
+      }
     }
 
-    for (final call in toolCalls) {
-      if (call is! Map) continue;
-      final function = call['function'];
-      if (function is! Map) continue;
-      if (function['name'] != mealItemsToolName) continue;
-
-      return mealItemsFromJson(_argumentsFrom(function['arguments']));
-    }
+    // 兼容未走 tool_calls、直接在 message.content 返回 JSON 的视觉模型
+    final rawContent = message is Map ? message['content'] : null;
+    final fromContent = _tryItemsFromContent(rawContent);
+    if (fromContent != null) return fromContent;
 
     throw MealInterpreterException(
       'response has no tool call',
-      // Not the default `transient`, which would send the user to check a
-      // connection that just delivered a 200. A model that will not call the
-      // tool will not call it next time either, and `unsupported` already
-      // names exactly this: "no provider of it honours a forced tool call".
-      // Ollama has no `tool_choice` field at all (#733), so on the most
-      // popular local runtime this is the expected failure rather than a
-      // rare one, and #779's probe has to be able to tell it from a blip.
       failure: MealInterpreterFailure.unsupported,
     );
+  }
+
+  List<ParsedMealItem>? _tryItemsFromContent(Object? rawContent) {
+    String text;
+    if (rawContent is String) {
+      text = rawContent;
+    } else if (rawContent is List) {
+      text = rawContent
+          .whereType<Map>()
+          .map((e) => e['text']?.toString() ?? '')
+          .join('\n');
+    } else {
+      return null;
+    }
+    var cleaned = text.trim();
+    if (cleaned.isEmpty) return null;
+    final fence = RegExp(r'```(?:json)?\s*([\s\S]*?)```').firstMatch(cleaned);
+    if (fence != null) {
+      cleaned = fence.group(1)!.trim();
+    }
+    // 尝试提取最外层 JSON 对象或数组
+    final objStart = cleaned.indexOf('{');
+    final objEnd = cleaned.lastIndexOf('}');
+    final arrStart = cleaned.indexOf('[');
+    final arrEnd = cleaned.lastIndexOf(']');
+    String? candidate;
+    if (objStart != -1 && objEnd > objStart &&
+        (arrStart == -1 || objStart < arrStart)) {
+      candidate = cleaned.substring(objStart, objEnd + 1);
+    } else if (arrStart != -1 && arrEnd > arrStart) {
+      candidate = cleaned.substring(arrStart, arrEnd + 1);
+    }
+    if (candidate == null) return null;
+    try {
+      final parsed = jsonDecode(candidate);
+      if (parsed is Map && parsed['items'] is List) {
+        return mealItemsFromJson(parsed['items']);
+      }
+      if (parsed is List) {
+        return mealItemsFromJson(parsed);
+      }
+    } catch (_) {}
+    return null;
   }
 
   /// A 200 that is not a success.

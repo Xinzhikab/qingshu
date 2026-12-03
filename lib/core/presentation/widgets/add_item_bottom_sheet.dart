@@ -141,7 +141,7 @@ class AddItemBottomSheet extends StatelessWidget {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      '扫描食物',
+                                      '拍照 / 相册识餐',
                                       style: text.titleLarge?.copyWith(
                                         color: Colors.white,
                                         fontWeight: FontWeight.w800,
@@ -149,7 +149,7 @@ class AddItemBottomSheet extends StatelessWidget {
                                     ),
                                     const SizedBox(height: 3),
                                     Text(
-                                      'AI 视觉识别，智能估算热量',
+                                      '拍饭菜或选相册照片，AI 自动估重算热量',
                                       style: text.bodySmall?.copyWith(
                                         color: Colors.white.withValues(alpha: 0.86),
                                       ),

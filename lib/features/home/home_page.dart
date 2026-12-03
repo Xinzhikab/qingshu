@@ -304,9 +304,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               padding: const EdgeInsets.fromLTRB(Dimens.spacing16, 6, Dimens.spacing16, 10),
               child: Row(
                 children: [
-                  Text(
-                    mealSectionTitle,
-                    style: Theme.of(context).textTheme.titleMedium,
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xCC141B19)
+                          : const Color(0xE8FFFFFF),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                    child: Text(
+                      mealSectionTitle,
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w800,
+                          ),
+                    ),
                   ),
                   if (!isViewingToday) ...[
                     const SizedBox(width: 8),
@@ -318,15 +329,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       },
                       child: Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
+                          horizontal: 9,
+                          vertical: 5,
                         ),
                         decoration: BoxDecoration(
-                          color: Theme.of(context)
-                              .colorScheme
-                              .primary
-                              .withValues(alpha: 0.14),
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xD8152321)
+                              : const Color(0xEBFFFFFF),
                           borderRadius: BorderRadius.circular(99),
+                          border: Border.all(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .primary
+                                .withValues(alpha: 0.35),
+                            width: 0.9,
+                          ),
                         ),
                         child: Text(
                           '回今天',
@@ -821,20 +838,31 @@ class _HomeWeekStrip extends StatelessWidget {
                 width: 44,
                 child: Column(
                   children: [
-                    Text(
-                      topLabel,
-                      maxLines: 1,
-                      style: textTheme.labelSmall?.copyWith(
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                      decoration: BoxDecoration(
                         color: isSelected
                             ? scheme.primary
-                            : palette.textMuted,
-                        fontWeight: isSelected || isToday
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                        fontSize: 10.5,
+                            : (isDark
+                                ? const Color(0xC8141B19)
+                                : const Color(0xE8FFFFFF)),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text(
+                        topLabel,
+                        maxLines: 1,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: isSelected
+                              ? scheme.onPrimary
+                              : (isToday ? scheme.primary : palette.textStrong),
+                          fontWeight: isSelected || isToday
+                              ? FontWeight.w800
+                              : FontWeight.w600,
+                          fontSize: 10.5,
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 5),
+                    const SizedBox(height: 4),
                     // 水杯式日期格：底部填充已吃比例，上方空余即剩余额度
                     Container(
                       width: 44,
@@ -972,13 +1000,14 @@ class _AnalyzeTodayDietPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final text = Theme.of(context).textTheme;
     return Material(
-      color: scheme.primary.withValues(alpha: 0.12),
+      color: isDark ? const Color(0xD8152321) : const Color(0xF0FFFFFF),
       shape: StadiumBorder(
         side: BorderSide(
-          color: scheme.primary.withValues(alpha: 0.28),
-          width: 0.8,
+          color: scheme.primary.withValues(alpha: 0.42),
+          width: 1.0,
         ),
       ),
       child: InkWell(

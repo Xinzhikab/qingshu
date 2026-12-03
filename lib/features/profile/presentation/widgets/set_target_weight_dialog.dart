@@ -42,10 +42,11 @@ class _SetTargetWeightDialogState extends State<SetTargetWeightDialog> {
   double? _stKg;
 
   bool get _isLb => widget.unit == BodyWeightUnit.lb;
+  bool get _isJin => widget.unit == BodyWeightUnit.jin;
   bool get _isSt => widget.unit == BodyWeightUnit.st;
 
-  double get _minVal => _isLb ? 65.0 : 30.0;
-  double get _maxVal => _isLb ? 440.0 : 200.0;
+  double get _minVal => _isJin ? 60.0 : (_isLb ? 65.0 : 30.0);
+  double get _maxVal => _isJin ? 400.0 : (_isLb ? 440.0 : 200.0);
 
   @override
   void initState() {
@@ -61,9 +62,17 @@ class _SetTargetWeightDialogState extends State<SetTargetWeightDialog> {
     super.dispose();
   }
 
-  double _toDisplay(double kg) => _isLb ? UnitCalc.kgToLbs(kg) : kg;
+  double _toDisplay(double kg) {
+    if (_isJin) return UnitCalc.kgToJin(kg);
+    if (_isLb) return UnitCalc.kgToLbs(kg);
+    return kg;
+  }
 
-  double _toKg(double display) => _isLb ? UnitCalc.lbsToKg(display) : display;
+  double _toKg(double display) {
+    if (_isJin) return UnitCalc.jinToKg(display);
+    if (_isLb) return UnitCalc.lbsToKg(display);
+    return display;
+  }
 
   void _setWeight(double next) {
     final clamped = (next * 10).round() / 10.0;
@@ -96,7 +105,7 @@ class _SetTargetWeightDialogState extends State<SetTargetWeightDialog> {
     final palette = isDark ? AppPalette.dark : AppPalette.light;
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
-    final unitLabel = _isLb ? 'lb' : 'kg';
+    final unitLabel = _isJin ? '斤' : (_isLb ? 'lb' : 'kg');
 
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),

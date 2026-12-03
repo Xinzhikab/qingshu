@@ -14,6 +14,8 @@ import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/calc/dri_reference.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
+import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
+import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_nutriments_entity.dart';
 import 'package:opennutritracker/generated/l10n.dart';
 import 'package:opennutritracker/core/utils/safe_url_launcher.dart';
@@ -130,6 +132,28 @@ class DailyNutrientPanel extends StatefulWidget {
   static double resolveMagnesiumReference(TrackedDayEntity? trackedDay) =>
       trackedDay?.magnesiumGoal ?? defaultMagnesiumRefMg;
 
+  /// 构建自建食物库与内置补给品的微量元素回溯映射表（按 ID 与标准化名称索引），
+  /// 供打卡页「今日营养素」与首页「今日饮食分析」共享复用。
+  static Future<
+      ({
+        Map<String, MealNutrimentsEntity> byCode,
+        Map<String, MealNutrimentsEntity> byName,
+      })> loadCustomFallbackMaps() async {
+    final byCode = <String, MealNutrimentsEntity>{};
+    final byName = <String, MealNutrimentsEntity>{};
+    try {
+      final customs = await CnFoodDataSource.instance.getCustomFoods();
+      for (final item in [...customs, ...CnFoodDataSource.builtInSupplements]) {
+        if (item.micronutrients.isEmpty && item.sodiumMg100 == null) continue;
+        final nut = item.toMealEntity().nutriments;
+        if (item.id.isNotEmpty) byCode[item.id] = nut;
+        final key = item.name.trim().toLowerCase();
+        if (key.isNotEmpty) byName.putIfAbsent(key, () => nut);
+      }
+    } catch (_) {}
+    return (byCode: byCode, byName: byName);
+  }
+
   @override
   State<DailyNutrientPanel> createState() => _DailyNutrientPanelState();
 }
@@ -142,21 +166,39 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
   bool _expanded = false;
 
   Future<_PanelData>? _panelDataFuture;
+  _PanelData? _cachedData;
+  String _lastIntakesSignature = '';
+
+  static String _signatureOf(List<IntakeEntity> list) {
+    if (list.isEmpty) return '';
+    final buf = StringBuffer();
+    for (final i in list) {
+      buf
+        ..write(i.id)
+        ..write(':')
+        ..write(i.amount.toStringAsFixed(2))
+        ..write('|');
+    }
+    return buf.toString();
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _panelDataFuture ??= _loadPanelData();
+    if (_panelDataFuture == null) {
+      _lastIntakesSignature = _signatureOf(widget.intakes);
+      _panelDataFuture = _loadPanelData();
+    }
   }
 
   @override
   void didUpdateWidget(covariant DailyNutrientPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // The parent passes a fresh intake list whenever the day changes or an
-    // intake is added/removed. Refetch so the weekly average stays accurate
-    // and the visibility map picks up any Settings edits.
-    if (oldWidget.intakes != widget.intakes ||
+    // 按内容签名比较，避免父组件每次 build 新建列表引用导致 28 次无效重查和界面闪烁。
+    final nextSig = _signatureOf(widget.intakes);
+    if (nextSig != _lastIntakesSignature ||
         oldWidget.selectedDay != widget.selectedDay) {
+      _lastIntakesSignature = nextSig;
       _panelDataFuture = _loadPanelData();
     }
   }
@@ -166,10 +208,10 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
     return FutureBuilder<_PanelData>(
       future: _panelDataFuture,
       builder: (context, snapshot) {
-        final data = snapshot.data;
-        // Render the daily view (no weekly history yet) while the future
-        // resolves — keeps the panel from blank-flashing on every rebuild.
-        return _buildPanel(context, data);
+        if (snapshot.hasData) {
+          _cachedData = snapshot.data;
+        }
+        return _buildPanel(context, snapshot.data ?? _cachedData);
       },
     );
   }
@@ -179,48 +221,84 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
     try {
       user = await locator<GetUserUsecase>().getUserData();
     } catch (_) {
-      // Pre-onboarding / tests: fall back to gender-neutral defaults.
       user = null;
     }
 
     Map<String, bool> visibility = const <String, bool>{};
+    int offsetHours = 0;
+    int offsetMinutes = 0;
     try {
       final config = await locator<GetConfigUsecase>().getConfig();
       visibility = config.nutrientPanelVisibility;
-    } catch (_) {
-      // Tests without the locator wired up — default to "all visible".
-    }
+      offsetHours = config.dayStartOffsetHours;
+      offsetMinutes = config.dayStartOffsetMinutes;
+    } catch (_) {}
 
     List<IntakeEntity> weekIntakes = widget.intakes;
     try {
       final anchor = widget.selectedDay ?? DateTime.now();
-      weekIntakes = await _fetchLastSevenDaysIntakes(anchor);
+      weekIntakes = await _fetchLastSevenDaysIntakes(
+        anchor,
+        dayStartOffsetHours: offsetHours,
+        dayStartOffsetMinutes: offsetMinutes,
+      );
     } catch (_) {
-      // If the intake use case isn't registered (tests), the daily view
-      // still works fine — fall back to whatever the parent gave us.
       weekIntakes = widget.intakes;
     }
+
+    // 为历史已记录的自建食物/补剂补齐微量元素（旧版记录存入 Hive 时未写入 micronutrients）
+    final fallbacks = await DailyNutrientPanel.loadCustomFallbackMaps();
 
     return _PanelData(
       user: user,
       visibility: visibility,
       weekIntakes: weekIntakes,
+      fallbackByCode: fallbacks.byCode,
+      fallbackByName: fallbacks.byName,
     );
   }
 
-  Future<List<IntakeEntity>> _fetchLastSevenDaysIntakes(DateTime anchor) async {
+  Future<List<IntakeEntity>> _fetchLastSevenDaysIntakes(
+    DateTime anchor, {
+    int dayStartOffsetHours = 0,
+    int dayStartOffsetMinutes = 0,
+  }) async {
     final getIntakeUsecase = locator<GetIntakeUsecase>();
-    final all = <IntakeEntity>[];
+    final futures = <Future<List<IntakeEntity>>>[];
     for (int dayOffset = 0; dayOffset < 7; dayOffset++) {
       final day = DateTime(anchor.year, anchor.month, anchor.day)
           .subtract(Duration(days: dayOffset));
-      all
-        ..addAll(await getIntakeUsecase.getBreakfastIntakeByDay(day))
-        ..addAll(await getIntakeUsecase.getLunchIntakeByDay(day))
-        ..addAll(await getIntakeUsecase.getDinnerIntakeByDay(day))
-        ..addAll(await getIntakeUsecase.getSnackIntakeByDay(day));
+      futures.add(
+        getIntakeUsecase.getBreakfastIntakeByDay(
+          day,
+          dayStartOffsetHours: dayStartOffsetHours,
+          dayStartOffsetMinutes: dayStartOffsetMinutes,
+        ),
+      );
+      futures.add(
+        getIntakeUsecase.getLunchIntakeByDay(
+          day,
+          dayStartOffsetHours: dayStartOffsetHours,
+          dayStartOffsetMinutes: dayStartOffsetMinutes,
+        ),
+      );
+      futures.add(
+        getIntakeUsecase.getDinnerIntakeByDay(
+          day,
+          dayStartOffsetHours: dayStartOffsetHours,
+          dayStartOffsetMinutes: dayStartOffsetMinutes,
+        ),
+      );
+      futures.add(
+        getIntakeUsecase.getSnackIntakeByDay(
+          day,
+          dayStartOffsetHours: dayStartOffsetHours,
+          dayStartOffsetMinutes: dayStartOffsetMinutes,
+        ),
+      );
     }
-    return all;
+    final lists = await Future.wait(futures);
+    return [for (final list in lists) ...list];
   }
 
   Widget _buildPanel(BuildContext context, _PanelData? data) {
@@ -231,7 +309,12 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
     // seven to get an average daily intake.
     final isWeekly = _view == _NutrientView.week;
     final source = isWeekly ? (data?.weekIntakes ?? widget.intakes) : widget.intakes;
-    final totals = NutrientPanelTotals.fromIntakes(source, weekly: isWeekly);
+    final totals = NutrientPanelTotals.fromIntakes(
+      source,
+      weekly: isWeekly,
+      fallbackByCode: data?.fallbackByCode,
+      fallbackByName: data?.fallbackByName,
+    );
     final fiberG = totals.fiberG;
     final sodiumMg = totals.sodiumMg;
     final saturatedFatG = totals.saturatedFatG;
@@ -405,6 +488,8 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
             reference: row.reference,
             unit: row.unit,
             excessMatters: row.excessMatters,
+            contributors:
+                totals.contributorsByKey[row.key] ?? const <NutrientContributor>[],
           ),
         )
         .toList();
@@ -426,12 +511,14 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
       ),
       child: AppCard(
         padding: const EdgeInsets.symmetric(horizontal: Dimens.spacing8),
-        child: Theme(
-          // Strips the dividers ExpansionTile would otherwise draw above and
-          // below itself — they fight with the calm card surface the panel
-          // now sits inside.
-          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-          child: ExpansionTile(
+        child: Material(
+          type: MaterialType.transparency,
+          child: Theme(
+            // Strips the dividers ExpansionTile would otherwise draw above and
+            // below itself — they fight with the calm card surface the panel
+            // now sits inside.
+            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+            child: ExpansionTile(
             shape: const RoundedRectangleBorder(borderRadius: Dimens.borderRadiusL),
             collapsedShape: const RoundedRectangleBorder(borderRadius: Dimens.borderRadiusL),
             tilePadding: const EdgeInsets.symmetric(horizontal: Dimens.spacing12),
@@ -513,6 +600,7 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
                 ...visibleRows,
             ],
           ),
+        ),
         ),
       ),
     );
@@ -629,6 +717,14 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
 
 enum _NutrientView { day, week }
 
+/// 某项微量元素的单食物贡献明细（按食物名聚合后的贡献量）。
+class NutrientContributor {
+  final String name;
+  final double amount;
+
+  const NutrientContributor({required this.name, required this.amount});
+}
+
 /// Pure-function helper that aggregates a list of intakes into per-nutrient
 /// totals. Pulled out of the widget so unit tests can exercise it directly
 /// without spinning up a Flutter binding. `weekly: true` divides every total
@@ -644,6 +740,7 @@ class NutrientPanelTotals {
   final double vitaminDMcg;
   final double vitaminB12Mcg;
   final double magnesiumMg;
+  final Map<String, List<NutrientContributor>> contributorsByKey;
 
   const NutrientPanelTotals({
     required this.fiberG,
@@ -656,33 +753,124 @@ class NutrientPanelTotals {
     required this.vitaminDMcg,
     required this.vitaminB12Mcg,
     required this.magnesiumMg,
+    this.contributorsByKey = const {},
   });
 
   factory NutrientPanelTotals.fromIntakes(
     List<IntakeEntity> intakes, {
     bool weekly = false,
+    Map<String, MealNutrimentsEntity>? fallbackByCode,
+    Map<String, MealNutrimentsEntity>? fallbackByName,
   }) {
     final divisor = weekly ? 7.0 : 1.0;
-    double sum(double? Function(MealNutrimentsEntity n) pick) {
-      return intakes.fold<double>(0, (running, intake) {
-            final per100 = pick(intake.meal.nutriments);
-            if (per100 == null) return running;
-            return running + intake.amount * per100 / 100.0;
-          }) /
-          divisor;
+
+    MealNutrimentsEntity? resolveFallback(IntakeEntity intake) {
+      final code = intake.meal.code;
+      if (code != null && fallbackByCode != null) {
+        final hit = fallbackByCode[code];
+        if (hit != null) return hit;
+      }
+      final name = intake.meal.name?.trim().toLowerCase();
+      if (name != null && name.isNotEmpty && fallbackByName != null) {
+        return fallbackByName[name];
+      }
+      return null;
+    }
+
+    final contributorsByKey = <String, List<NutrientContributor>>{};
+
+    double sumWithContributors(
+      String key,
+      double? Function(IntakeEntity intake, MealNutrimentsEntity? fb) pickPer100,
+    ) {
+      double total = 0;
+      final byFood = <String, double>{};
+      for (final intake in intakes) {
+        final per100 = pickPer100(intake, resolveFallback(intake));
+        if (per100 == null || per100 <= 0) continue;
+        final contribution = intake.amount * per100 / 100.0;
+        if (contribution <= 0) continue;
+        total += contribution;
+        final foodName = (intake.meal.name?.trim().isNotEmpty == true)
+            ? intake.meal.name!.trim()
+            : '未知食物';
+        byFood[foodName] = (byFood[foodName] ?? 0) + contribution;
+      }
+      if (byFood.isNotEmpty) {
+        final sorted = byFood.entries.toList()
+          ..sort((a, b) => b.value.compareTo(a.value));
+        contributorsByKey[key] = sorted
+            .take(3)
+            .map(
+              (e) => NutrientContributor(
+                name: e.key,
+                amount: e.value / divisor,
+              ),
+            )
+            .toList(growable: false);
+      }
+      return total / divisor;
+    }
+
+    double? pickField(
+      IntakeEntity intake,
+      MealNutrimentsEntity? fb,
+      double? Function(MealNutrimentsEntity n) pick,
+    ) {
+      return pick(intake.meal.nutriments) ?? (fb != null ? pick(fb) : null);
+    }
+
+    double? pickSodiumMg(IntakeEntity intake, MealNutrimentsEntity? fb) {
+      final raw = intake.meal.nutriments.sodium100 ?? fb?.sodium100;
+      if (raw == null) return null;
+      // 兼容历史遗留数据：旧版食物库曾误将 sodiumMg100 除以 1000 按克存入 sodium100，
+      // 导致 1100mg 钠显示为 1.1mg；对自建/食物库来源且 0 < sodium100 < 5 的记录自动换算回 mg。
+      return (intake.meal.source == MealSourceEntity.custom &&
+              raw > 0 &&
+              raw < 5.0)
+          ? raw * 1000.0
+          : raw;
     }
 
     return NutrientPanelTotals(
-      fiberG: sum((n) => n.fiber100),
-      sodiumMg: sum((n) => n.sodium100),
-      saturatedFatG: sum((n) => n.saturatedFat100),
-      sugarG: sum((n) => n.sugars100),
-      calciumMg: sum((n) => n.calcium100),
-      ironMg: sum((n) => n.iron100),
-      potassiumMg: sum((n) => n.potassium100),
-      vitaminDMcg: sum((n) => n.vitaminD100),
-      vitaminB12Mcg: sum((n) => n.vitaminB12100),
-      magnesiumMg: sum((n) => n.magnesium100),
+      fiberG: sumWithContributors(
+        NutrientPanelKeys.fiber,
+        (i, fb) => pickField(i, fb, (n) => n.fiber100),
+      ),
+      sodiumMg: sumWithContributors(NutrientPanelKeys.sodium, pickSodiumMg),
+      saturatedFatG: sumWithContributors(
+        NutrientPanelKeys.saturatedFat,
+        (i, fb) => pickField(i, fb, (n) => n.saturatedFat100),
+      ),
+      sugarG: sumWithContributors(
+        NutrientPanelKeys.sugar,
+        (i, fb) => pickField(i, fb, (n) => n.sugars100),
+      ),
+      calciumMg: sumWithContributors(
+        NutrientPanelKeys.calcium,
+        (i, fb) => pickField(i, fb, (n) => n.calcium100),
+      ),
+      ironMg: sumWithContributors(
+        NutrientPanelKeys.iron,
+        (i, fb) => pickField(i, fb, (n) => n.iron100),
+      ),
+      potassiumMg: sumWithContributors(
+        NutrientPanelKeys.potassium,
+        (i, fb) => pickField(i, fb, (n) => n.potassium100),
+      ),
+      vitaminDMcg: sumWithContributors(
+        NutrientPanelKeys.vitaminD,
+        (i, fb) => pickField(i, fb, (n) => n.vitaminD100),
+      ),
+      vitaminB12Mcg: sumWithContributors(
+        NutrientPanelKeys.vitaminB12,
+        (i, fb) => pickField(i, fb, (n) => n.vitaminB12100),
+      ),
+      magnesiumMg: sumWithContributors(
+        NutrientPanelKeys.magnesium,
+        (i, fb) => pickField(i, fb, (n) => n.magnesium100),
+      ),
+      contributorsByKey: contributorsByKey,
     );
   }
 }
@@ -723,11 +911,15 @@ class _PanelData {
   final UserEntity? user;
   final Map<String, bool> visibility;
   final List<IntakeEntity> weekIntakes;
+  final Map<String, MealNutrimentsEntity> fallbackByCode;
+  final Map<String, MealNutrimentsEntity> fallbackByName;
 
   _PanelData({
     required this.user,
     required this.visibility,
     required this.weekIntakes,
+    this.fallbackByCode = const {},
+    this.fallbackByName = const {},
   });
 }
 
@@ -760,6 +952,7 @@ class _NutrientRow extends StatelessWidget {
   /// potassium, vitamin D, vitamin B12, magnesium). Affects the colour the
   /// bar turns when the user goes over.
   final bool excessMatters;
+  final List<NutrientContributor> contributors;
 
   const _NutrientRow({
     required this.label,
@@ -767,7 +960,11 @@ class _NutrientRow extends StatelessWidget {
     required this.reference,
     required this.unit,
     required this.excessMatters,
+    this.contributors = const [],
   });
+
+  String _formatContribution(double v) =>
+      '${v.toStringAsFixed(v >= 10 ? 0 : 1)}$unit';
 
   @override
   Widget build(BuildContext context) {
@@ -834,6 +1031,18 @@ class _NutrientRow extends StatelessWidget {
               valueColor: AlwaysStoppedAnimation<Color>(color),
             ),
           ),
+          if (contributors.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Text(
+              '来源：${contributors.map((c) => '${c.name} ${_formatContribution(c.amount)}').join(' · ')}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.bodySmall?.copyWith(
+                color: palette.textMuted,
+                fontSize: 11.5,
+              ),
+            ),
+          ],
         ],
       ),
     );

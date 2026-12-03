@@ -368,6 +368,27 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                 ),
                 const Divider(height: 18),
                 _EffectSlider(
+                  icon: Icons.dock_rounded,
+                  iconColor: const Color(0xFF14B8A6),
+                  title: '底栏不透明度',
+                  subtitle: '单独控制底部导航栏透明度，调到 100% 即完全不透',
+                  valueLabel: '${(cfg.navOpacity * 100).round()}%',
+                  value: cfg.navOpacity,
+                  min: 0.40,
+                  max: 1.00,
+                  palette: palette,
+                  scheme: scheme,
+                  onChanged: (v) => wp.updateEffects(
+                    navOpacity: v,
+                    persist: false,
+                  ),
+                  onChangeEnd: (v) => wp.updateEffects(
+                    navOpacity: v,
+                    persist: true,
+                  ),
+                ),
+                const Divider(height: 18),
+                _EffectSlider(
                   icon: Icons.tonality_rounded,
                   iconColor: const Color(0xFF9B7DFF),
                   title: '背景遮罩深浅',

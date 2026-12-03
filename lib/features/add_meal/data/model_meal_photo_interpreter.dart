@@ -42,30 +42,32 @@ class ModelMealPhotoInterpreter implements MealPhotoInterpreter {
 
   static const _systemPrompt = '''
 You identify the foods visible in a photograph of a meal so they can be
-looked up in a food database. You do not estimate nutrition, and you do not
-estimate weight or volume.
+looked up in the Chinese Food Composition Table (中国食物成分表).
+You do not calculate calories directly, but you MUST estimate realistic
+EDIBLE portion weights/volumes (可食部克重) so the database calculates accurate calories.
 
 Rules:
-- One entry per distinct food you can see. A composed dish a person would
-  log as one thing ("lasagne", "chicken curry") is one entry, not a list of
-  its ingredients.
-- "query" is the food name alone, with no amount in it, in the user's app
-  language. Keep a brand only if it is legible in the photo.
-- Include "quantity" whenever you can count discrete items, and count
-  them: 2 eggs, 3 sausages, 1 banana, 14 dumplings, 1 whole pizza. A dish
-  served as pieces (dumplings, pancakes, tarts, rolls) is counted, roughly
-  if there are many. A count has no unit, so never include "unit".
-- For anything you cannot count — rice, salad, sauce, soup, a drink — omit
-  "quantity". Do not guess grams or millilitres from a photograph. The app
-  asks the user for the amount, and a guess they cannot check is worse than
-  no answer.
-- If you counted items and can see their size, you may add "portion":
-  "small", "medium" or "large". Nothing else belongs in "portion" from a
-  photograph — no cups, bowls, slices or handfuls.
-- Only list food you can actually identify. If you cannot tell what a dish
-  is, describe it plainly ("meat stew") rather than naming a specific
-  recipe you are guessing at.
-- If the photo contains no food, return an empty list.''';
+- IMPORTANT: List EVERY distinct food item visible in the meal (e.g. rice, meat,
+  every visible side dish/vegetable/starch such as wings, feet, corn, rice cake,
+  potato). Never return only 1 item when multiple foods are visible in the photo.
+- "query" MUST be a standard, concise base food name in the user's language
+  without cut/shape/origin adjectives so it matches the food database cleanly:
+  e.g. use "白米饭" (not "五常大米"), "鸡翅" (not "鸡中翅"), "鸡爪" (not "糯鸡爪"),
+  "玉米" (not "玉米段"), "年糕" (not "年糕条"), "土豆" (not "土豆块").
+- CRITICAL — estimate EDIBLE cooked weight (可食部熟重, excluding bones, corn cobs,
+  shells, and soup broth) using "quantity" + "unit" ("g" or "ml"):
+  * Takeout small bowl of cooked rice: ~150-180 g
+  * 2 medium chicken wings (edible meat only, no bones): ~50-60 g
+  * 2 chicken feet (edible skin/tendon only, no bones): ~35-45 g
+  * 2 small slices of corn on the cob (edible kernels only, no cob): ~40-60 g
+  * 3-4 small rice cake sticks (年糕): ~45-60 g
+  * 2-3 small potato cubes (土豆): ~45-60 g
+  * A standard plate of stir-fried dish: ~150-220 g
+  * A cup of milk/soy milk/drink: ~250 ml
+- If the photo itself displays a total calorie note or portion size, keep your
+  estimated edible weights realistic and consistent with the visible bowl size.
+- Only list food you can actually see. If the photo contains no food, return
+  an empty list.''';
 
   @override
   Future<MealTextParseResult> interpret(
@@ -82,36 +84,26 @@ Rules:
           : '$_systemPrompt\nThe user\'s app language is "$localeCode".',
     );
 
-    return _sizesOnly(_countsOnly(result));
+    return _sizesOnly(_sanitizePhotoAmounts(result));
   }
 
-  /// Drops any amount that is not a whole count of visible things.
-  ///
-  /// Two ways an amount fails that, and both drop the *number* as well as
-  /// whatever came with it.
-  ///
-  /// **It arrived with a unit.** The prompt already forbids it, but a prompt
-  /// is a request and this is a guarantee. Dropping only the unit would be
-  /// worse than useless: an estimated `200 g` of rice stripped to a bare
-  /// `200` reads downstream as a count, and `BulkAddBloc._initialUnit` turns
-  /// a bare count into *servings*. That converts a wrong guess into a far
-  /// wronger one while looking tidier.
-  ///
-  /// **It is not a whole number.** You cannot see one and a half of
-  /// something and call it counting — `1.5` is an estimate of a proportion,
-  /// which is the measuring this path does not do. A 447-call corpus never
-  /// once produced a fraction, so this guards nothing today; it guards the
-  /// day the model changes, which is the only reason the unit rule is here
-  /// either — and adding a provider is exactly that day arriving.
-  ///
-  /// Either way the row falls back to the same default an unquantified item
-  /// gets, and the user sets the amount.
-  MealTextParseResult _countsOnly(MealTextParseResult result) =>
+  /// 借鉴 LightMemo 流程：保留视觉模型对菜品/主食/饮品的合理克重与毫升估算（g/ml），
+  /// 以及离散食物的整数个数；仅过滤越界或非法单位，方便用户在确认页一键微调后入库。
+  MealTextParseResult _sanitizePhotoAmounts(MealTextParseResult result) =>
       MealTextParseResult(
         items: [
           for (final item in result.items)
             if (item.unit == null && _isWholeCount(item.quantity))
               item
+            else if ((item.unit == 'g' || item.unit == 'ml') &&
+                item.quantity != null &&
+                item.quantity! >= 1 &&
+                item.quantity! <= 2500)
+              ParsedMealItem(
+                query: item.query,
+                quantity: item.quantity!.roundToDouble(),
+                unit: item.unit,
+              )
             else
               ParsedMealItem(query: item.query, quantity: null, unit: null),
         ],

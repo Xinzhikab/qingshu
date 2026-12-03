@@ -34,17 +34,34 @@ class _SetWeightDialogState extends State<SetWeightDialog> {
   late final TextEditingController _ctrl;
 
   bool get _isLb => widget.unit == BodyWeightUnit.lb;
-  String get _unitStr => _isLb ? 'lb' : 'kg';
+  bool get _isJin => widget.unit == BodyWeightUnit.jin;
+  String get _unitStr => _isJin ? '斤' : (_isLb ? 'lb' : 'kg');
+  double get _minVal => _isJin ? 40.0 : (_isLb ? 44.0 : 20.0);
+  double get _maxVal => _isJin ? 600.0 : (_isLb ? 660.0 : 300.0);
+  double get _sliderSpan => (_isJin || _isLb) ? 20.0 : 10.0;
+
+  double _toDisplay(double kg) {
+    if (_isJin) return UnitCalc.kgToJin(kg);
+    if (_isLb) return UnitCalc.kgToLbs(kg);
+    return kg;
+  }
+
+  double _toKg(double display) {
+    if (_isJin) return UnitCalc.jinToKg(display);
+    if (_isLb) return UnitCalc.lbsToKg(display);
+    return display;
+  }
 
   @override
   void initState() {
     super.initState();
     final now = DateTime.now();
     _selectedDate = DateTime(now.year, now.month, now.day);
-    final raw = _isLb ? UnitCalc.kgToLbs(widget.initialKg) : widget.initialKg;
-    _displayValue = double.parse(raw.clamp(20.0, 500.0).toStringAsFixed(1));
-    _sliderMin = (_displayValue - 10.0).clamp(20.0, 480.0);
-    _sliderMax = (_displayValue + 10.0).clamp(40.0, 500.0);
+    final raw = _toDisplay(widget.initialKg);
+    _displayValue =
+        double.parse(raw.clamp(_minVal, _maxVal).toStringAsFixed(1));
+    _sliderMin = (_displayValue - _sliderSpan).clamp(_minVal, _maxVal - 20.0);
+    _sliderMax = (_displayValue + _sliderSpan).clamp(_minVal + 20.0, _maxVal);
     _ctrl = TextEditingController(text: _displayValue.toStringAsFixed(1));
   }
 
@@ -55,11 +72,16 @@ class _SetWeightDialogState extends State<SetWeightDialog> {
   }
 
   void _setValue(double v, {bool updateText = true}) {
-    final clamped = double.parse(v.clamp(20.0, 500.0).toStringAsFixed(1));
+    final clamped =
+        double.parse(v.clamp(_minVal, _maxVal).toStringAsFixed(1));
     setState(() {
       _displayValue = clamped;
-      if (clamped < _sliderMin) _sliderMin = (clamped - 5.0).clamp(20.0, 480.0);
-      if (clamped > _sliderMax) _sliderMax = (clamped + 5.0).clamp(40.0, 500.0);
+      if (clamped < _sliderMin) {
+        _sliderMin = (clamped - _sliderSpan * 0.5).clamp(_minVal, _maxVal - 20.0);
+      }
+      if (clamped > _sliderMax) {
+        _sliderMax = (clamped + _sliderSpan * 0.5).clamp(_minVal + 20.0, _maxVal);
+      }
       if (updateText) {
         _ctrl.text = clamped.toStringAsFixed(1);
         _ctrl.selection = TextSelection.collapsed(offset: _ctrl.text.length);
@@ -87,10 +109,10 @@ class _SetWeightDialogState extends State<SetWeightDialog> {
 
   void _confirm() {
     final parsed = double.tryParse(_ctrl.text.trim().replaceAll(',', '.'));
-    final val = (parsed != null && parsed >= 20 && parsed <= 500)
+    final val = (parsed != null && parsed >= _minVal && parsed <= _maxVal)
         ? parsed
         : _displayValue;
-    final kg = _isLb ? UnitCalc.lbsToKg(val) : val;
+    final kg = _toKg(val);
     HapticFeedback.lightImpact();
     if (widget.allowDateSelection) {
       Navigator.of(context).pop((weight: kg, date: _selectedDate));
@@ -205,7 +227,7 @@ class _SetWeightDialogState extends State<SetWeightDialog> {
                           ],
                           onChanged: (v) {
                             final p = double.tryParse(v);
-                            if (p != null && p >= 20 && p <= 500) {
+                            if (p != null && p >= _minVal && p <= _maxVal) {
                               _setValue(p, updateText: false);
                             }
                           },

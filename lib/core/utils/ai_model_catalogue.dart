@@ -122,9 +122,15 @@ abstract final class AiModelCatalogue {
   /// Anthropic.
   static const anthropic = <AiModel>[
     AiModel(
-      id: 'claude-haiku-5-5',
+      id: 'claude-3-5-haiku-latest',
       servedBy: 'Anthropic',
-      toolCall: AiToolCall.forcedThinkingOff,
+      toolCall: AiToolCall.forced,
+    ),
+    AiModel(
+      id: 'claude-sonnet-4-20250514',
+      servedBy: 'Anthropic',
+      note: AiModelNote.moreItems,
+      toolCall: AiToolCall.auto,
     ),
   ];
 
@@ -168,29 +174,27 @@ abstract final class AiModelCatalogue {
   /// photos, 2026-10-28).
   static const openrouter = <AiModel>[
     AiModel(
-      id: 'anthropic/claude-sonnet-5.5',
-      servedBy: 'Anthropic',
-      providers: ['anthropic'],
+      id: 'google/gemini-2.5-flash',
+      servedBy: 'Google',
       toolCall: AiToolCall.auto,
     ),
     AiModel(
-      id: 'anthropic/claude-haiku-5.5',
-      servedBy: 'Anthropic',
-      providers: ['anthropic'],
+      id: 'openai/gpt-4o-mini',
+      servedBy: 'OpenAI',
       note: AiModelNote.cheapest,
-      toolCall: AiToolCall.forcedThinkingOff,
+      toolCall: AiToolCall.auto,
     ),
     AiModel(
-      id: 'openai/gpt-6-luna',
-      servedBy: 'OpenAI',
-      providers: ['openai'],
-      note: AiModelNote.cheaperThanRecommended,
-    ),
-    AiModel(
-      id: 'openai/gpt-6.1-terra',
-      servedBy: 'OpenAI',
-      providers: ['openai'],
+      id: 'anthropic/claude-3.5-sonnet',
+      servedBy: 'Anthropic',
       note: AiModelNote.moreItems,
+      toolCall: AiToolCall.auto,
+    ),
+    AiModel(
+      id: 'qwen/qwen2.5-vl-72b-instruct',
+      servedBy: 'Qwen',
+      note: AiModelNote.cheaperThanRecommended,
+      toolCall: AiToolCall.auto,
     ),
   ];
 
@@ -216,29 +220,18 @@ abstract final class AiModelCatalogue {
   /// direct path has no broker to constrain.
   /// GPT-6 luna and GPT-6.1 terra replace the GPT-5.6 pair.
   static const openai = <AiModel>[
-    AiModel(id: 'gpt-6-luna', servedBy: 'OpenAI'),
+    AiModel(id: 'gpt-4o-mini', servedBy: 'OpenAI'),
     AiModel(
-      id: 'gpt-6.1-terra',
+      id: 'gpt-4o',
       servedBy: 'OpenAI',
       note: AiModelNote.moreItems,
     ),
   ];
 
-  /// Empty for [AiProvider.ownServer], and that is the answer rather than a
-  /// gap. Membership of the lists above requires a behavioural screen the
-  /// project cannot run against a machine it has never seen, and the user
-  /// pulled whatever they pulled — so there is no curated list, and #738
-  /// settled that the model is fetched from the server instead.
   static const deepseek = <AiModel>[
-    AiModel(
-      id: 'deepseek-flash',
-      servedBy: 'DeepSeek',
-      toolCall: AiToolCall.auto,
-    ),
     AiModel(
       id: 'deepseek-chat',
       servedBy: 'DeepSeek',
-      note: AiModelNote.cheaper,
       toolCall: AiToolCall.auto,
     ),
   ];
@@ -281,10 +274,18 @@ abstract final class AiModelCatalogue {
   /// OpenRouter moves to Haiku 5.5 for the same reason in price: the head is
   /// the dearest row.
   static const _successors = {
-    'anthropic/claude-haiku-4.5': 'anthropic/claude-haiku-5.5',
-    'openai/gpt-5.6-luna': 'openai/gpt-6-luna',
-    'openai/gpt-5.6-terra': 'openai/gpt-6.1-terra',
-    'gpt-5.6-luna': 'gpt-6-luna',
-    'gpt-5.6-terra': 'gpt-6.1-terra',
+    'anthropic/claude-haiku-4.5': 'openai/gpt-4o-mini',
+    'anthropic/claude-haiku-5.5': 'openai/gpt-4o-mini',
+    'anthropic/claude-sonnet-5.5': 'anthropic/claude-3.5-sonnet',
+    'claude-haiku-5-5': 'claude-3-5-haiku-latest',
+    'openai/gpt-5.6-luna': 'openai/gpt-4o-mini',
+    'openai/gpt-5.6-terra': 'anthropic/claude-3.5-sonnet',
+    'openai/gpt-6-luna': 'openai/gpt-4o-mini',
+    'openai/gpt-6.1-terra': 'anthropic/claude-3.5-sonnet',
+    'gpt-5.6-luna': 'gpt-4o-mini',
+    'gpt-5.6-terra': 'gpt-4o',
+    'gpt-6-luna': 'gpt-4o-mini',
+    'gpt-6.1-terra': 'gpt-4o',
+    'deepseek-flash': 'deepseek-chat',
   };
 }

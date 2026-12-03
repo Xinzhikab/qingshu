@@ -402,9 +402,10 @@ class _PendingMealQueueSheetState extends State<_PendingMealQueueSheet> {
                                     ),
                                   );
                                 },
-                                icon: const Icon(Icons.eco_rounded, size: 16),
-                                label: const Text('食物库补记'),
+                                icon: const Icon(Icons.eco_rounded, size: 15),
+                                label: const Text('食物库'),
                                 style: FilledButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8),
                                   minimumSize: const Size(0, 38),
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(12),
@@ -412,9 +413,9 @@ class _PendingMealQueueSheetState extends State<_PendingMealQueueSheet> {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 6),
                             Expanded(
-                              child: FilledButton.icon(
+                              child: FilledButton.tonalIcon(
                                 onPressed: () {
                                   HapticFeedback.lightImpact();
                                   Navigator.of(context).pop();
@@ -428,11 +429,12 @@ class _PendingMealQueueSheetState extends State<_PendingMealQueueSheet> {
                                   );
                                 },
                                 icon: const Icon(
-                                  Icons.auto_awesome_rounded,
+                                  Icons.edit_note_rounded,
                                   size: 16,
                                 ),
-                                label: const Text('一句话补记'),
+                                label: const Text('文字记'),
                                 style: FilledButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8),
                                   minimumSize: const Size(0, 38),
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(12),
@@ -440,6 +442,38 @@ class _PendingMealQueueSheetState extends State<_PendingMealQueueSheet> {
                                 ),
                               ),
                             ),
+                            if (fileExists) ...[
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: FilledButton.icon(
+                                  onPressed: () {
+                                    HapticFeedback.lightImpact();
+                                    Navigator.of(context).pop();
+                                    Navigator.of(context).pushNamed(
+                                      NavigationOptions.bulkAddRoute,
+                                      arguments: BulkAddScreenArguments(
+                                        item.mealType,
+                                        item.capturedAt,
+                                        widget.usesImperialUnits,
+                                        initialPhotoPath: item.imagePath,
+                                      ),
+                                    );
+                                  },
+                                  icon: const Icon(
+                                    Icons.auto_awesome_rounded,
+                                    size: 15,
+                                  ),
+                                  label: const Text('AI 识图'),
+                                  style: FilledButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                                    minimumSize: const Size(0, 38),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ],
