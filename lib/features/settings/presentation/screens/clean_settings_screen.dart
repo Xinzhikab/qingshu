@@ -658,29 +658,75 @@ class _CleanSettingsScreenState extends State<CleanSettingsScreen> {
               SectionGroup(
                 palette: palette,
                 tiles: [
-                  ListTile(
-                    leading: _badge(
-                      Icons.system_update_rounded,
-                      const Color(0xFF45B889),
-                    ),
-                    title: Text('检查更新', style: text.titleSmall),
-                    subtitle: Text(
-                      _currentVersionLabel.isEmpty
-                          ? '从 GitHub Releases 检查最新 APK'
-                          : '当前版本 $_currentVersionLabel · 从 GitHub Releases 检查',
-                      style: text.bodySmall?.copyWith(color: palette.textMuted),
-                    ),
-                    trailing: _checkingUpdate
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Icon(
-                            Icons.chevron_right_rounded,
-                            color: palette.textMuted,
-                          ),
-                    onTap: _checkForUpdates,
+                  ValueListenableBuilder<AppUpdateCheckResult?>(
+                    valueListenable: AppUpdateService.latestAvailable,
+                    builder: (context, updateInfo, _) {
+                      final hasNew =
+                          updateInfo?.hasUpdate == true && updateInfo?.latest != null;
+                      return ListTile(
+                        leading: _badge(
+                          Icons.system_update_rounded,
+                          const Color(0xFF45B889),
+                        ),
+                        title: Row(
+                          children: [
+                            Text('检查更新', style: text.titleSmall),
+                            if (hasNew) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFE5484D),
+                                  borderRadius: BorderRadius.circular(99),
+                                ),
+                                child: Text(
+                                  '新版本 ${updateInfo!.latest!.tagName}',
+                                  style: text.labelSmall?.copyWith(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 10.5,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        subtitle: Text(
+                          _currentVersionLabel.isEmpty
+                              ? '启动自动检测 · 多线路应用内一键更新'
+                              : '当前版本 $_currentVersionLabel · 多线路应用内一键更新',
+                          style:
+                              text.bodySmall?.copyWith(color: palette.textMuted),
+                        ),
+                        trailing: _checkingUpdate
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (hasNew)
+                                    Container(
+                                      width: 8,
+                                      height: 8,
+                                      margin: const EdgeInsets.only(right: 6),
+                                      decoration: const BoxDecoration(
+                                        color: Color(0xFFE5484D),
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    color: palette.textMuted,
+                                  ),
+                                ],
+                              ),
+                        onTap: _checkForUpdates,
+                      );
+                    },
                   ),
                   ListTile(
                     leading: _badge(

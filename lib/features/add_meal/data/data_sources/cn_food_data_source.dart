@@ -791,15 +791,30 @@ class CnFoodDataSource {
         final name = (item['n'] ?? '').toString();
         if (id.isEmpty || name.isEmpty) continue;
         final category = (item['c'] ?? '中国食物成分表').toString();
+        final baseUnit = (item['u'] ?? 'g').toString();
+        final sg = (item['sg'] as num?)?.toDouble();
+        final uc = (item['uc'] as num?)?.toInt() ?? 0;
+        final isCys = id.startsWith('cys_');
+        final isKfc = id.startsWith('kfc_');
         final foodItem = FoodLibraryItem(
           id: id,
           name: name,
           category: category,
+          brand: item['b']?.toString(),
+          baseUnit: baseUnit == 'ml' ? 'ml' : 'g',
           kcal100: (item['k'] as num?)?.toDouble() ?? 0.0,
           protein100: (item['p'] as num?)?.toDouble() ?? 0.0,
           fat100: (item['f'] as num?)?.toDouble() ?? 0.0,
           carbs100: (item['ch'] as num?)?.toDouble() ?? 0.0,
-          isCurated: id.startsWith('cn_cur_'),
+          fiber100: (item['fb'] as num?)?.toDouble(),
+          sugars100: (item['su'] as num?)?.toDouble(),
+          sodiumMg100: (item['na'] as num?)?.toDouble(),
+          servings: (sg != null && sg > 0)
+              ? [FoodServingOption(label: '1份', grams: sg)]
+              : const [],
+          notes: item['nt']?.toString(),
+          // 吃有数高热度高频食物、肯德基定版与内置精选项同等加权，搜索与拍照识餐优先命中
+          isCurated: id.startsWith('cn_cur_') || isKfc || (isCys && uc >= 500),
         );
         final idx = parsed.length;
         final entry = _buildEntry(foodItem);

@@ -31,6 +31,7 @@ class _AppUpdateDialog extends StatefulWidget {
 class _AppUpdateDialogState extends State<_AppUpdateDialog> {
   _UpdatePhase _phase = _UpdatePhase.idle;
   bool _useMirror = true;
+  String _activeChannelLabel = '国内加速通道 1';
   int _receivedBytes = 0;
   int _totalBytes = 0;
   double _speedBytesPerSec = 0;
@@ -63,66 +64,77 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
     final token = ApkDownloadCancelToken();
     _cancelToken = token;
 
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    setState(() {
-      _useMirror = useMirror;
-      _phase = _UpdatePhase.downloading;
-      _receivedBytes = 0;
-      _totalBytes = _release.apkSizeBytes ?? 0;
-      _speedBytesPerSec = 0;
-      _lastSpeedSampleMs = nowMs;
-      _lastSpeedSampleBytes = 0;
-      _errorText = null;
-    });
-
-    final targetUrl =
-        useMirror ? AppUpdateService.buildAcceleratedUrl(rawUrl) : rawUrl;
+    final candidates = AppUpdateService.buildDownloadCandidates(
+      rawUrl,
+      preferMirror: useMirror,
+    );
     final fileName = _release.apkName ?? 'qingshu_${_release.tagName}.apk';
 
-    try {
-      final localPath = await AppUpdateService.downloadApk(
-        url: targetUrl,
-        fileName: fileName,
-        expectedBytes: _release.apkSizeBytes,
-        cancelToken: token,
-        onProgress: (received, total) {
-          if (!mounted || token.isCancelled) return;
-          final t = DateTime.now().millisecondsSinceEpoch;
-          final dt = t - _lastSpeedSampleMs;
-          var speed = _speedBytesPerSec;
-          if (dt >= 400) {
-            speed = (received - _lastSpeedSampleBytes) * 1000.0 / dt;
-            _lastSpeedSampleMs = t;
-            _lastSpeedSampleBytes = received;
-          }
-          setState(() {
-            _receivedBytes = received;
-            if (total > 0) _totalBytes = total;
-            _speedBytesPerSec = speed < 0 ? 0 : speed;
-          });
-        },
-      );
-
+    Object? lastError;
+    for (final candidate in candidates) {
       if (!mounted || token.isCancelled) return;
-      _downloadedApkPath = localPath;
-      await _triggerInstall();
-    } catch (e) {
-      if (!mounted) return;
-      if (token.isCancelled) {
-        setState(() {
-          _phase = _UpdatePhase.idle;
-          _receivedBytes = 0;
-          _speedBytesPerSec = 0;
-        });
-        return;
-      }
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
       setState(() {
-        _phase = _UpdatePhase.error;
-        _errorText = useMirror
-            ? '国内加速线路下载失败，可切换 GitHub 原链重试'
-            : '下载失败，请检查网络连接后重试';
+        _useMirror = useMirror;
+        _activeChannelLabel = candidate.label;
+        _phase = _UpdatePhase.downloading;
+        _receivedBytes = 0;
+        _totalBytes = _release.apkSizeBytes ?? 0;
+        _speedBytesPerSec = 0;
+        _lastSpeedSampleMs = nowMs;
+        _lastSpeedSampleBytes = 0;
+        _errorText = null;
       });
+
+      try {
+        final localPath = await AppUpdateService.downloadApk(
+          url: candidate.url,
+          fileName: fileName,
+          expectedBytes: _release.apkSizeBytes,
+          cancelToken: token,
+          onProgress: (received, total) {
+            if (!mounted || token.isCancelled) return;
+            final t = DateTime.now().millisecondsSinceEpoch;
+            final dt = t - _lastSpeedSampleMs;
+            var speed = _speedBytesPerSec;
+            if (dt >= 400) {
+              speed = (received - _lastSpeedSampleBytes) * 1000.0 / dt;
+              _lastSpeedSampleMs = t;
+              _lastSpeedSampleBytes = received;
+            }
+            setState(() {
+              _receivedBytes = received;
+              if (total > 0) _totalBytes = total;
+              _speedBytesPerSec = speed < 0 ? 0 : speed;
+            });
+          },
+        );
+
+        if (!mounted || token.isCancelled) return;
+        _downloadedApkPath = localPath;
+        await _triggerInstall();
+        return;
+      } catch (e) {
+        if (!mounted) return;
+        if (token.isCancelled) {
+          setState(() {
+            _phase = _UpdatePhase.idle;
+            _receivedBytes = 0;
+            _speedBytesPerSec = 0;
+          });
+          return;
+        }
+        lastError = e;
+      }
     }
+
+    if (!mounted) return;
+    setState(() {
+      _phase = _UpdatePhase.error;
+      _errorText = lastError != null
+          ? '多条线路均下载失败，请检查网络连接后重试'
+          : '下载失败，请稍后重试';
+    });
   }
 
   Future<void> _triggerInstall() async {
@@ -283,8 +295,8 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                 const SizedBox(height: 6),
                 Text(
                   _totalBytes > 0
-                      ? '${_formatMb(_receivedBytes)} / ${_formatMb(_totalBytes)} · ${_useMirror ? '国内加速通道' : 'GitHub 直连'}'
-                      : '${_formatMb(_receivedBytes)} · ${_useMirror ? '国内加速通道' : 'GitHub 直连'}',
+                      ? '${_formatMb(_receivedBytes)} / ${_formatMb(_totalBytes)} · $_activeChannelLabel'
+                      : '${_formatMb(_receivedBytes)} · $_activeChannelLabel',
                   style: text.bodySmall?.copyWith(
                     color: palette.textMuted,
                     fontSize: 12,
@@ -401,7 +413,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                 FilledButton.icon(
                   onPressed: () => _startDownload(useMirror: true),
                   icon: const Icon(Icons.download_rounded, size: 18),
-                  label: const Text('立即应用内更新（国内加速）'),
+                  label: const Text('一键下载并安装（智能加速）'),
                   style: FilledButton.styleFrom(
                     minimumSize: const Size.fromHeight(46),
                     shape: RoundedRectangleBorder(

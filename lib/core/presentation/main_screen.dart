@@ -14,6 +14,8 @@ import 'package:opennutritracker/features/home/home_page.dart';
 import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 import 'package:opennutritracker/core/presentation/widgets/main_appbar.dart';
 import 'package:opennutritracker/features/profile/profile_page.dart';
+import 'package:opennutritracker/features/settings/data/app_update_service.dart';
+import 'package:opennutritracker/features/settings/presentation/widgets/app_update_dialog.dart';
 import 'package:opennutritracker/features/supplies/presentation/supplies_page.dart';
 import 'package:opennutritracker/features/trends/presentation/trends_page.dart';
 import 'package:opennutritracker/generated/l10n.dart';
@@ -40,6 +42,20 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _loadConfigDrivenUi();
+    _checkUpdateOnStartup();
+  }
+
+  Future<void> _checkUpdateOnStartup() async {
+    await Future<void>.delayed(const Duration(seconds: 3));
+    if (!mounted) return;
+    final result = await AppUpdateService.checkForUpdate();
+    if (!mounted || !result.hasUpdate || result.latest == null) return;
+    final skipped = await AppUpdateService.getSkippedTag();
+    if (skipped == result.latest!.tagName) return;
+    if (!await AppUpdateService.shouldAutoCheckToday()) return;
+    await AppUpdateService.markAutoCheckedToday();
+    if (!mounted) return;
+    await showAppUpdateDialog(context, result);
   }
 
   @override
@@ -266,11 +282,17 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   palette: palette,
                   onTap: () => _selectTab(2),
                 ),
-                _TextNavTab(
-                  label: '我的',
-                  selected: _selectedPageIndex == 3,
-                  palette: palette,
-                  onTap: () => _selectTab(3),
+                ValueListenableBuilder<AppUpdateCheckResult?>(
+                  valueListenable: AppUpdateService.latestAvailable,
+                  builder: (context, updateResult, _) {
+                    return _TextNavTab(
+                      label: '我的',
+                      selected: _selectedPageIndex == 3,
+                      palette: palette,
+                      showRedDot: updateResult?.hasUpdate == true,
+                      onTap: () => _selectTab(3),
+                    );
+                  },
                 ),
               ],
             ),
@@ -294,12 +316,14 @@ class _TextNavTab extends StatelessWidget {
   final String label;
   final bool selected;
   final AppPalette palette;
+  final bool showRedDot;
   final VoidCallback onTap;
 
   const _TextNavTab({
     required this.label,
     required this.selected,
     required this.palette,
+    this.showRedDot = false,
     required this.onTap,
   });
 
@@ -310,13 +334,31 @@ class _TextNavTab extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(12),
         child: Center(
-          child: Text(
-            label,
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  fontSize: 15,
-                  fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
-                  color: selected ? palette.textStrong : palette.textMuted,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Text(
+                label,
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontSize: 15,
+                      fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+                      color: selected ? palette.textStrong : palette.textMuted,
+                    ),
+              ),
+              if (showRedDot)
+                Positioned(
+                  right: -8,
+                  top: -2,
+                  child: Container(
+                    width: 7,
+                    height: 7,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFE5484D),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
                 ),
+            ],
           ),
         ),
       ),

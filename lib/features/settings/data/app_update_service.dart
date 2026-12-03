@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:http/http.dart' as http;
@@ -92,6 +93,10 @@ class AppUpdateService {
   static const _skippedTagKey = 'skipped_tag';
   static const _lastAutoCheckDayKey = 'last_auto_check_day';
 
+  /// 全局响应式新版本状态：驱动底栏「我的」与设置页「检查更新」红点提醒。
+  static final ValueNotifier<AppUpdateCheckResult?> latestAvailable =
+      ValueNotifier<AppUpdateCheckResult?>(null);
+
   static Box<String>? _box;
 
   static Future<Box<String>> _openBox() async {
@@ -108,6 +113,9 @@ class AppUpdateService {
   static Future<void> setSkippedTag(String tag) async {
     final box = await _openBox();
     await box.put(_skippedTagKey, tag);
+    if (latestAvailable.value?.latest?.tagName == tag) {
+      latestAvailable.value = null;
+    }
   }
 
   static String _todayKey() {
@@ -128,9 +136,21 @@ class AppUpdateService {
   static const MethodChannel _installerChannel =
       MethodChannel('com.qingshu.app/apk_installer');
 
-  /// 为国内网络提供可选加速下载链接（GitHub 原链同样保留）。
+  /// 为国内网络提供多线路可选加速下载链接（自动故障切换）。
   static String buildAcceleratedUrl(String rawUrl) =>
       'https://gh-proxy.com/$rawUrl';
+
+  static List<({String label, String url})> buildDownloadCandidates(
+    String rawUrl, {
+    required bool preferMirror,
+  }) {
+    final mirrors = <({String label, String url})>[
+      (label: '国内加速通道 1', url: 'https://gh-proxy.com/$rawUrl'),
+      (label: '国内加速通道 2', url: 'https://ghfast.top/$rawUrl'),
+    ];
+    final direct = (label: 'GitHub 直连', url: rawUrl);
+    return preferMirror ? [...mirrors, direct] : [direct, ...mirrors];
+  }
 
   /// 应用内流式下载 APK 至缓存目录 `apk_updates/`，实时回调进度并支持取消。
   static Future<String> downloadApk({
@@ -245,95 +265,159 @@ class AppUpdateService {
   }
 
   static Future<AppUpdateCheckResult> checkForUpdate({
-    Duration timeout = const Duration(seconds: 12),
+    Duration timeout = const Duration(seconds: 9),
   }) async {
     final info = await PackageInfo.fromPlatform();
     final currentVersion = info.version.split('-').first.trim();
     final currentBuild = int.tryParse(info.buildNumber.trim()) ?? 0;
 
-    try {
-      final resp = await http
-          .get(
-            Uri.parse(_latestApiUrl),
-            headers: const {
-              'Accept': 'application/vnd.github+json',
-              'User-Agent': 'qingshu-android-app',
-            },
-          )
-          .timeout(timeout);
+    // 3 级高可用拉取：
+    // 1) GitHub Releases API 直连
+    // 2) 国内代理加速 GitHub Releases API（绕开直连超时与单 IP 限流）
+    // 3) GitHub `/releases/latest` 302 重定向头解析（完全不受 API 60次/小时限流影响）
+    AppReleaseInfo? release;
+    String? lastErr;
 
-      if (resp.statusCode == 404) {
-        return AppUpdateCheckResult(
-          currentVersionName: currentVersion,
-          currentBuildNumber: currentBuild,
-          errorMessage: '仓库暂未发布 Release 版本',
-        );
+    final apiCandidates = <String>[
+      _latestApiUrl,
+      'https://gh-proxy.com/$_latestApiUrl',
+    ];
+    for (final url in apiCandidates) {
+      try {
+        final resp = await http
+            .get(
+              Uri.parse(url),
+              headers: const {
+                'Accept': 'application/vnd.github+json',
+                'User-Agent': 'qingshu-android-app',
+              },
+            )
+            .timeout(timeout);
+        if (resp.statusCode == 200) {
+          final data = jsonDecode(resp.body) as Map<String, dynamic>;
+          release = _parseReleaseJson(data);
+          if (release != null) break;
+        } else if (resp.statusCode == 404) {
+          lastErr = '仓库暂未发布 Release 版本';
+        } else {
+          lastErr = '检查更新失败（HTTP ${resp.statusCode}）';
+        }
+      } catch (_) {
+        lastErr = '无法连接更新服务器，请检查网络后重试';
       }
-      if (resp.statusCode != 200) {
-        return AppUpdateCheckResult(
-          currentVersionName: currentVersion,
-          currentBuildNumber: currentBuild,
-          errorMessage: '检查更新失败（HTTP ${resp.statusCode}）',
-        );
+    }
+
+    // 第 3 级兜底：绕开 GitHub API 限流，直接读取 releases/latest 302 重定向 Location
+    release ??= await _fetchReleaseViaRedirect(timeout: timeout);
+
+    if (release == null) {
+      return AppUpdateCheckResult(
+        currentVersionName: currentVersion,
+        currentBuildNumber: currentBuild,
+        errorMessage: lastErr ?? '无法连接 GitHub，请检查网络后重试',
+      );
+    }
+
+    final hasUpdate = _isRemoteNewer(
+      currentVersion: currentVersion,
+      currentBuild: currentBuild,
+      remoteVersion: release.versionName,
+      remoteBuild: release.buildNumber,
+    );
+
+    final result = AppUpdateCheckResult(
+      currentVersionName: currentVersion,
+      currentBuildNumber: currentBuild,
+      latest: release,
+      hasUpdate: hasUpdate,
+    );
+
+    // 同步全局红点提醒状态
+    if (hasUpdate) {
+      final skipped = await getSkippedTag();
+      if (skipped != release.tagName) {
+        latestAvailable.value = result;
       }
+    } else {
+      latestAvailable.value = null;
+    }
 
-      final data = jsonDecode(resp.body) as Map<String, dynamic>;
-      final tagName = (data['tag_name'] as String? ?? '').trim();
-      final htmlUrl =
-          (data['html_url'] as String? ?? '$repoUrl/releases/latest').trim();
-      final body = (data['body'] as String? ?? '').trim();
-      final publishedAt = data['published_at'] as String?;
+    return result;
+  }
 
-      String? apkUrl;
-      String? apkName;
-      int? apkSize;
-      final assets = data['assets'];
-      if (assets is List) {
-        for (final a in assets) {
-          if (a is Map<String, dynamic>) {
-            final name = (a['name'] as String? ?? '').trim();
-            if (name.toLowerCase().endsWith('.apk')) {
-              apkName = name;
-              apkUrl = a['browser_download_url'] as String?;
-              apkSize = (a['size'] as num?)?.toInt();
-              break;
-            }
+  static AppReleaseInfo? _parseReleaseJson(Map<String, dynamic> data) {
+    final tagName = (data['tag_name'] as String? ?? '').trim();
+    if (tagName.isEmpty) return null;
+    final htmlUrl =
+        (data['html_url'] as String? ?? '$repoUrl/releases/latest').trim();
+    final body = (data['body'] as String? ?? '').trim();
+    final publishedAt = data['published_at'] as String?;
+
+    String? apkUrl;
+    String? apkName;
+    int? apkSize;
+    final assets = data['assets'];
+    if (assets is List) {
+      for (final a in assets) {
+        if (a is Map<String, dynamic>) {
+          final name = (a['name'] as String? ?? '').trim();
+          if (name.toLowerCase().endsWith('.apk')) {
+            apkName = name;
+            apkUrl = a['browser_download_url'] as String?;
+            apkSize = (a['size'] as num?)?.toInt();
+            break;
           }
         }
       }
+    }
 
+    final (remoteVersion, remoteBuild) = _parseTag(tagName);
+    return AppReleaseInfo(
+      tagName: tagName,
+      versionName: remoteVersion,
+      buildNumber: remoteBuild,
+      releaseNotes: body.isEmpty ? '性能优化与问题修复' : body,
+      htmlUrl: htmlUrl,
+      apkDownloadUrl: apkUrl,
+      apkName: apkName,
+      apkSizeBytes: apkSize,
+      publishedAt: publishedAt,
+    );
+  }
+
+  /// 通过 `releases/latest` 302 重定向提取最新 tag（完全不受 GitHub API 限流影响）。
+  static Future<AppReleaseInfo?> _fetchReleaseViaRedirect({
+    required Duration timeout,
+  }) async {
+    final client = http.Client();
+    try {
+      final req = http.Request('GET', Uri.parse('$repoUrl/releases/latest'))
+        ..followRedirects = false
+        ..headers['User-Agent'] = 'qingshu-android-app';
+      final resp = await client.send(req).timeout(timeout);
+      final location = resp.headers['location'];
+      if (location == null || !location.contains('/releases/tag/')) {
+        return null;
+      }
+      final tagName =
+          Uri.decodeComponent(location.split('/releases/tag/').last.trim());
+      if (tagName.isEmpty) return null;
       final (remoteVersion, remoteBuild) = _parseTag(tagName);
-      final release = AppReleaseInfo(
+      final fallbackApkName = 'qingshu-$tagName.apk';
+      return AppReleaseInfo(
         tagName: tagName,
         versionName: remoteVersion,
         buildNumber: remoteBuild,
-        releaseNotes: body.isEmpty ? '性能优化与问题修复' : body,
-        htmlUrl: htmlUrl,
-        apkDownloadUrl: apkUrl,
-        apkName: apkName,
-        apkSizeBytes: apkSize,
-        publishedAt: publishedAt,
+        releaseNotes: '发现新版本 $tagName，点击下方按钮即可一键下载并安装。',
+        htmlUrl: location,
+        apkDownloadUrl:
+            '$repoUrl/releases/download/$tagName/$fallbackApkName',
+        apkName: fallbackApkName,
       );
-
-      final hasUpdate = _isRemoteNewer(
-        currentVersion: currentVersion,
-        currentBuild: currentBuild,
-        remoteVersion: remoteVersion,
-        remoteBuild: remoteBuild,
-      );
-
-      return AppUpdateCheckResult(
-        currentVersionName: currentVersion,
-        currentBuildNumber: currentBuild,
-        latest: release,
-        hasUpdate: hasUpdate,
-      );
-    } catch (e) {
-      return AppUpdateCheckResult(
-        currentVersionName: currentVersion,
-        currentBuildNumber: currentBuild,
-        errorMessage: '无法连接 GitHub，请检查网络后重试',
-      );
+    } catch (_) {
+      return null;
+    } finally {
+      client.close();
     }
   }
 
