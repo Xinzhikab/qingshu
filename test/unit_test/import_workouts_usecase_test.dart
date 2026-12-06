@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:opennutritracker/core/data/data_source/config_data_source.dart';
 import 'package:opennutritracker/core/data/data_source/health/external_workout.dart';
+import 'package:opennutritracker/core/data/data_source/health/health_connect_workout_reader.dart';
 import 'package:opennutritracker/core/data/data_source/health/health_service.dart';
 import 'package:opennutritracker/core/data/data_source/physical_activity_data_source.dart';
 import 'package:opennutritracker/core/data/data_source/tracked_day_data_source.dart';
@@ -46,6 +47,7 @@ import '../helpers/hive_test_setup.dart';
 /// behind [HealthService].
 class _FakeHealthService extends Fake implements HealthService {
   List<ExternalWorkout> workouts = const [];
+  Map<String, double> dailyActiveCalories = const {};
   double? bodyFatPercent;
   bool throwOnRead = false;
 
@@ -64,6 +66,18 @@ class _FakeHealthService extends Fake implements HealthService {
 
   @override
   Future<bool> requestPermissions() async => true;
+
+  @override
+  Future<bool> hasActiveCaloriesPermission() async => true;
+
+  @override
+  Future<Map<String, double>> readDailyActiveCalories(
+    List<DailyCalorieWindow> windows,
+  ) async => {
+    for (final w in windows)
+      if (dailyActiveCalories.containsKey(w.dayKey))
+        w.dayKey: dailyActiveCalories[w.dayKey]!,
+  };
 
   @override
   Future<List<ExternalWorkout>> readWorkouts({
@@ -474,7 +488,7 @@ void main() {
       expect(await usecase.importIfDue(), equals(1));
       expect(healthService.readWorkoutsCalls, equals(1));
 
-      ImportWorkoutsUsecase.clock = () => now.add(const Duration(minutes: 5));
+      ImportWorkoutsUsecase.clock = () => now.add(const Duration(minutes: 2));
       expect(await usecase.importIfDue(), equals(0));
       expect(healthService.readWorkoutsCalls, equals(1));
 
@@ -823,6 +837,48 @@ void main() {
         reason: 'the Diary lists the workout on the 22nd now',
       );
       expect(trackedDayBox.containsKey('2026-05-23'), isFalse);
+    });
+  });
+
+  group('ImportWorkoutsUsecase daily active calories', () {
+    test('syncs daily active calories and updates in place without duplicating', () async {
+      healthService.dailyActiveCalories = {'2026-05-23': 200};
+
+      expect(await usecase.importNow(), equals(1));
+      var activities = await userActivityRepository.getAllUserActivityDBO();
+      expect(activities, hasLength(1));
+      expect(activities.single.externalId, equals('hc_daily_active_2026-05-23'));
+      expect(activities.single.burnedKcal, closeTo(200, 0.01));
+      final goalAfterFirst = trackedDayBox.get('2026-05-23')!.calorieGoal;
+
+      // Later in the day active calories climb to 380 kcal: update same row
+      // and raise day goal only by the +180 delta.
+      healthService.dailyActiveCalories = {'2026-05-23': 380};
+      expect(await usecase.importNow(), equals(1));
+
+      activities = await userActivityRepository.getAllUserActivityDBO();
+      expect(activities, hasLength(1));
+      expect(activities.single.burnedKcal, closeTo(380, 0.01));
+      expect(activities.single.sourceReportedKcal, closeTo(380, 0.01));
+      expect(
+        trackedDayBox.get('2026-05-23')!.calorieGoal,
+        closeTo(goalAfterFirst + 180, 0.01),
+      );
+    });
+
+    test('skips standalone workout sessions on days covered by daily active calories', () async {
+      healthService.dailyActiveCalories = {'2026-05-23': 420};
+      healthService.workouts = [
+        _workout(id: 'w-today', start: DateTime(2026, 5, 23, 8, 0)),
+        _workout(id: 'w-prev', start: DateTime(2026, 5, 21, 8, 0)),
+      ];
+
+      expect(await usecase.importNow(), equals(2));
+      final activities = await userActivityRepository.getAllUserActivityDBO();
+      expect(
+        activities.map((a) => a.externalId).toSet(),
+        equals({'hc_daily_active_2026-05-23', 'w-prev'}),
+      );
     });
   });
 }

@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "qingshu-sync",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-06",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "qingshu-sync-db",
+      "database_id": "5f2c6150-6d3b-49dd-8fae-262935ff70e2"
+    }
+  ]
+}

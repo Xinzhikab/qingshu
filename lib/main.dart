@@ -50,6 +50,7 @@ import 'package:opennutritracker/features/home/presentation/screens/import_activ
 import 'package:opennutritracker/features/home/presentation/screens/import_meal_scanner_screen.dart';
 import 'package:opennutritracker/features/scanner/scanner_screen.dart';
 import 'package:opennutritracker/features/meal_detail/meal_detail_screen.dart';
+import 'package:opennutritracker/features/cloud_sync/data/cloud_sync_service.dart';
 import 'package:opennutritracker/features/settings/presentation/bloc/settings_bloc.dart';
 import 'package:opennutritracker/features/settings/presentation/bloc/tip_jar_cubit.dart';
 import 'package:opennutritracker/features/settings/presentation/widgets/accent_colour_screen.dart';
@@ -149,6 +150,9 @@ Future<void> _bootstrapApp() async {
   final savedAccentColor = config.accentColor;
   final wallpaperProvider = WallpaperProvider();
   await wallpaperProvider.load();
+
+  // 挂载轻数云端自动增量同步调度器（仅在用户已登录且开启自动同步时生效，不阻塞首屏）
+  CloudSyncAutoCoordinator.instance.start();
 
   // If the user has accepted anonymous data collection, run the app with
   // sentry enabled, else run without it

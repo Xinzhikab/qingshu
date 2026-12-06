@@ -24,12 +24,21 @@ class UserActivityRepository {
     double newDuration,
     double newBurnedKcal, {
     double? userKcal,
+    double? sourceReportedKcal,
   }) async {
     final dbo = await _userActivityDataSource.updateUserActivity(
       id,
       newDuration,
       newBurnedKcal,
       userKcal: userKcal,
+      sourceReportedKcal: sourceReportedKcal,
+    );
+    return dbo == null ? null : UserActivityEntity.fromUserActivityDBO(dbo);
+  }
+
+  Future<UserActivityEntity?> getActivityByExternalId(String externalId) async {
+    final dbo = await _userActivityDataSource.getActivityByExternalId(
+      externalId,
     );
     return dbo == null ? null : UserActivityEntity.fromUserActivityDBO(dbo);
   }

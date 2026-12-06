@@ -72,6 +72,7 @@ class UserActivityDataSource {
     double newDuration,
     double newBurnedKcal, {
     double? userKcal,
+    double? sourceReportedKcal,
   }) async {
     log.fine('Updating user activity in db');
     final keys = [
@@ -91,10 +92,19 @@ class UserActivityDataSource {
       // Carried over rather than dropped: losing the external id would make
       // an edited imported workout eligible for a second import.
       externalId: existing.externalId,
-      sourceReportedKcal: existing.sourceReportedKcal,
+      sourceReportedKcal: sourceReportedKcal ?? existing.sourceReportedKcal,
     );
     await _userActivityBox.putAll({for (final key in keys) key: edited()});
     return _userActivityBox.get(keys.first);
+  }
+
+  Future<UserActivityDBO?> getActivityByExternalId(String externalId) async {
+    for (final activity in _userActivityBox.values) {
+      if (activity.externalId == externalId) {
+        return activity;
+      }
+    }
+    return null;
   }
 
   Future<void> deleteIntakeFromId(String activityId) async {

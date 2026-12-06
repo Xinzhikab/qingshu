@@ -9,6 +9,7 @@ import 'package:opennutritracker/core/presentation/widgets/section_group.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/energy_unit_provider.dart';
+import 'package:opennutritracker/core/utils/navigation_options.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/reload_diary_and_trends.dart';
 import 'package:opennutritracker/core/utils/theme_mode_provider.dart';
@@ -21,6 +22,7 @@ import 'package:opennutritracker/features/settings/presentation/bloc/settings_bl
 import 'package:opennutritracker/features/settings/presentation/screens/wallpaper_settings_screen.dart';
 import 'package:opennutritracker/features/settings/presentation/widgets/app_update_dialog.dart';
 import 'package:opennutritracker/features/settings/presentation/widgets/export_import_dialog.dart';
+import 'package:opennutritracker/features/cloud_sync/presentation/cloud_sync_page.dart';
 import 'package:opennutritracker/features/webdav/presentation/webdav_sync_page.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -589,11 +591,53 @@ class _CleanSettingsScreenState extends State<CleanSettingsScreen> {
               const SizedBox(height: 20),
 
               // 3. 本地数据与备份
-              SectionHeader(label: '本地数据与备份', palette: palette),
+              SectionHeader(label: '云端同步与数据备份', palette: palette),
               const SizedBox(height: 10),
               SectionGroup(
                 palette: palette,
                 tiles: [
+                  ListTile(
+                    leading: _badge(
+                      Icons.favorite_rounded,
+                      const Color(0xFFE95D6F),
+                    ),
+                    title: Text('Health Connect 热量同步', style: text.titleSmall),
+                    subtitle: Text(
+                      '自动读取手表/手环每日活动消耗，按日覆盖更新',
+                      style: text.bodySmall?.copyWith(color: palette.textMuted),
+                    ),
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      color: palette.textMuted,
+                    ),
+                    onTap: () {
+                      HapticFeedback.lightImpact();
+                      Navigator.of(context).pushNamed(
+                        NavigationOptions.healthSyncRoute,
+                      );
+                    },
+                  ),
+                  ListTile(
+                    leading: _badge(
+                      Icons.cloud_done_rounded,
+                      const Color(0xFF1F9D8B),
+                    ),
+                    title: Text('轻数云同步与快照', style: text.titleSmall),
+                    subtitle: Text(
+                      '自动全量增量双向合并、历史快照还原与结伴饮食共享',
+                      style: text.bodySmall?.copyWith(color: palette.textMuted),
+                    ),
+                    trailing: Icon(Icons.chevron_right_rounded,
+                        color: palette.textMuted),
+                    onTap: () {
+                      HapticFeedback.lightImpact();
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const CloudSyncPage(),
+                        ),
+                      );
+                    },
+                  ),
                   ListTile(
                     leading: _badge(
                       Icons.cloud_sync_rounded,

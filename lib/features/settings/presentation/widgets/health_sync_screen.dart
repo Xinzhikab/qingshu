@@ -1,18 +1,21 @@
 import 'dart:io' show Platform;
 
-import 'package:auto_size_text/auto_size_text.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:logging/logging.dart';
+import 'package:opennutritracker/core/data/data_source/health/health_connect_workout_reader.dart';
+import 'package:opennutritracker/core/data/data_source/health/health_sync_preferences.dart';
 import 'package:opennutritracker/core/data/repository/health_import_repository.dart';
-import 'package:opennutritracker/core/domain/entity/config_entity.dart';
 import 'package:opennutritracker/core/domain/usecase/get_config_usecase.dart';
-import 'package:opennutritracker/core/domain/usecase/get_user_usecase.dart';
+import 'package:opennutritracker/core/domain/usecase/health_full_sync_service.dart';
 import 'package:opennutritracker/core/domain/usecase/import_workouts_usecase.dart';
-import 'package:opennutritracker/core/presentation/sources_screen.dart';
-import 'package:opennutritracker/core/styles/dimens.dart';
-import 'package:opennutritracker/core/utils/calc/workout_compensation_calc.dart';
+import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
+import 'package:opennutritracker/core/presentation/widgets/section_group.dart';
+import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
+import 'package:opennutritracker/core/utils/reload_diary_and_trends.dart';
+import 'package:opennutritracker/core/utils/safe_url_launcher.dart';
 import 'package:opennutritracker/core/utils/url_const.dart';
 import 'package:opennutritracker/features/diary/presentation/bloc/calendar_day_bloc.dart';
 import 'package:opennutritracker/features/diary/presentation/bloc/diary_bloc.dart';
@@ -20,39 +23,16 @@ import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart'
 import 'package:opennutritracker/features/settings/presentation/bloc/settings_bloc.dart';
 import 'package:opennutritracker/features/settings/presentation/widgets/health_disclosure_dialog.dart';
 import 'package:opennutritracker/generated/l10n.dart';
-import 'package:opennutritracker/core/utils/safe_url_launcher.dart';
 
-/// What the platform health store is called in front of the user. Both names
-/// are product names, so they are deliberately not localized. Lives here
-/// because it is a presentation-layer label; the settings row that leads to
-/// this screen shows the same name and reads it from here.
+/// Product name of the platform health store.
 String get healthPlatformName =>
     Platform.isIOS ? 'Apple Health' : 'Health Connect';
 
-/// Whether the platform health store is asked for body fat as well as
-/// workouts, which decides whether the disclosure mentions it.
-///
-/// Only HealthKit is. Play's Health Connect permissions policy refused this
-/// app READ_BODY_FAT as excessive for what it does, so Android reads workouts
-/// alone and the calorie-credit suggestion falls back to the BMI-derived
-/// percentile it already used for anyone with no body fat on record.
-///
-/// Kept in step with `HealthPackageService.readLatestBodyFatPercent`, which
-/// returns null on Android for the same reason (#1123). If body fat is ever
-/// read there again, both have to change together — a disclosure that omits
-/// what is read is an under-disclosure, which is the direction Play
-/// penalises.
-bool get healthStoreReadsBodyFat => Platform.isIOS;
+/// Whether the platform health store reads body fat.
+bool get healthStoreReadsBodyFat => true;
 
-/// Settings → Health sync: opts into importing finished workouts from Health
-/// Connect / Apple Health, and tunes how much of the energy those workouts
-/// report is credited toward the daily calorie goal.
-///
-/// The credit is a share rather than the raw figure because bodies compensate
-/// for exercise (see [WorkoutCompensationCalc]); the screen offers a
-/// suggestion derived from the user's body composition and lets them override
-/// it. Changing the share affects future imports only — activities already in
-/// the diary keep the calories they were filed with.
+/// Full Health Connect / Apple Health bi-directional sync center built with
+/// 轻数's static frosted-glass `AppCard` system.
 class HealthSyncScreen extends StatefulWidget {
   const HealthSyncScreen({super.key});
 
@@ -61,34 +41,22 @@ class HealthSyncScreen extends StatefulWidget {
 }
 
 class _HealthSyncScreenState extends State<HealthSyncScreen> {
-  /// Slider granularity, in percentage points.
-  static const _multiplierStepPct = 5;
-
   final _log = Logger('HealthSyncScreen');
 
   bool _loading = true;
-
-  /// Whether the device can serve health data at all. False keeps every
-  /// control inert and puts the reason on screen rather than letting a tap
-  /// fail silently.
   bool _isAvailable = false;
-
-  /// True while a platform round trip is in flight, so a second tap cannot
-  /// start a competing permission request or import.
   bool _busy = false;
-
   bool _importEnabled = false;
-
-  /// The stored credit, null until the user opts in. Kept apart from
-  /// [_multiplier] so the enable flow knows whether to seed a suggestion.
-  double? _storedMultiplier;
-
-  /// What the slider shows — the stored credit, or the effective default
-  /// while nothing is stored.
-  double _multiplier = ConfigEntity.maxHealthWorkoutKcalMultiplier;
-
-  double? _suggestedMultiplier;
   DateTime? _lastImportAt;
+
+  HealthSyncPreferences _prefs = const HealthSyncPreferences();
+  HealthPermissionStatus _permStatus = HealthPermissionStatus.empty;
+  HealthTodaySnapshot _snapshot = HealthTodaySnapshot.empty;
+
+  HealthFullSyncService? get _fullSync =>
+      locator.isRegistered<HealthFullSyncService>()
+      ? locator<HealthFullSyncService>()
+      : null;
 
   @override
   void initState() {
@@ -97,74 +65,75 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
   }
 
   Future<void> _load() async {
-    final isAvailable = await locator<HealthImportRepository>().isAvailable();
+    final repo = locator<HealthImportRepository>();
+    final isAvailable = await repo.isAvailable();
     final config = await locator<GetConfigUsecase>().getConfig();
+
+    HealthSyncPreferences prefs = const HealthSyncPreferences();
+    try {
+      prefs = await HealthSyncPreferences.load();
+    } catch (_) {}
+
+    var permStatus = HealthPermissionStatus.empty;
+    var snapshot = HealthTodaySnapshot.empty;
+    final fullSync = _fullSync;
+    if (isAvailable && Platform.isAndroid && fullSync != null) {
+      permStatus = await fullSync.getPermissionStatus();
+      if (permStatus.anyGranted) {
+        snapshot = await fullSync.readTodaySnapshot();
+      }
+    }
+
     if (!mounted) return;
     setState(() {
       _isAvailable = isAvailable;
       _importEnabled = config.healthImportEnabled;
-      _storedMultiplier = config.healthWorkoutKcalMultiplier;
-      _multiplier = config.effectiveHealthWorkoutKcalMultiplier;
       _lastImportAt = config.healthLastImportAt;
+      _prefs = prefs;
+      _permStatus = permStatus;
+      _snapshot = snapshot;
       _loading = false;
     });
-    // Only meaningful once the user has opted in: the body fat reading the
-    // suggestion prefers is itself behind the permission the switch asks for.
-    if (_importEnabled) await _loadSuggestion();
   }
 
-  /// Computes the credit this user's body composition suggests, or leaves it
-  /// null when the health store has nothing to offer and the calculator would
-  /// only be able to guess.
-  Future<void> _loadSuggestion() async {
-    double? suggested;
+  Future<void> _updatePrefs(HealthSyncPreferences next) async {
+    HapticFeedback.selectionClick();
+    setState(() => _prefs = next);
     try {
-      final bodyFatPercent = await locator<HealthImportRepository>()
-          .getLatestBodyFatPercent();
-      final user = await locator<GetUserUsecase>().getUserData();
-      suggested = WorkoutCompensationCalc.suggestedMultiplier(
-        bodyFatPercent: bodyFatPercent,
-        user: user,
-      );
-    } catch (error, stackTrace) {
-      // The suggestion is an offer, not a setting — a health store that will
-      // not answer costs the user the hint, nothing else.
-      _log.warning(
-        'Could not suggest a workout calorie credit',
-        error,
-        stackTrace,
-      );
+      await next.save();
+    } catch (e) {
+      _log.warning('Failed to persist HealthSyncPreferences: $e');
     }
-    if (!mounted) return;
-    setState(() => _suggestedMultiplier = suggested);
   }
 
   Future<void> _onAutoImportChanged(bool enabled) async {
+    HapticFeedback.lightImpact();
     if (!enabled) {
       setState(() => _importEnabled = false);
       await locator<SettingsBloc>().setHealthImportEnabled(false);
       return;
     }
 
-    // The disclosure gates the request rather than merely preceding it (#926):
-    // Play's User Data policy wants affirmative consent in the app before the
-    // platform is asked, and a dialog the user could dismiss into a permission
-    // prompt would not be consent. Anything other than the confirm action —
-    // cancel, back, a killed activity — leaves the switch off and asks for
-    // nothing.
-    //
-    // Shown on every opt-in, not once ever. Re-enabling is rare, and a
-    // disclosure that only the first user of a device ever saw would be a
-    // disclosure to the wrong person on a shared handset.
     if (!await _confirmDisclosure()) return;
 
     setState(() => _busy = true);
     try {
-      final granted = await locator<HealthImportRepository>()
-          .requestPermissions();
+      bool granted;
+      HealthPermissionStatus permStatus = _permStatus;
+      final fullSync = _fullSync;
+      if (Platform.isAndroid && fullSync != null) {
+        permStatus = await fullSync.requestAllPermissions();
+        granted = permStatus.anyGranted;
+      } else {
+        granted = await locator<HealthImportRepository>().requestPermissions();
+      }
+
       if (!mounted) return;
       if (!granted) {
-        setState(() => _importEnabled = false);
+        setState(() {
+          _importEnabled = false;
+          _permStatus = permStatus;
+        });
         _showMessage(
           S.of(context).healthSyncPermissionDeniedLabel(healthPlatformName),
         );
@@ -173,19 +142,13 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
 
       await locator<SettingsBloc>().setHealthImportEnabled(true);
       if (!mounted) return;
-      setState(() => _importEnabled = true);
-
-      // First opt-in: start the user on the credit their body composition
-      // suggests rather than on a silent 100%, which would overstate the
-      // budget for most people.
-      if (_storedMultiplier == null) {
-        await _loadSuggestion();
-        final suggested = _suggestedMultiplier;
-        if (suggested != null) await _applyMultiplier(suggested);
-      }
-      await _runImport(reportCount: false);
+      setState(() {
+        _importEnabled = true;
+        _permStatus = permStatus;
+      });
+      await _runFullSync(reportResult: true);
     } catch (error, stackTrace) {
-      _log.warning('Enabling workout import failed', error, stackTrace);
+      _log.warning('Enabling Health Connect sync failed', error, stackTrace);
       if (!mounted) return;
       setState(() => _importEnabled = false);
       _showMessage(
@@ -196,26 +159,83 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
     }
   }
 
-  /// Runs an import the user is waiting on, and tells them how it went.
-  /// [reportCount] is false on the opt-in path, where the switch flipping is
-  /// the feedback and a "no new workouts" toast would only read as a failure.
-  Future<void> _runImport({bool reportCount = true}) async {
+  Future<void> _onRequestAllPermissionsPressed() async {
+    HapticFeedback.lightImpact();
+    final fullSync = _fullSync;
+    if (fullSync == null) return;
+    setState(() => _busy = true);
     try {
-      final imported = await locator<ImportWorkoutsUsecase>().importNow();
-      await _reloadWatermark();
+      final status = await fullSync.requestAllPermissions();
+      final snapshot = status.anyGranted
+          ? await fullSync.readTodaySnapshot()
+          : HealthTodaySnapshot.empty;
       if (!mounted) return;
-      if (reportCount) {
-        _showMessage(S.of(context).healthSyncImportedCountLabel(imported));
+      setState(() {
+        _permStatus = status;
+        _snapshot = snapshot;
+      });
+      if (status.anyGranted) {
+        if (!_importEnabled) {
+          await locator<SettingsBloc>().setHealthImportEnabled(true);
+          if (mounted) setState(() => _importEnabled = true);
+        }
+        _showMessage(
+          '已授权 ${status.grantedCount}/${status.totalCount} 项 Health Connect 权限',
+        );
+        await _runFullSync(reportResult: false);
+      } else {
+        _showMessage('未获得 Health Connect 权限，请在系统健康连接中勾选允许');
       }
-      if (imported > 0) {
-        locator<HomeBloc>().add(const LoadItemsEvent());
-        locator<DiaryBloc>().add(const LoadDiaryYearEvent());
-        locator<CalendarDayBloc>().add(RefreshCalendarDayEvent());
+    } catch (e, st) {
+      _log.warning('Requesting Health Connect permissions failed', e, st);
+      if (mounted) {
+        _showMessage('无法拉起 Health Connect 权限页，请确认系统已安装健康连接');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _onSyncNowPressed() async {
+    HapticFeedback.lightImpact();
+    setState(() => _busy = true);
+    try {
+      await _runFullSync(reportResult: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _runFullSync({bool reportResult = true}) async {
+    try {
+      final fullSync = _fullSync;
+      if (Platform.isAndroid && fullSync != null) {
+        final result = await fullSync.syncNow();
+        await _reloadConfigFields();
+        if (!mounted) return;
+        setState(() {
+          _snapshot = result.snapshot;
+          _permStatus = result.permissionStatus;
+        });
+        if (reportResult) {
+          _showMessage(result.toSummaryMessage());
+        }
+        if (result.hasLocalChanges) {
+          _notifyAppDataChanged();
+        }
+      } else {
+        final imported = await locator<ImportWorkoutsUsecase>().importNow();
+        await _reloadConfigFields();
+        if (!mounted) return;
+        if (reportResult) {
+          _showMessage(S.of(context).healthSyncImportedCountLabel(imported));
+        }
+        if (imported > 0) {
+          _notifyAppDataChanged();
+        }
       }
     } catch (error, stackTrace) {
-      // Whatever the platform threw, the user's lever is the same one: the
-      // read access this app was granted.
-      _log.warning('Workout import failed', error, stackTrace);
+      _log.warning('Health Connect sync failed', error, stackTrace);
       if (!mounted) return;
       _showMessage(
         S.of(context).healthSyncPermissionDeniedLabel(healthPlatformName),
@@ -223,48 +243,21 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
     }
   }
 
-  Future<void> _onImportNowPressed() async {
-    setState(() => _busy = true);
-    try {
-      await _runImport();
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+  void _notifyAppDataChanged() {
+    locator<HomeBloc>().add(const LoadItemsEvent());
+    locator<DiaryBloc>().add(const LoadDiaryYearEvent());
+    locator<CalendarDayBloc>().add(RefreshCalendarDayEvent());
+    reloadDiaryAndTrends();
   }
 
-  /// Re-reads the watermark the importer just wrote, so the "last import"
-  /// subtitle reflects the run that finished rather than the one before it.
-  Future<void> _reloadWatermark() async {
+  Future<void> _reloadConfigFields() async {
     final config = await locator<GetConfigUsecase>().getConfig();
     if (!mounted) return;
-    setState(() => _lastImportAt = config.healthLastImportAt);
-  }
-
-  Future<void> _applyMultiplier(double multiplier) async {
     setState(() {
-      _multiplier = multiplier;
-      _storedMultiplier = multiplier;
+      _lastImportAt = config.healthLastImportAt;
     });
-    await locator<SettingsBloc>().setHealthWorkoutKcalMultiplier(multiplier);
   }
 
-  void _showMessage(String message) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  void _openSources() {
-    Navigator.of(
-      context,
-    ).push(MaterialPageRoute<void>(builder: (_) => const SourcesScreen()));
-  }
-
-  /// Puts the disclosure up and reports whether the user chose to go on.
-  ///
-  /// A dismissal returns null, which reads as a refusal — the one direction
-  /// this must fail in, since the alternative is asking the platform for
-  /// health data on the strength of a stray tap.
   Future<bool> _confirmDisclosure() async {
     final accepted = await showDialog<bool>(
       context: context,
@@ -274,8 +267,6 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
     return accepted ?? false;
   }
 
-  /// Opens the policy in the language the app is being read in, matching how
-  /// Settings and the onboarding intro do it.
   Future<void> _openPrivacyPolicy() async {
     final url = URLConst.privacyPolicyFor(
       Localizations.localeOf(context).languageCode,
@@ -286,185 +277,566 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
     }
   }
 
-  int _percentOf(double multiplier) => (multiplier * 100).round();
-
-  /// The suggestion is only worth showing when acting on it would move the
-  /// slider — within a percentage point it is the setting the user already
-  /// has.
-  double? get _divergentSuggestion {
-    final suggested = _suggestedMultiplier;
-    if (suggested == null) return null;
-    if ((_percentOf(suggested) - _percentOf(_multiplier)).abs() <= 1) {
-      return null;
-    }
-    return suggested;
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
   }
 
-  String _formatLastImport(BuildContext context, DateTime lastImportAt) {
-    final localeTag = Localizations.localeOf(context).toLanguageTag();
-    return DateFormat.yMMMd(localeTag).add_Hm().format(lastImportAt);
+  String _formatLastSync(BuildContext context, DateTime dt) {
+    return DateFormat('MM-dd HH:mm').format(dt);
   }
+
+  Widget _buildSectionPill(String label, AppPalette palette, TextTheme text) =>
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+          decoration: BoxDecoration(
+            color: palette.surface.withValues(alpha: 0.78),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Text(
+            label,
+            style: text.labelMedium?.copyWith(
+              color: palette.textStrong,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      );
+
+  Widget _iconBadge(IconData icon, Color color) => Container(
+    width: 36,
+    height: 36,
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: 0.16),
+      borderRadius: BorderRadius.circular(11),
+    ),
+    child: Icon(icon, size: 20, color: color),
+  );
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = isDark ? AppPalette.dark : AppPalette.light;
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
     final s = S.of(context);
-    final textTheme = Theme.of(context).textTheme;
     final canEdit = _isAvailable && _importEnabled && !_busy;
+
     return Scaffold(
       appBar: AppBar(title: Text(healthPlatformName)),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
               children: [
                 if (!_isAvailable)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: Dimens.spacing16,
-                      vertical: Dimens.spacing8,
-                    ),
-                    child: Text(
-                      s.healthSyncUnavailableLabel,
-                      style: textTheme.bodySmall,
-                    ),
-                  ),
-                Semantics(
-                  identifier: 'health-sync-auto-import',
-                  child: SwitchListTile(
-                    secondary: const Icon(Icons.sync_rounded),
-                    title: Text(
-                      s.healthSyncAutoImportLabel(healthPlatformName),
-                    ),
-                    value: _importEnabled,
-                    onChanged: _isAvailable && !_busy
-                        ? _onAutoImportChanged
-                        : null,
-                  ),
-                ),
-                _buildMultiplierSection(context, s, textTheme, canEdit),
-                Semantics(
-                  identifier: 'health-sync-import-now',
-                  child: ListTile(
-                    leading: const Icon(Icons.download_rounded),
-                    title: Text(s.healthSyncImportNowLabel),
-                    subtitle: Text(
-                      _lastImportAt == null
-                          ? s.healthSyncNeverImportedLabel
-                          : s.healthSyncLastImportLabel(
-                              _formatLastImport(context, _lastImportAt!),
+                  AppCard(
+                    borderRadius: 20,
+                    padding: const EdgeInsets.all(16),
+                    child: Row(
+                      children: [
+                        _iconBadge(
+                          Icons.info_outline_rounded,
+                          const Color(0xFFE95D6F),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            s.healthSyncUnavailableLabel,
+                            style: text.bodyMedium?.copyWith(
+                              color: palette.textStrong,
                             ),
+                          ),
+                        ),
+                      ],
                     ),
-                    enabled: canEdit,
-                    onTap: _onImportNowPressed,
                   ),
+                if (!_isAvailable) const SizedBox(height: 16),
+
+                // 1. 顶部连接状态与今日实时看板（毛玻璃卡片）
+                _buildDashboardCard(context, palette, scheme, text, canEdit),
+                const SizedBox(height: 20),
+
+                // 2. 总开关与读取模块
+                _buildSectionPill('从 Health Connect 自动读取', palette, text),
+                const SizedBox(height: 10),
+                SectionGroup(
+                  palette: palette,
+                  tiles: [
+                    Semantics(
+                      identifier: 'health-sync-auto-import',
+                      child: SwitchListTile.adaptive(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 4,
+                        ),
+                        secondary: _iconBadge(
+                          Icons.sync_rounded,
+                          scheme.primary,
+                        ),
+                        title: Text(
+                          '开启自动双向同步',
+                          style: text.titleSmall?.copyWith(
+                            color: palette.textStrong,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        subtitle: Text(
+                          '打开或切回轻数时自动同步手表/手环数据并更新今日进度',
+                          style: text.bodySmall?.copyWith(
+                            color: palette.textMuted,
+                          ),
+                        ),
+                        value: _importEnabled,
+                        onChanged: _isAvailable && !_busy
+                            ? _onAutoImportChanged
+                            : null,
+                      ),
+                    ),
+                    _buildToggleTile(
+                      palette: palette,
+                      text: text,
+                      icon: Icons.local_fire_department_rounded,
+                      color: const Color(0xFFEF6C4D),
+                      title: '每日活动消耗热量',
+                      subtitle: '读取全天活动消耗（不含基础代谢），按日原地覆盖更新',
+                      value: _prefs.readActiveCalories,
+                      enabled: canEdit,
+                      onChanged: (v) => _updatePrefs(
+                        _prefs.copyWith(readActiveCalories: v),
+                      ),
+                    ),
+                    _buildToggleTile(
+                      palette: palette,
+                      text: text,
+                      icon: Icons.directions_run_rounded,
+                      color: const Color(0xFF3E9E76),
+                      title: '单次运动训练记录',
+                      subtitle: '无全天活动热量时自动导入跑步/力量等单次训练，防重复计算',
+                      value: _prefs.readWorkouts,
+                      enabled: canEdit,
+                      onChanged: (v) => _updatePrefs(
+                        _prefs.copyWith(readWorkouts: v),
+                      ),
+                    ),
+                    _buildToggleTile(
+                      palette: palette,
+                      text: text,
+                      icon: Icons.directions_walk_rounded,
+                      color: const Color(0xFF4D8DF6),
+                      title: '今日步数',
+                      subtitle: '在看板实时读取今日去重步数',
+                      value: _prefs.readSteps,
+                      enabled: canEdit,
+                      onChanged: (v) => _updatePrefs(
+                        _prefs.copyWith(readSteps: v),
+                      ),
+                    ),
+                    _buildToggleTile(
+                      palette: palette,
+                      text: text,
+                      icon: Icons.monitor_weight_rounded,
+                      color: const Color(0xFF8E6CEF),
+                      title: '体重与体脂率',
+                      subtitle: '自动同步体脂秤记录到「体重历史记录」与档案体重',
+                      value: _prefs.readWeight,
+                      enabled: canEdit,
+                      onChanged: (v) => _updatePrefs(
+                        _prefs.copyWith(readWeight: v),
+                      ),
+                    ),
+                    _buildToggleTile(
+                      palette: palette,
+                      text: text,
+                      icon: Icons.water_drop_rounded,
+                      color: const Color(0xFF2EA7D4),
+                      title: '饮水量',
+                      subtitle: '自动读取外部 App 饮水记录并同步到今日喝水进度',
+                      value: _prefs.readHydration,
+                      enabled: canEdit,
+                      onChanged: (v) => _updatePrefs(
+                        _prefs.copyWith(readHydration: v),
+                      ),
+                    ),
+                  ],
                 ),
-                // Health Connect can send the user straight here to ask what
-                // the app wants their data for (#927), and the policy is the
-                // rest of that answer. Reachable from settings too, but a
-                // reader who arrived from outside the app has no reason to
-                // know that, and should not have to go looking.
-                Semantics(
-                  identifier: 'health-sync-privacy-policy',
-                  child: ListTile(
-                    leading: const Icon(Icons.privacy_tip_outlined),
-                    title: Text(s.privacyPolicyLabel),
-                    onTap: _openPrivacyPolicy,
-                  ),
+                const SizedBox(height: 20),
+
+                // 3. 从轻数写入 Health Connect
+                _buildSectionPill('从轻数写入 Health Connect', palette, text),
+                const SizedBox(height: 10),
+                SectionGroup(
+                  palette: palette,
+                  tiles: [
+                    _buildToggleTile(
+                      palette: palette,
+                      text: text,
+                      icon: Icons.restaurant_rounded,
+                      color: const Color(0xFFE59A2B),
+                      title: '饮食热量与三大营养素',
+                      subtitle: '将轻数近 7 天餐食的千卡、碳水、蛋白、脂肪回写系统健康',
+                      value: _prefs.writeNutrition,
+                      enabled: canEdit,
+                      onChanged: (v) => _updatePrefs(
+                        _prefs.copyWith(writeNutrition: v),
+                      ),
+                    ),
+                    _buildToggleTile(
+                      palette: palette,
+                      text: text,
+                      icon: Icons.fitness_center_rounded,
+                      color: const Color(0xFFE95D6F),
+                      title: '手动运动记录',
+                      subtitle: '仅回写轻数内手动记录的运动，不回写已导入的外部运动',
+                      value: _prefs.writeExercise,
+                      enabled: canEdit,
+                      onChanged: (v) => _updatePrefs(
+                        _prefs.copyWith(writeExercise: v),
+                      ),
+                    ),
+                    _buildToggleTile(
+                      palette: palette,
+                      text: text,
+                      icon: Icons.scale_rounded,
+                      color: const Color(0xFF7B61FF),
+                      title: '体重记录',
+                      subtitle: '将轻数内记录的体重历史同步回写到 Health Connect',
+                      value: _prefs.writeWeight,
+                      enabled: canEdit,
+                      onChanged: (v) => _updatePrefs(
+                        _prefs.copyWith(writeWeight: v),
+                      ),
+                    ),
+                    _buildToggleTile(
+                      palette: palette,
+                      text: text,
+                      icon: Icons.local_drink_rounded,
+                      color: const Color(0xFF1F9D8B),
+                      title: '饮水记录',
+                      subtitle: '将轻数每日记录的饮水量汇总回写到 Health Connect',
+                      value: _prefs.writeHydration,
+                      enabled: canEdit,
+                      onChanged: (v) => _updatePrefs(
+                        _prefs.copyWith(writeHydration: v),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+
+                // 4. 隐私说明
+                _buildSectionPill('隐私说明', palette, text),
+                const SizedBox(height: 10),
+                SectionGroup(
+                  palette: palette,
+                  tiles: [
+                    Semantics(
+                      identifier: 'health-sync-privacy-policy',
+                      child: ListTile(
+                        leading: _iconBadge(
+                          Icons.privacy_tip_outlined,
+                          palette.textMuted,
+                        ),
+                        title: Text(
+                          s.privacyPolicyLabel,
+                          style: text.titleSmall?.copyWith(
+                            color: palette.textStrong,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        subtitle: Text(
+                          '所有健康数据仅保存在手机本地，不上传第三方服务器',
+                          style: text.bodySmall?.copyWith(
+                            color: palette.textMuted,
+                          ),
+                        ),
+                        trailing: Icon(
+                          Icons.chevron_right_rounded,
+                          color: palette.textMuted,
+                        ),
+                        onTap: _openPrivacyPolicy,
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
     );
   }
 
-  Widget _buildMultiplierSection(
+  Widget _buildDashboardCard(
     BuildContext context,
-    S s,
-    TextTheme textTheme,
+    AppPalette palette,
+    ColorScheme scheme,
+    TextTheme text,
     bool canEdit,
   ) {
-    final suggested = _divergentSuggestion;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        Dimens.spacing16,
-        Dimens.spacing8,
-        Dimens.spacing16,
-        Dimens.spacing8,
-      ),
+    final activeKcal = _snapshot.activeCaloriesKcal;
+    final totalKcal = _snapshot.totalCaloriesKcal;
+    final steps = _snapshot.steps;
+    final weight = _snapshot.latestWeightKg;
+    final bodyFat = _snapshot.latestBodyFatPct;
+    final water = _snapshot.hydrationMl;
+
+    final permBadgeColor = _permStatus.allGranted
+        ? const Color(0xFF3E9E76)
+        : (_permStatus.anyGranted
+              ? const Color(0xFFE59A2B)
+              : const Color(0xFFE95D6F));
+    final permLabel = Platform.isAndroid
+        ? '已授权 ${_permStatus.grantedCount}/${_permStatus.totalCount} 项'
+        : (_importEnabled ? '已连接' : '未连接');
+
+    return AppCard(
+      borderRadius: 22,
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
+              _iconBadge(Icons.favorite_rounded, const Color(0xFFE95D6F)),
+              const SizedBox(width: 12),
               Expanded(
-                // A long localized label shares this row with the percentage
-                // and the sources button, so it shrinks to stay on one line
-                // rather than wrapping or striping the Row.
-                child: AutoSizeText(
-                  s.healthSyncKcalMultiplierLabel,
-                  style: textTheme.titleMedium,
-                  maxLines: 1,
-                  minFontSize: 11,
-                  overflow: TextOverflow.ellipsis,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '今日健康连接看板',
+                      style: text.titleMedium?.copyWith(
+                        color: palette.textStrong,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _lastImportAt == null
+                          ? '尚未执行同步'
+                          : '上次同步：${_formatLastSync(context, _lastImportAt!)}',
+                      style: text.bodySmall?.copyWith(
+                        color: palette.textMuted,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              Text(
-                s.healthSyncKcalMultiplierValueLabel(_percentOf(_multiplier)),
-                style: textTheme.titleMedium,
-              ),
-              Semantics(
-                identifier: 'health-sync-sources',
-                child: IconButton(
-                  icon: const Icon(Icons.info_outline_rounded),
-                  tooltip: s.sourcesIconTooltip,
-                  onPressed: _openSources,
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: permBadgeColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  permLabel,
+                  style: text.labelSmall?.copyWith(
+                    color: permBadgeColor,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ],
           ),
-          Semantics(
-            identifier: 'health-sync-kcal-multiplier',
-            child: Slider(
-              min: ConfigEntity.minHealthWorkoutKcalMultiplier,
-              max: ConfigEntity.maxHealthWorkoutKcalMultiplier,
-              divisions: _multiplierDivisions,
-              value: _multiplier,
-              label: s.healthSyncKcalMultiplierValueLabel(
-                _percentOf(_multiplier),
+          const SizedBox(height: 14),
+          // 2x2 统一等高今日实时指标网格
+          Row(
+            children: [
+              Expanded(
+                child: _metricTile(
+                  palette: palette,
+                  text: text,
+                  label: '今日活动消耗',
+                  value: activeKcal == null
+                      ? '未授权'
+                      : '${activeKcal.round()} kcal',
+                  hint: (activeKcal != null &&
+                          activeKcal == 0 &&
+                          totalKcal != null &&
+                          totalKcal > 0)
+                      ? '总消耗 ${totalKcal.round()} kcal（含基础代谢）'
+                      : '不含基础代谢',
+                  accent: const Color(0xFFEF6C4D),
+                ),
               ),
-              onChanged: canEdit
-                  ? (value) => setState(() => _multiplier = value)
-                  : null,
-              onChangeEnd: canEdit ? _applyMultiplier : null,
-            ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _metricTile(
+                  palette: palette,
+                  text: text,
+                  label: '今日步数',
+                  value: steps == null ? '未授权' : '$steps 步',
+                  hint: steps == 0 ? '手表/系统暂未写入步数' : 'Health Connect 聚合',
+                  accent: const Color(0xFF4D8DF6),
+                ),
+              ),
+            ],
           ),
-          Text(s.healthSyncKcalMultiplierSubtitle, style: textTheme.bodySmall),
-          if (canEdit && suggested != null)
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: Semantics(
-                identifier: 'health-sync-apply-suggestion',
-                // Align fills the row, and the Semantics node would inherit
-                // those bounds — see AGENTS.md "The `container: true`
-                // gotcha" — leaving a coordinate tap short of the button.
-                container: true,
-                child: TextButton(
-                  onPressed: () => _applyMultiplier(suggested),
-                  child: Text(
-                    s.healthSyncSuggestedLabel(_percentOf(suggested)),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _metricTile(
+                  palette: palette,
+                  text: text,
+                  label: '最新体重',
+                  value: weight == null
+                      ? '暂无数据'
+                      : '${weight.toStringAsFixed(1)} kg',
+                  hint: bodyFat != null
+                      ? '体脂 ${bodyFat.toStringAsFixed(1)}%'
+                      : '已同步至体重记录',
+                  accent: const Color(0xFF8E6CEF),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _metricTile(
+                  palette: palette,
+                  text: text,
+                  label: '今日饮水',
+                  value: water == null ? '未授权' : '${water.round()} ml',
+                  hint: '双向同步饮水总量',
+                  accent: const Color(0xFF2EA7D4),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              if (Platform.isAndroid) ...[
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _isAvailable && !_busy
+                        ? _onRequestAllPermissionsPressed
+                        : null,
+                    icon: const Icon(Icons.verified_user_outlined, size: 18),
+                    label: Text(
+                      _permStatus.allGranted ? '检查权限' : '一键全部授权',
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                child: Semantics(
+                  identifier: 'health-sync-import-now',
+                  child: FilledButton.icon(
+                    onPressed: canEdit ? _onSyncNowPressed : null,
+                    icon: _busy
+                        ? SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: scheme.onPrimary,
+                            ),
+                          )
+                        : const Icon(Icons.sync_rounded, size: 18),
+                    label: Text(_busy ? '同步中...' : '立即全量同步'),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
+          ),
         ],
       ),
     );
   }
 
-  /// Whole 5% steps across the allowed range, derived so the two bounds stay
-  /// the only place the range is stated.
-  int get _multiplierDivisions =>
-      ((ConfigEntity.maxHealthWorkoutKcalMultiplier -
-                  ConfigEntity.minHealthWorkoutKcalMultiplier) *
-              100 /
-              _multiplierStepPct)
-          .round();
+  Widget _metricTile({
+    required AppPalette palette,
+    required TextTheme text,
+    required String label,
+    required String value,
+    required Color accent,
+    required String hint,
+  }) {
+    return Container(
+      height: 84,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: palette.surfaceMuted.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: text.labelSmall?.copyWith(color: palette.textMuted),
+          ),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: text.titleMedium?.copyWith(
+              color: palette.textStrong,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          Text(
+            hint,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: text.labelSmall?.copyWith(
+              color: accent,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildToggleTile({
+    required AppPalette palette,
+    required TextTheme text,
+    required IconData icon,
+    required Color color,
+    required String title,
+    required String subtitle,
+    required bool value,
+    required bool enabled,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return SwitchListTile.adaptive(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+      secondary: _iconBadge(icon, color),
+      title: Text(
+        title,
+        style: text.titleSmall?.copyWith(
+          color: palette.textStrong,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      subtitle: Text(
+        subtitle,
+        style: text.bodySmall?.copyWith(color: palette.textMuted),
+      ),
+      value: value,
+      onChanged: enabled ? onChanged : null,
+    );
+  }
 }

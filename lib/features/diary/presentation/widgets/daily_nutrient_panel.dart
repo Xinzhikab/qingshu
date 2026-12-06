@@ -76,6 +76,8 @@ class DailyNutrientPanel extends StatefulWidget {
   static const double defaultVitaminDRefUg = 15.0;
   static const double defaultVitaminB12RefUg = 2.4;
   static const double defaultMagnesiumRefMg = 355.0; // non-binary midpoint
+  static const double defaultZincRefMg = 9.5; // non-binary midpoint (8/11)
+  static const double defaultVitaminCRefMg = 82.5; // non-binary midpoint (75/90)
 
   /// Pure helpers that prefer the user's [TrackedDayEntity] per-nutrient
   /// goal when set, falling back to the published default otherwise.
@@ -132,8 +134,8 @@ class DailyNutrientPanel extends StatefulWidget {
   static double resolveMagnesiumReference(TrackedDayEntity? trackedDay) =>
       trackedDay?.magnesiumGoal ?? defaultMagnesiumRefMg;
 
-  /// 构建自建食物库与内置补给品的微量元素回溯映射表（按 ID 与标准化名称索引），
-  /// 供打卡页「今日营养素」与首页「今日饮食分析」共享复用。
+  /// 构建全量食物库（用户自建 > 补给品 > 内置 3,493 条标准食物库）的微量元素回溯映射表，
+  /// 供打卡页「今日营养素」与首页「今日饮食分析」共享复用，历史已记录的餐食也能自动补齐微量元素。
   static Future<
       ({
         Map<String, MealNutrimentsEntity> byCode,
@@ -142,16 +144,42 @@ class DailyNutrientPanel extends StatefulWidget {
     final byCode = <String, MealNutrimentsEntity>{};
     final byName = <String, MealNutrimentsEntity>{};
     try {
+      // 1. 用户自建食物优先级最高
       final customs = await CnFoodDataSource.instance.getCustomFoods();
-      for (final item in [...customs, ...CnFoodDataSource.builtInSupplements]) {
-        if (item.micronutrients.isEmpty && item.sodiumMg100 == null) continue;
+      for (final item in customs) {
+        if (!item.hasAnyMicronutrient) continue;
         final nut = item.toMealEntity().nutriments;
         if (item.id.isNotEmpty) byCode[item.id] = nut;
         final key = item.name.trim().toLowerCase();
         if (key.isNotEmpty) byName.putIfAbsent(key, () => nut);
       }
+      // 2. 内置全量食物库（含中国食物成分表第6版钙/铁/锌/钾/镁/钠/纤维/维C + 维D/维B12）
+      final builtIn = await CnFoodDataSource.instance.getBuiltInNutrientMaps();
+      for (final e in builtIn.byCode.entries) {
+        byCode.putIfAbsent(e.key, () => e.value);
+      }
+      for (final e in builtIn.byName.entries) {
+        byName.putIfAbsent(e.key, () => e.value);
+      }
     } catch (_) {}
     return (byCode: byCode, byName: byName);
+  }
+
+  /// 构建含补剂/活性成分（`FoodLibraryItem.micronutrients`）的条目映射表，
+  /// 用于在「今日营养素」与「今日饮食分析」中汇总肌酸、Omega-3、咖啡因等非标准成分。
+  static Future<
+      ({
+        Map<String, FoodLibraryItem> byCode,
+        Map<String, FoodLibraryItem> byName,
+      })> loadActiveIngredientMaps() async {
+    try {
+      return await CnFoodDataSource.instance.getActiveIngredientItemMaps();
+    } catch (_) {
+      return (
+        byCode: const <String, FoodLibraryItem>{},
+        byName: const <String, FoodLibraryItem>{},
+      );
+    }
   }
 
   @override
@@ -248,6 +276,7 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
 
     // 为历史已记录的自建食物/补剂补齐微量元素（旧版记录存入 Hive 时未写入 micronutrients）
     final fallbacks = await DailyNutrientPanel.loadCustomFallbackMaps();
+    final activeItems = await DailyNutrientPanel.loadActiveIngredientMaps();
 
     return _PanelData(
       user: user,
@@ -255,6 +284,8 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
       weekIntakes: weekIntakes,
       fallbackByCode: fallbacks.byCode,
       fallbackByName: fallbacks.byName,
+      activeItemByCode: activeItems.byCode,
+      activeItemByName: activeItems.byName,
     );
   }
 
@@ -314,6 +345,8 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
       weekly: isWeekly,
       fallbackByCode: data?.fallbackByCode,
       fallbackByName: data?.fallbackByName,
+      activeItemByCode: data?.activeItemByCode,
+      activeItemByName: data?.activeItemByName,
     );
     final fiberG = totals.fiberG;
     final sodiumMg = totals.sodiumMg;
@@ -321,7 +354,9 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
     final sugarG = totals.sugarG;
     final calciumMg = totals.calciumMg;
     final ironMg = totals.ironMg;
+    final zincMg = totals.zincMg;
     final potassiumMg = totals.potassiumMg;
+    final vitaminCMg = totals.vitaminCMg;
     final vitaminDMcg = totals.vitaminDMcg;
     final vitaminB12Mcg = totals.vitaminB12Mcg;
     final magnesiumMg = totals.magnesiumMg;
@@ -392,116 +427,196 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
       NutrientPanelKeys.magnesium,
       _magnesiumRefForUser(user),
     );
+    final zincRefMg = DailyNutrientPanel.defaultReferenceFor(
+      NutrientPanelKeys.zinc,
+      user,
+      _zincRefForUser(user),
+    );
+    final vitaminCRefMg = DailyNutrientPanel.defaultReferenceFor(
+      NutrientPanelKeys.vitaminC,
+      user,
+      _vitaminCRefForUser(user),
+    );
 
     final s = S.of(context);
-    final allRows = <_PanelRow>[
-      _PanelRow(
-        key: NutrientPanelKeys.fiber,
-        label: s.fiberLabel,
-        value: fiberG,
-        reference: fiberRefG,
-        unit: 'g',
-        excessMatters: false,
+    final rowGroups = <({String title, List<_PanelRow> rows})>[
+      (
+        title: '基础与控量',
+        rows: [
+          _PanelRow(
+            key: NutrientPanelKeys.fiber,
+            label: s.fiberLabel,
+            value: fiberG,
+            reference: fiberRefG,
+            unit: 'g',
+            excessMatters: false,
+          ),
+          _PanelRow(
+            key: NutrientPanelKeys.sodium,
+            label: s.sodiumLabel,
+            value: sodiumMg,
+            reference: sodiumRefMg,
+            unit: 'mg',
+            excessMatters: true,
+          ),
+          _PanelRow(
+            key: NutrientPanelKeys.saturatedFat,
+            label: s.saturatedFatLabel,
+            value: saturatedFatG,
+            reference: saturatedFatRefG,
+            unit: 'g',
+            excessMatters: true,
+          ),
+          _PanelRow(
+            key: NutrientPanelKeys.sugar,
+            label: s.sugarLabel,
+            value: sugarG,
+            reference: sugarRefG,
+            unit: 'g',
+            excessMatters: true,
+          ),
+        ],
       ),
-      _PanelRow(
-        key: NutrientPanelKeys.sodium,
-        label: s.sodiumLabel,
-        value: sodiumMg,
-        reference: sodiumRefMg,
-        unit: 'mg',
-        excessMatters: true,
+      (
+        title: '矿物质',
+        rows: [
+          _PanelRow(
+            key: NutrientPanelKeys.calcium,
+            label: s.calciumLabel,
+            value: calciumMg,
+            reference: calciumRefMg,
+            unit: 'mg',
+            excessMatters: false,
+          ),
+          _PanelRow(
+            key: NutrientPanelKeys.iron,
+            label: s.ironLabel,
+            value: ironMg,
+            reference: ironRefMg,
+            unit: 'mg',
+            excessMatters: false,
+          ),
+          _PanelRow(
+            key: NutrientPanelKeys.zinc,
+            label: s.zincLabel,
+            value: zincMg,
+            reference: zincRefMg,
+            unit: 'mg',
+            excessMatters: false,
+          ),
+          _PanelRow(
+            key: NutrientPanelKeys.potassium,
+            label: s.potassiumLabel,
+            value: potassiumMg,
+            reference: potassiumRefMg,
+            unit: 'mg',
+            excessMatters: false,
+          ),
+          _PanelRow(
+            key: NutrientPanelKeys.magnesium,
+            label: s.magnesiumLabel,
+            value: magnesiumMg,
+            reference: magnesiumRefMg,
+            unit: 'mg',
+            excessMatters: false,
+          ),
+        ],
       ),
-      _PanelRow(
-        key: NutrientPanelKeys.saturatedFat,
-        label: s.saturatedFatLabel,
-        value: saturatedFatG,
-        reference: saturatedFatRefG,
-        unit: 'g',
-        excessMatters: true,
-      ),
-      _PanelRow(
-        key: NutrientPanelKeys.sugar,
-        label: s.sugarLabel,
-        value: sugarG,
-        reference: sugarRefG,
-        unit: 'g',
-        excessMatters: true,
-      ),
-      _PanelRow(
-        key: NutrientPanelKeys.calcium,
-        label: s.calciumLabel,
-        value: calciumMg,
-        reference: calciumRefMg,
-        unit: 'mg',
-        excessMatters: false,
-      ),
-      _PanelRow(
-        key: NutrientPanelKeys.iron,
-        label: s.ironLabel,
-        value: ironMg,
-        reference: ironRefMg,
-        unit: 'mg',
-        excessMatters: false,
-      ),
-      _PanelRow(
-        key: NutrientPanelKeys.potassium,
-        label: s.potassiumLabel,
-        value: potassiumMg,
-        reference: potassiumRefMg,
-        unit: 'mg',
-        excessMatters: false,
-      ),
-      _PanelRow(
-        key: NutrientPanelKeys.vitaminD,
-        label: s.vitaminDLabel,
-        value: vitaminDMcg,
-        reference: vitaminDRefMcg,
-        unit: 'µg',
-        excessMatters: false,
-      ),
-      _PanelRow(
-        key: NutrientPanelKeys.vitaminB12,
-        label: s.vitaminB12Label,
-        value: vitaminB12Mcg,
-        reference: vitaminB12RefMcg,
-        unit: 'µg',
-        excessMatters: false,
-      ),
-      _PanelRow(
-        key: NutrientPanelKeys.magnesium,
-        label: s.magnesiumLabel,
-        value: magnesiumMg,
-        reference: magnesiumRefMg,
-        unit: 'mg',
-        excessMatters: false,
+      (
+        title: '维生素',
+        rows: [
+          _PanelRow(
+            key: NutrientPanelKeys.vitaminC,
+            label: s.vitaminCLabel,
+            value: vitaminCMg,
+            reference: vitaminCRefMg,
+            unit: 'mg',
+            excessMatters: false,
+          ),
+          _PanelRow(
+            key: NutrientPanelKeys.vitaminD,
+            label: s.vitaminDLabel,
+            value: vitaminDMcg,
+            reference: vitaminDRefMcg,
+            unit: 'µg',
+            excessMatters: false,
+          ),
+          _PanelRow(
+            key: NutrientPanelKeys.vitaminB12,
+            label: s.vitaminB12Label,
+            value: vitaminB12Mcg,
+            reference: vitaminB12RefMcg,
+            unit: 'µg',
+            excessMatters: false,
+          ),
+        ],
       ),
     ];
 
-    // Filter by the user's per-nutrient visibility setting. Anything not
-    // mentioned in the map defaults to visible.
-    final visibleRows = allRows
-        .where((row) => visibility[row.key] ?? true)
-        .map(
-          (row) => _NutrientRow(
-            label: row.label,
-            value: row.value,
-            reference: row.reference,
-            unit: row.unit,
-            excessMatters: row.excessMatters,
-            contributors:
-                totals.contributorsByKey[row.key] ?? const <NutrientContributor>[],
-          ),
-        )
-        .toList();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = isDark ? AppPalette.dark : AppPalette.light;
+    final textTheme = Theme.of(context).textTheme;
+
+    // Filter by the user's per-nutrient visibility setting while preserving
+    // semantic section headers. Anything not mentioned defaults to visible.
+    final groupedWidgets = <Widget>[];
+    for (final group in rowGroups) {
+      final groupVisible = group.rows
+          .where((row) => visibility[row.key] ?? true)
+          .map(
+            (row) => _NutrientRow(
+              label: row.label,
+              value: row.value,
+              reference: row.reference,
+              unit: row.unit,
+              excessMatters: row.excessMatters,
+              contributors:
+                  totals.contributorsByKey[row.key] ?? const <NutrientContributor>[],
+            ),
+          )
+          .toList();
+      if (groupVisible.isEmpty) continue;
+      if (groupedWidgets.isNotEmpty) {
+        groupedWidgets.add(const SizedBox(height: Dimens.spacing8));
+      }
+      groupedWidgets.add(
+        _NutrientSectionHeader(title: group.title, palette: palette),
+      );
+      groupedWidgets.addAll(groupVisible);
+    }
+
+    if (totals.activeSupplements.isNotEmpty) {
+      if (groupedWidgets.isNotEmpty) {
+        groupedWidgets.add(const SizedBox(height: Dimens.spacing8));
+      }
+      groupedWidgets.add(
+        _NutrientSectionHeader(title: '补剂与活性成分', palette: palette),
+      );
+      for (final sup in totals.activeSupplements) {
+        if (sup.reference != null && sup.reference! > 0) {
+          groupedWidgets.add(
+            _NutrientRow(
+              label: sup.name,
+              value: sup.amount,
+              reference: sup.reference!,
+              unit: sup.unit,
+              excessMatters: sup.isLimit,
+              contributors: sup.contributors,
+            ),
+          );
+        } else {
+          groupedWidgets.add(
+            _ActiveSupplementRow(item: sup, palette: palette),
+          );
+        }
+      }
+    }
 
     // Collapsed by default: the diary day view already carries a lot of
     // visual weight (kcal summary, macro circles, sortable meal sections),
     // so the nutrient detail sits inside an ExpansionTile and only reveals
     // itself when the user explicitly opens it. The header still shows
     // "Today's nutrients" so the affordance is discoverable.
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final palette = isDark ? AppPalette.dark : AppPalette.light;
-    final textTheme = Theme.of(context).textTheme;
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         Dimens.spacing16,
@@ -563,32 +678,47 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
             initiallyExpanded: _expanded,
             onExpansionChanged: (open) => setState(() => _expanded = open),
             children: [
-              Align(
-                alignment: Alignment.centerRight,
-                child: SegmentedButton<_NutrientView>(
-                  style: const ButtonStyle(
-                    visualDensity: VisualDensity.compact,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              Row(
+                children: [
+                  Expanded(
+                    child: totals.totalMealCount > 0
+                        ? Text(
+                            '已匹配 ${totals.annotatedMealCount}/${totals.totalMealCount} 项餐食 · 未标注不计入',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.bodySmall?.copyWith(
+                              color: palette.textMuted,
+                              fontSize: 11.5,
+                            ),
+                          )
+                        : const SizedBox.shrink(),
                   ),
-                  showSelectedIcon: false,
-                  segments: <ButtonSegment<_NutrientView>>[
-                    ButtonSegment(
-                      value: _NutrientView.day,
-                      label: Text(s.nutrientPanelDayLabel),
+                  const SizedBox(width: Dimens.spacing8),
+                  SegmentedButton<_NutrientView>(
+                    style: const ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
-                    ButtonSegment(
-                      value: _NutrientView.week,
-                      label: Text(s.nutrientPanelWeekLabel),
-                    ),
-                  ],
-                  selected: <_NutrientView>{_view},
-                  onSelectionChanged: (selection) {
-                    setState(() => _view = selection.first);
-                  },
-                ),
+                    showSelectedIcon: false,
+                    segments: <ButtonSegment<_NutrientView>>[
+                      ButtonSegment(
+                        value: _NutrientView.day,
+                        label: Text(s.nutrientPanelDayLabel),
+                      ),
+                      ButtonSegment(
+                        value: _NutrientView.week,
+                        label: Text(s.nutrientPanelWeekLabel),
+                      ),
+                    ],
+                    selected: <_NutrientView>{_view},
+                    onSelectionChanged: (selection) {
+                      setState(() => _view = selection.first);
+                    },
+                  ),
+                ],
               ),
               const SizedBox(height: Dimens.spacing8),
-              if (visibleRows.isEmpty)
+              if (groupedWidgets.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: Dimens.spacing4),
                   child: Text(
@@ -597,7 +727,7 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
                   ),
                 )
               else
-                ...visibleRows,
+                ...groupedWidgets,
             ],
           ),
         ),
@@ -690,6 +820,30 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
     );
   }
 
+  static double _zincRefForUser(UserEntity? user) {
+    const female = 8.0;
+    const male = 11.0;
+    const averaged = 9.5;
+    return _dispatchGenderReference(
+      user,
+      female: female,
+      male: male,
+      averaged: averaged,
+    );
+  }
+
+  static double _vitaminCRefForUser(UserEntity? user) {
+    const female = 75.0;
+    const male = 90.0;
+    const averaged = 82.5;
+    return _dispatchGenderReference(
+      user,
+      female: female,
+      male: male,
+      averaged: averaged,
+    );
+  }
+
   static double _dispatchGenderReference(
     UserEntity? user, {
     required double female,
@@ -725,6 +879,25 @@ class NutrientContributor {
   const NutrientContributor({required this.name, required this.amount});
 }
 
+/// 补剂/活性成分聚合汇总项（如肌酸、Omega-3、咖啡因、BCAA、EPA/DHA 等）。
+class SupplementActiveTotal {
+  final String name;
+  final double amount;
+  final String unit;
+  final double? reference;
+  final bool isLimit;
+  final List<NutrientContributor> contributors;
+
+  const SupplementActiveTotal({
+    required this.name,
+    required this.amount,
+    required this.unit,
+    this.reference,
+    this.isLimit = false,
+    this.contributors = const [],
+  });
+}
+
 /// Pure-function helper that aggregates a list of intakes into per-nutrient
 /// totals. Pulled out of the widget so unit tests can exercise it directly
 /// without spinning up a Flutter binding. `weekly: true` divides every total
@@ -736,11 +909,16 @@ class NutrientPanelTotals {
   final double sugarG;
   final double calciumMg;
   final double ironMg;
+  final double zincMg;
   final double potassiumMg;
+  final double vitaminCMg;
   final double vitaminDMcg;
   final double vitaminB12Mcg;
   final double magnesiumMg;
+  final int annotatedMealCount;
+  final int totalMealCount;
   final Map<String, List<NutrientContributor>> contributorsByKey;
+  final List<SupplementActiveTotal> activeSupplements;
 
   const NutrientPanelTotals({
     required this.fiberG,
@@ -749,18 +927,131 @@ class NutrientPanelTotals {
     required this.sugarG,
     required this.calciumMg,
     required this.ironMg,
+    this.zincMg = 0.0,
     required this.potassiumMg,
+    this.vitaminCMg = 0.0,
     required this.vitaminDMcg,
     required this.vitaminB12Mcg,
     required this.magnesiumMg,
+    this.annotatedMealCount = 0,
+    this.totalMealCount = 0,
     this.contributorsByKey = const {},
+    this.activeSupplements = const [],
   });
+
+  static final _microParenPattern = RegExp(r'[（(\[【].*?[）)\]】]');
+
+  /// 判断补剂 `micronutrients` 的键是否已映射到标准 12 项膳食营养素，避免重复统计。
+  /// 会先去掉括号里的来源说明（如「维生素D3（来源于胆钙化醇）」→「维生素d3」），防止误判。
+  static bool _isStandardNutrientKey(String rawKey) {
+    final stripped = rawKey.replaceAll(_microParenPattern, '').trim();
+    final target = stripped.isNotEmpty ? stripped : rawKey.trim();
+    final k = target.toLowerCase().replaceAll(RegExp(r'\s+'), '');
+    if (k.isEmpty) return false;
+    const exactSymbols = {'na', 'k', 'mg', 'ca', 'fe', 'zn'};
+    if (exactSymbols.contains(k)) return true;
+    const excludeCompounds = ['胆钙化醇', '麦角钙化醇', '泛酸钙'];
+    final isExcludedCalcium = excludeCompounds.any((ex) => k.contains(ex));
+    const exactOrContains = [
+      '钠',
+      'sodium',
+      '钾',
+      'potassium',
+      '镁',
+      'magnesium',
+      '钙',
+      'calcium',
+      '铁',
+      'iron',
+      '锌',
+      'zinc',
+      '维c',
+      '维生素c',
+      'vc',
+      'vitaminc',
+      '维d',
+      '维生素d',
+      'vd',
+      'vitamind',
+      '维b12',
+      '维生素b12',
+      'vb12',
+      'b12',
+      'vitaminb12',
+    ];
+    for (final kw in exactOrContains) {
+      if (isExcludedCalcium && (kw == '钙' || kw == 'calcium')) continue;
+      if (k == kw || k.contains(kw)) return true;
+    }
+    return false;
+  }
+
+  /// 常见补剂活性成分规范名与参考剂量（目标值或安全上限）。
+  static ({String canonical, String? preferredUnit, double? ref, bool isLimit})
+      _canonicalActiveMeta(String rawKey) {
+    final trimmed = rawKey.trim();
+    final lower = trimmed.toLowerCase().replaceAll(RegExp(r'[\s\-_]+'), '');
+    if (lower.contains('肌酸') || lower.contains('creatine')) {
+      return (canonical: '肌酸', preferredUnit: 'g', ref: 5.0, isLimit: false);
+    }
+    if (lower.contains('omega3') || lower.contains('欧米伽3')) {
+      return (
+        canonical: 'Omega-3',
+        preferredUnit: 'mg',
+        ref: 1000.0,
+        isLimit: false,
+      );
+    }
+    if (lower.contains('咖啡因') || lower.contains('caffeine')) {
+      return (
+        canonical: '咖啡因',
+        preferredUnit: 'mg',
+        ref: 400.0,
+        isLimit: true,
+      );
+    }
+    if (lower == 'epa') {
+      return (canonical: 'EPA', preferredUnit: 'mg', ref: null, isLimit: false);
+    }
+    if (lower == 'dha') {
+      return (canonical: 'DHA', preferredUnit: 'mg', ref: null, isLimit: false);
+    }
+    if (lower == 'bcaa' || lower.contains('支链氨基酸')) {
+      return (canonical: 'BCAA', preferredUnit: 'g', ref: null, isLimit: false);
+    }
+    return (canonical: trimmed, preferredUnit: null, ref: null, isLimit: false);
+  }
+
+  static double? _convertUnit(double value, String fromUnit, String toUnit) {
+    final f = fromUnit.trim().toLowerCase();
+    final t = toUnit.trim().toLowerCase();
+    if (f == t || f.isEmpty || t.isEmpty) return value;
+    double? toMg(double v, String u) {
+      if (u == 'g' || u == '克') return v * 1000.0;
+      if (u == 'mg' || u == '毫克') return v;
+      if (u == 'ug' || u == 'µg' || u == 'μg' || u == 'mcg' || u == '微克') {
+        return v / 1000.0;
+      }
+      return null;
+    }
+
+    final mg = toMg(value, f);
+    if (mg == null) return null;
+    if (t == 'g' || t == '克') return mg / 1000.0;
+    if (t == 'mg' || t == '毫克') return mg;
+    if (t == 'ug' || t == 'µg' || t == 'μg' || t == 'mcg' || t == '微克') {
+      return mg * 1000.0;
+    }
+    return null;
+  }
 
   factory NutrientPanelTotals.fromIntakes(
     List<IntakeEntity> intakes, {
     bool weekly = false,
     Map<String, MealNutrimentsEntity>? fallbackByCode,
     Map<String, MealNutrimentsEntity>? fallbackByName,
+    Map<String, FoodLibraryItem>? activeItemByCode,
+    Map<String, FoodLibraryItem>? activeItemByName,
   }) {
     final divisor = weekly ? 7.0 : 1.0;
 
@@ -773,6 +1064,19 @@ class NutrientPanelTotals {
       final name = intake.meal.name?.trim().toLowerCase();
       if (name != null && name.isNotEmpty && fallbackByName != null) {
         return fallbackByName[name];
+      }
+      return null;
+    }
+
+    FoodLibraryItem? resolveActiveItem(IntakeEntity intake) {
+      final code = intake.meal.code;
+      if (code != null && activeItemByCode != null) {
+        final hit = activeItemByCode[code];
+        if (hit != null) return hit;
+      }
+      final name = intake.meal.name?.trim().toLowerCase();
+      if (name != null && name.isNotEmpty && activeItemByName != null) {
+        return activeItemByName[name];
       }
       return null;
     }
@@ -817,7 +1121,16 @@ class NutrientPanelTotals {
       MealNutrimentsEntity? fb,
       double? Function(MealNutrimentsEntity n) pick,
     ) {
-      return pick(intake.meal.nutriments) ?? (fb != null ? pick(fb) : null);
+      final direct = pick(intake.meal.nutriments);
+      final fbVal = fb != null ? pick(fb) : null;
+      // 用户自建食物/补剂以食物库最新定义为准，修复旧版误解析或编辑自建补剂后历史记录同步生效
+      final isUserCustom =
+          intake.meal.code != null && intake.meal.code!.startsWith('user_food_');
+      if (isUserCustom && fbVal != null && fbVal > 0) {
+        return fbVal;
+      }
+      if (direct != null && direct > 0) return direct;
+      return fbVal ?? direct;
     }
 
     double? pickSodiumMg(IntakeEntity intake, MealNutrimentsEntity? fb) {
@@ -831,6 +1144,105 @@ class NutrientPanelTotals {
           ? raw * 1000.0
           : raw;
     }
+
+    // 汇总非标准补剂活性成分（肌酸、Omega-3、咖啡因、BCAA、EPA/DHA 等）
+    final activeAcc = <String, ({
+      String unit,
+      double? ref,
+      bool isLimit,
+      double total,
+      Map<String, double> byFood,
+    })>{};
+    int annotatedCount = 0;
+
+    for (final intake in intakes) {
+      final fb = resolveFallback(intake);
+      final activeItem = resolveActiveItem(intake);
+      final n = intake.meal.nutriments;
+      final hasStandard = (n.fiber100 ?? fb?.fiber100 ?? 0) > 0 ||
+          (n.sodium100 ?? fb?.sodium100 ?? 0) > 0 ||
+          (n.saturatedFat100 ?? fb?.saturatedFat100 ?? 0) > 0 ||
+          (n.sugars100 ?? fb?.sugars100 ?? 0) > 0 ||
+          (n.calcium100 ?? fb?.calcium100 ?? 0) > 0 ||
+          (n.iron100 ?? fb?.iron100 ?? 0) > 0 ||
+          (n.zinc100 ?? fb?.zinc100 ?? 0) > 0 ||
+          (n.potassium100 ?? fb?.potassium100 ?? 0) > 0 ||
+          (n.magnesium100 ?? fb?.magnesium100 ?? 0) > 0 ||
+          (n.vitaminC100 ?? fb?.vitaminC100 ?? 0) > 0 ||
+          (n.vitaminD100 ?? fb?.vitaminD100 ?? 0) > 0 ||
+          (n.vitaminB12100 ?? fb?.vitaminB12100 ?? 0) > 0;
+      var hasActive = false;
+
+      if (activeItem != null && activeItem.micronutrients.isNotEmpty) {
+        final baseG = activeItem.effectiveMicroBaseGrams;
+        final factor = baseG > 0 ? intake.amount / baseG : 1.0;
+        final foodName = (intake.meal.name?.trim().isNotEmpty == true)
+            ? intake.meal.name!.trim()
+            : activeItem.name;
+        for (final entry in activeItem.micronutrients.entries) {
+          if (_isStandardNutrientKey(entry.key)) continue;
+          final parsed = MicroDoseParser.parse(entry.value);
+          if (parsed == null || parsed.value <= 0) continue;
+          hasActive = true;
+          final meta = _canonicalActiveMeta(entry.key);
+          final existing = activeAcc[meta.canonical];
+          final targetUnit =
+              existing?.unit ?? meta.preferredUnit ?? parsed.unit;
+          final converted =
+              _convertUnit(parsed.value * factor, parsed.unit, targetUnit);
+          if (converted == null || converted <= 0) continue;
+          if (existing == null) {
+            activeAcc[meta.canonical] = (
+              unit: targetUnit,
+              ref: meta.ref,
+              isLimit: meta.isLimit,
+              total: converted,
+              byFood: {foodName: converted},
+            );
+          } else {
+            existing.byFood[foodName] =
+                (existing.byFood[foodName] ?? 0) + converted;
+            activeAcc[meta.canonical] = (
+              unit: existing.unit,
+              ref: existing.ref,
+              isLimit: existing.isLimit,
+              total: existing.total + converted,
+              byFood: existing.byFood,
+            );
+          }
+        }
+      }
+      if (hasStandard || hasActive) {
+        annotatedCount++;
+      }
+    }
+
+    final activeSupplements = activeAcc.entries.map((e) {
+      final sorted = e.value.byFood.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      return SupplementActiveTotal(
+        name: e.key,
+        amount: e.value.total / divisor,
+        unit: e.value.unit,
+        reference: e.value.ref,
+        isLimit: e.value.isLimit,
+        contributors: sorted
+            .take(3)
+            .map(
+              (c) => NutrientContributor(
+                name: c.key,
+                amount: c.value / divisor,
+              ),
+            )
+            .toList(growable: false),
+      );
+    }).toList()
+      ..sort((a, b) {
+        final aHasRef = a.reference != null ? 0 : 1;
+        final bHasRef = b.reference != null ? 0 : 1;
+        if (aHasRef != bHasRef) return aHasRef.compareTo(bHasRef);
+        return a.name.compareTo(b.name);
+      });
 
     return NutrientPanelTotals(
       fiberG: sumWithContributors(
@@ -854,9 +1266,17 @@ class NutrientPanelTotals {
         NutrientPanelKeys.iron,
         (i, fb) => pickField(i, fb, (n) => n.iron100),
       ),
+      zincMg: sumWithContributors(
+        NutrientPanelKeys.zinc,
+        (i, fb) => pickField(i, fb, (n) => n.zinc100),
+      ),
       potassiumMg: sumWithContributors(
         NutrientPanelKeys.potassium,
         (i, fb) => pickField(i, fb, (n) => n.potassium100),
+      ),
+      vitaminCMg: sumWithContributors(
+        NutrientPanelKeys.vitaminC,
+        (i, fb) => pickField(i, fb, (n) => n.vitaminC100),
       ),
       vitaminDMcg: sumWithContributors(
         NutrientPanelKeys.vitaminD,
@@ -870,7 +1290,10 @@ class NutrientPanelTotals {
         NutrientPanelKeys.magnesium,
         (i, fb) => pickField(i, fb, (n) => n.magnesium100),
       ),
+      annotatedMealCount: annotatedCount,
+      totalMealCount: intakes.length,
       contributorsByKey: contributorsByKey,
+      activeSupplements: activeSupplements,
     );
   }
 }
@@ -888,7 +1311,9 @@ class NutrientPanelKeys {
   static const String sugar = 'sugar';
   static const String calcium = 'calcium';
   static const String iron = 'iron';
+  static const String zinc = 'zinc';
   static const String potassium = 'potassium';
+  static const String vitaminC = 'vitamin_c';
   static const String vitaminD = 'vitamin_d';
   static const String vitaminB12 = 'vitamin_b12';
   static const String magnesium = 'magnesium';
@@ -900,7 +1325,9 @@ class NutrientPanelKeys {
     sugar,
     calcium,
     iron,
+    zinc,
     potassium,
+    vitaminC,
     vitaminD,
     vitaminB12,
     magnesium,
@@ -913,6 +1340,8 @@ class _PanelData {
   final List<IntakeEntity> weekIntakes;
   final Map<String, MealNutrimentsEntity> fallbackByCode;
   final Map<String, MealNutrimentsEntity> fallbackByName;
+  final Map<String, FoodLibraryItem> activeItemByCode;
+  final Map<String, FoodLibraryItem> activeItemByName;
 
   _PanelData({
     required this.user,
@@ -920,7 +1349,98 @@ class _PanelData {
     required this.weekIntakes,
     this.fallbackByCode = const {},
     this.fallbackByName = const {},
+    this.activeItemByCode = const {},
+    this.activeItemByName = const {},
   });
+}
+
+class _NutrientSectionHeader extends StatelessWidget {
+  final String title;
+  final AppPalette palette;
+
+  const _NutrientSectionHeader({
+    required this.title,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: Dimens.spacing4, bottom: 2),
+      child: Text(
+        title,
+        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+              color: palette.textMuted,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.3,
+            ),
+      ),
+    );
+  }
+}
+
+class _ActiveSupplementRow extends StatelessWidget {
+  final SupplementActiveTotal item;
+  final AppPalette palette;
+
+  const _ActiveSupplementRow({
+    required this.item,
+    required this.palette,
+  });
+
+  String _fmt(double v) =>
+      '${v.toStringAsFixed(v >= 10 ? 0 : (v >= 1 ? 1 : 2)).replaceFirst(RegExp(r'\.?0+$'), '')}${item.unit}';
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(
+                  item.name,
+                  style: textTheme.bodyMedium?.copyWith(color: palette.textStrong),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: palette.surfaceMuted,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  _fmt(item.amount),
+                  style: textTheme.bodySmall?.copyWith(
+                    color: palette.textStrong,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (item.contributors.isNotEmpty) ...[
+            const SizedBox(height: 3),
+            Text(
+              '来源：${item.contributors.map((c) => '${c.name} ${_fmt(c.amount)}').join(' · ')}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.bodySmall?.copyWith(
+                color: palette.textMuted,
+                fontSize: 11.5,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 class _PanelRow {

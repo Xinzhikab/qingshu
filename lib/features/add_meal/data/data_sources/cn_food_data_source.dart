@@ -79,6 +79,14 @@ class FoodLibraryItem {
   final double? sugars100;
   final double? saturatedFat100;
   final double? sodiumMg100;
+  final double? potassiumMg100;
+  final double? magnesiumMg100;
+  final double? calciumMg100;
+  final double? ironMg100;
+  final double? zincMg100;
+  final double? vitaminCMg100;
+  final double? vitaminDUg100;
+  final double? vitaminB12Ug100;
   final List<FoodServingOption> servings;
   final Map<String, String> micronutrients; // 补给品微量元素/核心成分（如 维D: 2000 IU, Omega-3: 1000 mg）
   final double? microBaseGrams; // 显式记录 micronutrients 对应的基准克数（不随常用份量改动而漂移）
@@ -103,6 +111,14 @@ class FoodLibraryItem {
     this.sugars100,
     this.saturatedFat100,
     this.sodiumMg100,
+    this.potassiumMg100,
+    this.magnesiumMg100,
+    this.calciumMg100,
+    this.ironMg100,
+    this.zincMg100,
+    this.vitaminCMg100,
+    this.vitaminDUg100,
+    this.vitaminB12Ug100,
     this.servings = const [],
     this.micronutrients = const {},
     this.microBaseGrams,
@@ -112,6 +128,21 @@ class FoodLibraryItem {
     this.isCurated = false,
     this.isSupplement = false,
   });
+
+  bool get hasAnyMicronutrient =>
+      fiber100 != null ||
+      sugars100 != null ||
+      saturatedFat100 != null ||
+      sodiumMg100 != null ||
+      potassiumMg100 != null ||
+      magnesiumMg100 != null ||
+      calciumMg100 != null ||
+      ironMg100 != null ||
+      zincMg100 != null ||
+      vitaminCMg100 != null ||
+      vitaminDUg100 != null ||
+      vitaminB12Ug100 != null ||
+      micronutrients.isNotEmpty;
 
   FoodServingOption? get primaryServing =>
       servings.isNotEmpty ? servings.first : null;
@@ -138,10 +169,22 @@ class FoodLibraryItem {
     };
   }
 
+  static final _microParenPattern = RegExp(r'[（(\[【].*?[）)\]】]');
+
+  /// 提取微量元素键的主名称（去掉括号里的来源说明，如「维生素D3（来源于胆钙化醇）」→「维生素d3」），
+  /// 避免「胆钙化醇」「麦角钙化醇」「泛酸钙」等括号/化学名被误匹配为「钙」。
+  static String _normalizeMicroBaseKey(String rawKey) {
+    final stripped = rawKey.replaceAll(_microParenPattern, '').trim();
+    final target = stripped.isNotEmpty ? stripped : rawKey.trim();
+    return target.toLowerCase().replaceAll(RegExp(r'\s+'), '');
+  }
+
   /// 将 [micronutrients] 中的微量元素（如 `维D: 2000 IU`、`钙: 600mg`、`钾: 150mg`）
   /// 换算为每 100g 对应的标准数值（矿物质 mg、维D/维B12 µg），供打卡页「今日营养素」统计。
   double? _extractMicroPer100(
     List<String> keyKeywords, {
+    List<String> exactSymbols = const [],
+    List<String> excludeSubstrings = const [],
     required bool targetIsUg,
     bool isVitaminD = false,
   }) {
@@ -149,12 +192,16 @@ class FoodLibraryItem {
     final baseG = effectiveMicroBaseGrams;
     if (baseG <= 0) return null;
     for (final entry in micronutrients.entries) {
-      final k = entry.key.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '');
-      var matched = false;
-      for (final kw in keyKeywords) {
-        if (k == kw || k.contains(kw)) {
-          matched = true;
-          break;
+      final k = _normalizeMicroBaseKey(entry.key);
+      if (k.isEmpty) continue;
+      if (excludeSubstrings.any((ex) => k.contains(ex))) continue;
+      var matched = exactSymbols.contains(k);
+      if (!matched) {
+        for (final kw in keyKeywords) {
+          if (k == kw || k.contains(kw)) {
+            matched = true;
+            break;
+          }
         }
       }
       if (!matched) continue;
@@ -195,8 +242,12 @@ class FoodLibraryItem {
         : (isUserCustom
             ? '我的食物库 · $category'
             : (isSupplement ? '运动补给品 · $category' : '中国食物成分表 · $category'));
-    final resolvedSodiumMg100 =
-        sodiumMg100 ?? _extractMicroPer100(const ['钠', 'sodium'], targetIsUg: false);
+    final resolvedSodiumMg100 = sodiumMg100 ??
+        _extractMicroPer100(
+          const ['钠', 'sodium'],
+          exactSymbols: const ['na'],
+          targetIsUg: false,
+        );
     return MealEntity(
       code: id,
       name: name,
@@ -221,21 +272,53 @@ class FoodLibraryItem {
         fiber100: fiber100,
         // MealNutrimentsEntity.sodium100 的存储单位即为 mg/100g，不可再除以 1000
         sodium100: resolvedSodiumMg100,
-        potassium100: _extractMicroPer100(const ['钾', 'potassium'], targetIsUg: false),
-        magnesium100: _extractMicroPer100(const ['镁', 'magnesium'], targetIsUg: false),
-        calcium100: _extractMicroPer100(const ['钙', 'calcium'], targetIsUg: false),
-        iron100: _extractMicroPer100(const ['铁', 'iron'], targetIsUg: false),
-        zinc100: _extractMicroPer100(const ['锌', 'zinc'], targetIsUg: false),
-        vitaminC100: _extractMicroPer100(const ['维c', '维生素c', 'vc', 'vitaminc'], targetIsUg: false),
-        vitaminD100: _extractMicroPer100(
-          const ['维d', '维生素d', 'vd', 'vitamind'],
-          targetIsUg: true,
-          isVitaminD: true,
-        ),
-        vitaminB12100: _extractMicroPer100(
-          const ['维b12', '维生素b12', 'vb12', 'b12', 'vitaminb12'],
-          targetIsUg: true,
-        ),
+        potassium100: potassiumMg100 ??
+            _extractMicroPer100(
+              const ['钾', 'potassium'],
+              exactSymbols: const ['k'],
+              targetIsUg: false,
+            ),
+        magnesium100: magnesiumMg100 ??
+            _extractMicroPer100(
+              const ['镁', 'magnesium'],
+              exactSymbols: const ['mg'],
+              targetIsUg: false,
+            ),
+        calcium100: calciumMg100 ??
+            _extractMicroPer100(
+              const ['钙', 'calcium'],
+              exactSymbols: const ['ca'],
+              excludeSubstrings: const ['胆钙化醇', '麦角钙化醇', '泛酸钙'],
+              targetIsUg: false,
+            ),
+        iron100: ironMg100 ??
+            _extractMicroPer100(
+              const ['铁', 'iron'],
+              exactSymbols: const ['fe'],
+              targetIsUg: false,
+            ),
+        zinc100: zincMg100 ??
+            _extractMicroPer100(
+              const ['锌', 'zinc'],
+              exactSymbols: const ['zn'],
+              targetIsUg: false,
+            ),
+        vitaminC100: vitaminCMg100 ??
+            _extractMicroPer100(
+              const ['维c', '维生素c', 'vc', 'vitaminc'],
+              targetIsUg: false,
+            ),
+        vitaminD100: vitaminDUg100 ??
+            _extractMicroPer100(
+              const ['维d', '维生素d', 'vd', 'vitamind'],
+              targetIsUg: true,
+              isVitaminD: true,
+            ),
+        vitaminB12100: vitaminB12Ug100 ??
+            _extractMicroPer100(
+              const ['维b12', '维生素b12', 'vb12', 'b12', 'vitaminb12'],
+              targetIsUg: true,
+            ),
       ),
       source: MealSourceEntity.custom,
     );
@@ -429,6 +512,8 @@ class CnFoodDataSource {
       servings: [
         FoodServingOption(label: '1勺', grams: 5),
       ],
+      micronutrients: {'肌酸': '5g'},
+      microBaseGrams: 5,
       timingTag: '随餐',
       isSupplement: true,
       isCurated: true,
@@ -445,6 +530,8 @@ class CnFoodDataSource {
       servings: [
         FoodServingOption(label: '1勺', grams: 7),
       ],
+      micronutrients: {'BCAA': '5g'},
+      microBaseGrams: 7,
       timingTag: '练中',
       isSupplement: true,
       isCurated: true,
@@ -462,6 +549,8 @@ class CnFoodDataSource {
         FoodServingOption(label: '1勺', grams: 10),
         FoodServingOption(label: '半勺', grams: 5),
       ],
+      micronutrients: {'咖啡因': '200mg', 'β-丙氨酸': '2g', '瓜氨酸': '4g'},
+      microBaseGrams: 10,
       timingTag: '练前',
       isSupplement: true,
       isCurated: true,
@@ -480,6 +569,70 @@ class CnFoodDataSource {
         FoodServingOption(label: '2粒', grams: 2.8),
       ],
       micronutrients: {'Omega-3': '1000mg', 'EPA': '600mg', 'DHA': '400mg'},
+      microBaseGrams: 1.4,
+      timingTag: '随餐',
+      isSupplement: true,
+      isCurated: true,
+    ),
+    FoodLibraryItem(
+      id: 'cn_sup_vitd',
+      name: '维生素D3 软胶囊 (2000 IU)',
+      category: '补给品',
+      brand: '日常补剂',
+      kcal100: 0,
+      protein100: 0,
+      carbs100: 0,
+      fat100: 0,
+      servings: [
+        FoodServingOption(label: '1粒', grams: 0.5),
+      ],
+      micronutrients: {'维D': '2000 IU'},
+      microBaseGrams: 0.5,
+      timingTag: '随餐',
+      isSupplement: true,
+      isCurated: true,
+    ),
+    FoodLibraryItem(
+      id: 'cn_sup_magnesium',
+      name: '甘氨酸镁片',
+      category: '补给品',
+      brand: '日常补剂',
+      kcal100: 0,
+      protein100: 0,
+      carbs100: 0,
+      fat100: 0,
+      servings: [
+        FoodServingOption(label: '1粒', grams: 1),
+        FoodServingOption(label: '2粒', grams: 2),
+      ],
+      micronutrients: {'镁': '200mg'},
+      microBaseGrams: 1,
+      timingTag: '睡前',
+      isSupplement: true,
+      isCurated: true,
+    ),
+    FoodLibraryItem(
+      id: 'cn_sup_multivit',
+      name: '复合维生素矿物质片',
+      category: '补给品',
+      brand: '日常补剂',
+      kcal100: 0,
+      protein100: 0,
+      carbs100: 0,
+      fat100: 0,
+      servings: [
+        FoodServingOption(label: '1片', grams: 1.2),
+      ],
+      micronutrients: {
+        '维C': '100mg',
+        '维D': '400 IU',
+        '钙': '200mg',
+        '铁': '10mg',
+        '锌': '10mg',
+        '镁': '100mg',
+        '维B12': '2.4µg',
+      },
+      microBaseGrams: 1.2,
       timingTag: '随餐',
       isSupplement: true,
       isCurated: true,
@@ -502,7 +655,7 @@ class CnFoodDataSource {
     ),
   ];
 
-  /// 高频日常水果预设（带常见按个/根份量，避免搜「香蕉」等常见水果时被品种变体或「红香蕉苹果」干扰）
+  /// 高频日常水果预设（带常见按个/根份量及权威微量元素，避免搜「香蕉」等常见水果时被品种变体干扰）
   static const List<FoodLibraryItem> builtInCommonFruits = [
     FoodLibraryItem(
       id: 'cn_cur_banana',
@@ -513,6 +666,11 @@ class CnFoodDataSource {
       carbs100: 22.0,
       fat100: 0.2,
       fiber100: 1.2,
+      potassiumMg100: 256,
+      magnesiumMg100: 43,
+      calciumMg100: 7,
+      ironMg100: 0.4,
+      vitaminCMg100: 8,
       servings: [
         FoodServingOption(label: '1根(中)', grams: 120),
         FoodServingOption(label: '1根(小)', grams: 90),
@@ -529,6 +687,11 @@ class CnFoodDataSource {
       carbs100: 13.7,
       fat100: 0.2,
       fiber100: 1.7,
+      potassiumMg100: 119,
+      magnesiumMg100: 4,
+      calciumMg100: 4,
+      ironMg100: 0.6,
+      vitaminCMg100: 4,
       servings: [
         FoodServingOption(label: '1个(中)', grams: 200),
         FoodServingOption(label: '半个', grams: 100),
@@ -544,6 +707,11 @@ class CnFoodDataSource {
       carbs100: 14.5,
       fat100: 0.3,
       fiber100: 2.4,
+      potassiumMg100: 77,
+      magnesiumMg100: 6,
+      calciumMg100: 6,
+      ironMg100: 0.3,
+      vitaminCMg100: 9.7,
       servings: [
         FoodServingOption(label: '1小盒', grams: 125),
         FoodServingOption(label: '1把', grams: 50),
@@ -559,6 +727,11 @@ class CnFoodDataSource {
       carbs100: 8.5,
       fat100: 14.7,
       fiber100: 6.7,
+      potassiumMg100: 485,
+      magnesiumMg100: 29,
+      calciumMg100: 12,
+      ironMg100: 0.6,
+      vitaminCMg100: 10,
       servings: [
         FoodServingOption(label: '半个', grams: 75),
         FoodServingOption(label: '1个', grams: 150),
@@ -574,6 +747,11 @@ class CnFoodDataSource {
       carbs100: 7.1,
       fat100: 0.2,
       fiber100: 1.1,
+      potassiumMg100: 131,
+      magnesiumMg100: 12,
+      calciumMg100: 18,
+      ironMg100: 1.8,
+      vitaminCMg100: 47,
       servings: [
         FoodServingOption(label: '1碗(约10颗)', grams: 150),
       ],
@@ -588,6 +766,11 @@ class CnFoodDataSource {
       carbs100: 5.8,
       fat100: 0.2,
       fiber100: 1.8,
+      potassiumMg100: 237,
+      magnesiumMg100: 11,
+      calciumMg100: 10,
+      ironMg100: 0.4,
+      vitaminCMg100: 19,
       servings: [
         FoodServingOption(label: '10颗', grams: 100),
         FoodServingOption(label: '1把', grams: 150),
@@ -603,6 +786,11 @@ class CnFoodDataSource {
       carbs100: 11.1,
       fat100: 0.2,
       fiber100: 0.6,
+      potassiumMg100: 159,
+      magnesiumMg100: 14,
+      calciumMg100: 20,
+      ironMg100: 0.4,
+      vitaminCMg100: 33,
       servings: [
         FoodServingOption(label: '1个(去皮)', grams: 180),
       ],
@@ -617,6 +805,11 @@ class CnFoodDataSource {
       carbs100: 14.5,
       fat100: 0.6,
       fiber100: 2.6,
+      potassiumMg100: 144,
+      magnesiumMg100: 12,
+      calciumMg100: 27,
+      ironMg100: 1.2,
+      vitaminCMg100: 62,
       servings: [
         FoodServingOption(label: '1个(去皮)', grams: 85),
       ],
@@ -697,6 +890,73 @@ class CnFoodDataSource {
     return _loadingAsset ??= _loadFromAsset();
   }
 
+  ({
+    Map<String, MealNutrimentsEntity> byCode,
+    Map<String, MealNutrimentsEntity> byName,
+  })? _builtInNutrientMapsCache;
+
+  /// 返回全量内置食物库（含中国食物成分表第6版 + 吃有数 + 精选水果 + 补给品）的微量元素回溯表，
+  /// 按 ID 与规范名称缓存索引，供打卡页「今日营养素」和「今日饮食分析」零延迟补全历史餐食微量元素。
+  Future<
+      ({
+        Map<String, MealNutrimentsEntity> byCode,
+        Map<String, MealNutrimentsEntity> byName,
+      })> getBuiltInNutrientMaps() async {
+    if (_builtInNutrientMapsCache != null) return _builtInNutrientMapsCache!;
+    final assets = await _ensureAssetLoaded();
+    final byCode = <String, MealNutrimentsEntity>{};
+    final byName = <String, MealNutrimentsEntity>{};
+    for (final entry in [
+      ..._builtInSupplementEntries,
+      ..._builtInFruitEntries,
+      ...assets,
+    ]) {
+      if (!entry.item.hasAnyMicronutrient) continue;
+      final nut = entry.meal.nutriments;
+      if (entry.item.id.isNotEmpty) {
+        byCode.putIfAbsent(entry.item.id, () => nut);
+      }
+      if (entry.nameLower.isNotEmpty) {
+        byName.putIfAbsent(entry.nameLower, () => nut);
+      }
+      if (entry.baseName.isNotEmpty) {
+        byName.putIfAbsent(entry.baseName, () => nut);
+      }
+    }
+    _builtInNutrientMapsCache = (byCode: byCode, byName: byName);
+    return _builtInNutrientMapsCache!;
+  }
+
+  /// 返回含自定义成分/活性成分（`micronutrients` 非空）的食物库条目映射表（用户自建优先于内置补给品），
+  /// 供「今日营养素」与「今日饮食分析」汇总肌酸、Omega-3、咖啡因等非标准补剂活性成分。
+  Future<
+      ({
+        Map<String, FoodLibraryItem> byCode,
+        Map<String, FoodLibraryItem> byName,
+      })> getActiveIngredientItemMaps() async {
+    final byCode = <String, FoodLibraryItem>{};
+    final byName = <String, FoodLibraryItem>{};
+    final customs = await getCustomFoods();
+    for (final item in customs) {
+      if (item.micronutrients.isEmpty) continue;
+      if (item.id.isNotEmpty) byCode.putIfAbsent(item.id, () => item);
+      final key = item.name.trim().toLowerCase();
+      if (key.isNotEmpty) byName.putIfAbsent(key, () => item);
+    }
+    for (final entry in _builtInSupplementEntries) {
+      final item = entry.item;
+      if (item.micronutrients.isEmpty) continue;
+      if (item.id.isNotEmpty) byCode.putIfAbsent(item.id, () => item);
+      if (entry.nameLower.isNotEmpty) {
+        byName.putIfAbsent(entry.nameLower, () => item);
+      }
+      if (entry.baseName.isNotEmpty) {
+        byName.putIfAbsent(entry.baseName, () => item);
+      }
+    }
+    return (byCode: byCode, byName: byName);
+  }
+
   Future<Box<String>> _openCustomBox() async {
     if (_customBox != null && _customBox!.isOpen) return _customBox!;
     _customBox = await Hive.openBox<String>(_customBoxName);
@@ -735,6 +995,16 @@ class CnFoodDataSource {
     }
     _favIdsCache = null;
     return next;
+  }
+
+  /// 批量覆盖/恢复食物库收藏 ID 集合（用于云端同步与全量备份恢复）。
+  Future<void> setFavoriteIds(Set<String> ids) async {
+    final box = await _openFavBox();
+    await box.clear();
+    if (ids.isNotEmpty) {
+      await box.putAll({for (final id in ids) id: true});
+    }
+    _favIdsCache = Set<String>.from(ids);
   }
 
   Future<List<FoodLibraryItem>> getCustomFoods() async {
@@ -809,6 +1079,14 @@ class CnFoodDataSource {
           fiber100: (item['fb'] as num?)?.toDouble(),
           sugars100: (item['su'] as num?)?.toDouble(),
           sodiumMg100: (item['na'] as num?)?.toDouble(),
+          potassiumMg100: (item['po'] as num?)?.toDouble(),
+          magnesiumMg100: (item['mg'] as num?)?.toDouble(),
+          calciumMg100: (item['ca'] as num?)?.toDouble(),
+          ironMg100: (item['fe'] as num?)?.toDouble(),
+          zincMg100: (item['zn'] as num?)?.toDouble(),
+          vitaminCMg100: (item['vc'] as num?)?.toDouble(),
+          vitaminDUg100: (item['vd'] as num?)?.toDouble(),
+          vitaminB12Ug100: (item['vb12'] as num?)?.toDouble(),
           servings: (sg != null && sg > 0)
               ? [FoodServingOption(label: '1份', grams: sg)]
               : const [],

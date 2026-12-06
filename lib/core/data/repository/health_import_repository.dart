@@ -1,4 +1,5 @@
 import 'package:opennutritracker/core/data/data_source/health/external_workout.dart';
+import 'package:opennutritracker/core/data/data_source/health/health_connect_workout_reader.dart';
 import 'package:opennutritracker/core/data/data_source/health/health_service.dart';
 
 /// Repository over the platform health store.
@@ -16,6 +17,13 @@ class HealthImportRepository {
 
   Future<bool> requestPermissions() async =>
       await _healthService.requestPermissions();
+
+  Future<bool> hasActiveCaloriesPermission() async =>
+      await _healthService.hasActiveCaloriesPermission();
+
+  Future<Map<String, double>> getDailyActiveCalories(
+    List<DailyCalorieWindow> windows,
+  ) async => await _healthService.readDailyActiveCalories(windows);
 
   Future<List<ExternalWorkout>> getWorkouts({
     required DateTime from,

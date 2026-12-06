@@ -313,6 +313,19 @@ class _ProfilePageState extends State<ProfilePage> {
             ),
             _CleanTile(
               palette: palette,
+              icon: Icons.favorite_rounded,
+              iconColor: const Color(0xFFE95D6F),
+              title: 'Health Connect 热量同步',
+              subtitle: '自动读取手表/手环每日活动消耗，按日更新',
+              onTap: () {
+                HapticFeedback.lightImpact();
+                Navigator.of(context).pushNamed(
+                  NavigationOptions.healthSyncRoute,
+                );
+              },
+            ),
+            _CleanTile(
+              palette: palette,
               icon: Icons.cloud_sync_rounded,
               iconColor: const Color(0xFF4D8DF6),
               title: 'WebDAV 云备份与结伴',

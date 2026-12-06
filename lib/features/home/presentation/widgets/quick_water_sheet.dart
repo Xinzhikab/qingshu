@@ -75,6 +75,10 @@ class _QuickWaterSheetState extends State<_QuickWaterSheet> {
   }
 
   String _nowFormatted() {
+    final selected = locator<HomeBloc>().selectedDay;
+    if (selected != null) {
+      return '${selected.month}月${selected.day}日（补记）';
+    }
     final now = DateTime.now();
     final hh = now.hour.toString().padLeft(2, '0');
     final mm = now.minute.toString().padLeft(2, '0');
@@ -87,6 +91,10 @@ class _QuickWaterSheetState extends State<_QuickWaterSheet> {
     final palette = isDark ? AppPalette.dark : AppPalette.light;
     final textTheme = Theme.of(context).textTheme;
     final waterColor = const Color(0xFF36C2F0);
+    final selectedDay = locator<HomeBloc>().selectedDay;
+    final sheetTitle = selectedDay != null
+        ? '补记 ${selectedDay.month}月${selectedDay.day}日 喝水'
+        : '快速记录喝水';
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -103,7 +111,7 @@ class _QuickWaterSheetState extends State<_QuickWaterSheet> {
             children: [
               Icon(Icons.water_drop_outlined, color: waterColor, size: 22),
               const SizedBox(width: 8),
-              Text('快速记录喝水', style: textTheme.titleMedium),
+              Text(sheetTitle, style: textTheme.titleMedium),
               const Spacer(),
               IconButton(
                 tooltip: '饮水与日用联动设置',

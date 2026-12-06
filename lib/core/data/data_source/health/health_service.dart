@@ -1,4 +1,5 @@
 import 'package:opennutritracker/core/data/data_source/health/external_workout.dart';
+import 'package:opennutritracker/core/data/data_source/health/health_connect_workout_reader.dart';
 
 /// The app's whole surface onto the platform health store — Health Connect
 /// on Android, Apple Health on iOS.
@@ -11,9 +12,18 @@ abstract class HealthService {
   /// on Android a Health Connect install that is actually usable.
   Future<bool> isAvailable();
 
-  /// Asks the user for read access to workouts and body fat percentage.
+  /// Asks the user for read access to workouts, active calories and body fat.
   /// Returns whether the request came back granted.
   Future<bool> requestPermissions();
+
+  /// Whether the active-calories read permission is currently granted.
+  Future<bool> hasActiveCaloriesPermission();
+
+  /// Aggregated daily active calories (`kcal`, excluding BMR) keyed by
+  /// `YYYY-MM-DD` for each logical day window.
+  Future<Map<String, double>> readDailyActiveCalories(
+    List<DailyCalorieWindow> windows,
+  );
 
   /// Workout records overlapping `[from, to]`, oldest-first ordering not
   /// guaranteed. Throws if the platform refuses the read (revoked

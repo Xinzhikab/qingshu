@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 import 'dart:math' show max;
 
+import 'package:flutter/services.dart';
 import 'package:health/health.dart';
 import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
@@ -58,6 +59,11 @@ class HealthPackageService implements HealthService {
   /// feature never uses.
   static const _androidEnergyType = HealthDataType.TOTAL_CALORIES_BURNED;
 
+  /// Active energy burned (excluding BMR) on Android. Used for automatic
+  /// daily active-calorie sync so smartwatch/band daily movement syncs even
+  /// when no standalone ExerciseSessionRecord was recorded.
+  static const _androidActiveEnergyType = HealthDataType.ACTIVE_ENERGY_BURNED;
+
   /// Body fat personalises the calorie-credit suggestion. iOS only; see the
   /// class doc.
   static const _iosBodyCompositionType = HealthDataType.BODY_FAT_PERCENTAGE;
@@ -65,6 +71,7 @@ class HealthPackageService implements HealthService {
   List<HealthDataType> get _readTypes => [
     _workoutType,
     if (_platform == HealthTargetPlatform.android) _androidEnergyType,
+    if (_platform == HealthTargetPlatform.android) _androidActiveEnergyType,
     if (_platform == HealthTargetPlatform.ios) _iosBodyCompositionType,
   ];
 
@@ -74,6 +81,7 @@ class HealthPackageService implements HealthService {
   List<HealthDataType> get _workoutReadTypes => [
     _workoutType,
     if (_platform == HealthTargetPlatform.android) _androidEnergyType,
+    if (_platform == HealthTargetPlatform.android) _androidActiveEnergyType,
   ];
 
   /// How far back to look for the latest body fat reading. A year is long
@@ -124,6 +132,24 @@ class HealthPackageService implements HealthService {
     // the platform will not say (iOS never reports read grants) — same rule
     // as [readWorkouts], only a definite refusal counts.
     return await _hasWorkoutReadPermissions() != false;
+  }
+
+  @override
+  Future<bool> hasActiveCaloriesPermission() async {
+    if (_platform != HealthTargetPlatform.android) return false;
+    return await _workoutReader.hasActiveCaloriesReadPermission();
+  }
+
+  @override
+  Future<Map<String, double>> readDailyActiveCalories(
+    List<DailyCalorieWindow> windows,
+  ) async {
+    if (_platform != HealthTargetPlatform.android || windows.isEmpty) {
+      return const <String, double>{};
+    }
+    final hasActivePerm = await _workoutReader.hasActiveCaloriesReadPermission();
+    if (!hasActivePerm) return const <String, double>{};
+    return await _workoutReader.readDailyActiveCalories(windows);
   }
 
   /// Whether the grants a workout read needs are held; null where the
@@ -208,16 +234,39 @@ class HealthPackageService implements HealthService {
     required DateTime from,
     required DateTime to,
   }) async {
-    final sessions = await _workoutReader.readExerciseSessions(
-      from: from,
-      to: to,
-    );
+    List<ExternalWorkout> sessions;
+    try {
+      sessions = await _workoutReader.readExerciseSessions(
+        from: from,
+        to: to,
+      );
+    } on PlatformException catch (e) {
+      if (e.code == 'permission_denied' &&
+          await _workoutReader.hasActiveCaloriesReadPermission()) {
+        // User granted active-calories sync without exercise sessions: let
+        // daily active-calorie sync proceed cleanly.
+        return const <ExternalWorkout>[];
+      }
+      rethrow;
+    }
     if (sessions.isEmpty) return const <ExternalWorkout>[];
     final calorieRecords = await _health.getHealthDataFromTypes(
       types: const [_androidEnergyType],
       startTime: from,
       endTime: to,
     );
+    List<HealthDataPoint> activeRecords = const <HealthDataPoint>[];
+    if (await _workoutReader.hasActiveCaloriesReadPermission()) {
+      try {
+        activeRecords = await _health.getHealthDataFromTypes(
+          types: const [_androidActiveEnergyType],
+          startTime: from,
+          endTime: to,
+        );
+      } catch (error) {
+        _log.fine('Could not read fallback active calories for sessions: $error');
+      }
+    }
     return [
       for (final session in sessions)
         ExternalWorkout(
@@ -225,12 +274,19 @@ class HealthPackageService implements HealthService {
           start: session.start,
           end: session.end,
           activityTypeName: session.activityTypeName,
-          energyBurnedKcal: androidWorkoutEnergyKcal(
-            start: session.start,
-            end: session.end,
-            sourceName: session.sourceAppName ?? '',
-            calorieRecords: calorieRecords,
-          ),
+          energyBurnedKcal:
+              androidWorkoutEnergyKcal(
+                start: session.start,
+                end: session.end,
+                sourceName: session.sourceAppName ?? '',
+                calorieRecords: calorieRecords,
+              ) ??
+              androidWorkoutEnergyKcal(
+                start: session.start,
+                end: session.end,
+                sourceName: session.sourceAppName ?? '',
+                calorieRecords: activeRecords,
+              ),
           sourceAppName: session.sourceAppName,
         ),
     ];

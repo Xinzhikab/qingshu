@@ -3,6 +3,7 @@ import 'package:opennutritracker/core/domain/entity/config_entity.dart';
 import 'package:opennutritracker/core/domain/entity/intake_entity.dart';
 import 'package:opennutritracker/core/domain/entity/intake_type_entity.dart';
 import 'package:opennutritracker/core/domain/entity/app_theme_entity.dart';
+import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_nutriments_entity.dart';
 import 'package:opennutritracker/features/diary/presentation/widgets/daily_nutrient_panel.dart';
@@ -243,8 +244,8 @@ void main() {
   });
 
   group('NutrientPanelKeys', () {
-    test('exposes all ten nutrient identifiers', () {
-      expect(NutrientPanelKeys.all, hasLength(10));
+    test('exposes all twelve nutrient identifiers', () {
+      expect(NutrientPanelKeys.all, hasLength(12));
       expect(
         NutrientPanelKeys.all.toSet(),
         equals(<String>{
@@ -254,12 +255,149 @@ void main() {
           NutrientPanelKeys.sugar,
           NutrientPanelKeys.calcium,
           NutrientPanelKeys.iron,
+          NutrientPanelKeys.zinc,
           NutrientPanelKeys.potassium,
+          NutrientPanelKeys.vitaminC,
           NutrientPanelKeys.vitaminD,
           NutrientPanelKeys.vitaminB12,
           NutrientPanelKeys.magnesium,
         }),
       );
+    });
+  });
+
+  group('Zinc, Vitamin C & active supplements', () {
+    test('sums zinc, vitamin C, and scales active supplement ingredients without duplicating standard minerals', () {
+      final creatineItem = CnFoodDataSource.builtInSupplements
+          .firstWhere((e) => e.id == 'cn_sup_creatine');
+      final electrolyteItem = CnFoodDataSource.builtInSupplements
+          .firstWhere((e) => e.id == 'cn_sup_electrolyte');
+      final preworkoutItem = CnFoodDataSource.builtInSupplements
+          .firstWhere((e) => e.id == 'cn_sup_preworkout');
+
+      final intakes = <IntakeEntity>[
+        _intake(amountGrams: 5, meal: creatineItem.toMealEntity()),
+        _intake(amountGrams: 10, meal: electrolyteItem.toMealEntity()),
+        _intake(amountGrams: 5, meal: preworkoutItem.toMealEntity()),
+        _intake(
+          amountGrams: 200,
+          meal: const MealEntity(
+            code: 'vitc_zinc_food',
+            name: '猕猴桃与牛肉',
+            url: null,
+            mealQuantity: '100',
+            mealUnit: 'g',
+            servingQuantity: 100,
+            servingUnit: 'g',
+            servingSize: '100g',
+            source: MealSourceEntity.custom,
+            nutriments: MealNutrimentsEntity(
+              energyKcal100: 120,
+              carbohydrates100: 10,
+              fat100: 3,
+              proteins100: 12,
+              sugars100: null,
+              saturatedFat100: null,
+              fiber100: null,
+              zinc100: 3.5,
+              vitaminC100: 45.0,
+            ),
+          ),
+        ),
+      ];
+
+      final activeByCode = <String, FoodLibraryItem>{
+        creatineItem.id: creatineItem,
+        electrolyteItem.id: electrolyteItem,
+        preworkoutItem.id: preworkoutItem,
+      };
+
+      final totals = NutrientPanelTotals.fromIntakes(
+        intakes,
+        activeItemByCode: activeByCode,
+      );
+
+      expect(totals.zincMg, closeTo(7.0, 1e-9));
+      expect(totals.vitaminCMg, closeTo(90.0, 1e-9));
+      expect(totals.annotatedMealCount, 4);
+      expect(totals.totalMealCount, 4);
+
+      final byName = {for (final s in totals.activeSupplements) s.name: s};
+      // Creatine: 1 scoop (5g) -> 5g
+      expect(byName['肌酸']?.amount, closeTo(5.0, 1e-9));
+      expect(byName['肌酸']?.unit, 'g');
+      expect(byName['肌酸']?.reference, 5.0);
+      // Preworkout half scoop (5g / 10g base): caffeine 100mg (limit 400mg)
+      expect(byName['咖啡因']?.amount, closeTo(100.0, 1e-9));
+      expect(byName['咖啡因']?.isLimit, isTrue);
+      // Electrolyte standard minerals (钠/钾/镁) must NOT be duplicated in activeSupplements
+      expect(byName.containsKey('钠'), isFalse);
+      expect(byName.containsKey('钾'), isFalse);
+      expect(byName.containsKey('镁'), isFalse);
+    });
+
+    test('does not mis-parse 维生素D3（来源于胆钙化醇） as calcium and repairs stale user_food_ intakes', () {
+      const d3k2Calcium = FoodLibraryItem(
+        id: 'user_food_d3k2ca',
+        name: '维生素D3+K2+钙片',
+        category: '补给品',
+        kcal100: 0,
+        protein100: 0,
+        carbs100: 0,
+        fat100: 0,
+        servings: [FoodServingOption(label: '2片', grams: 2)],
+        micronutrients: {
+          '维生素D3（来源于胆钙化醇）': '8.34 mcg',
+          '维生素K2（来源于甲萘醌-7）': '40 mcg',
+          '钙（来源于柠檬酸钙）': '500 mg',
+        },
+        microBaseGrams: 2,
+        isUserCustom: true,
+        isSupplement: true,
+      );
+
+      // Fresh toMealEntity() extracts both Vitamin D (8.34 µg) and Calcium (500 mg) accurately.
+      final freshMeal = d3k2Calcium.toMealEntity();
+      expect(freshMeal.nutriments.vitaminD100, closeTo(8.34 * 50, 1e-6));
+      expect(freshMeal.nutriments.calcium100, closeTo(500.0 * 50, 1e-6));
+
+      // Even if a previously logged intake in Hive stored stale calcium100 = 0.417 (from 8.34 mcg),
+      // NutrientPanelTotals prefers the live custom food fallback for user_food_ entries.
+      const staleLoggedMeal = MealEntity(
+        code: 'user_food_d3k2ca',
+        name: '维生素D3+K2+钙片',
+        url: null,
+        mealQuantity: '100',
+        mealUnit: 'g',
+        servingQuantity: 2,
+        servingUnit: 'g',
+        servingSize: '2片 (2g)',
+        source: MealSourceEntity.custom,
+        nutriments: MealNutrimentsEntity(
+          energyKcal100: 0,
+          carbohydrates100: 0,
+          fat100: 0,
+          proteins100: 0,
+          sugars100: null,
+          saturatedFat100: null,
+          fiber100: null,
+          calcium100: 0.417,
+          vitaminD100: 417.0,
+        ),
+      );
+
+      final totals = NutrientPanelTotals.fromIntakes(
+        [_intake(amountGrams: 2, meal: staleLoggedMeal)],
+        fallbackByCode: {d3k2Calcium.id: freshMeal.nutriments},
+        activeItemByCode: {d3k2Calcium.id: d3k2Calcium},
+      );
+
+      expect(totals.calciumMg, closeTo(500.0, 1e-6));
+      expect(totals.vitaminDMcg, closeTo(8.34, 1e-6));
+      final activeNames = totals.activeSupplements.map((e) => e.name).toSet();
+      expect(activeNames, contains('维生素K2（来源于甲萘醌-7）'));
+      expect(activeNames.any((n) => n.contains('胆钙化醇')), isFalse);
+      expect(activeNames.any((n) => n.contains('柠檬酸钙')), isFalse);
     });
   });
 }

@@ -27,9 +27,11 @@ class DailyDietSnapshot {
   final List<IntakeEntity> snack;
   final List<UserActivityEntity> activities;
 
-  /// 以下字段用于 WebDAV 结伴同步快照（跨设备 JSON 还原，不依赖 Hive 实体）。
+  /// 以下字段用于 WebDAV / 轻数云端同步快照（跨设备 JSON 还原，不依赖 Hive 实体）。
   final Map<String, List<String>>? syncedMealGroups;
   final List<String>? syncedActivities;
+  final List<Map<String, dynamic>>? syncedMicronutrients;
+  final List<Map<String, dynamic>>? syncedActiveSupplements;
   final String? displayName;
   final String? dateKey;
   final String? updatedAtIso;
@@ -54,6 +56,8 @@ class DailyDietSnapshot {
     this.activities = const [],
     this.syncedMealGroups,
     this.syncedActivities,
+    this.syncedMicronutrients,
+    this.syncedActiveSupplements,
     this.displayName,
     this.dateKey,
     this.updatedAtIso,
@@ -118,7 +122,100 @@ class DailyDietSnapshot {
       'waterGoalMl': waterGoalMl,
       'meals': mealGroupsForDisplay,
       'activities': activityLinesForDisplay,
+      if (syncedMicronutrients != null) 'micronutrients': syncedMicronutrients,
+      if (syncedActiveSupplements != null)
+        'activeSupplements': syncedActiveSupplements,
     };
+  }
+
+  /// 构造包含「今日微量元素汇总」与「今日补剂活性成分」的完整云端同步 JSON
+  /// （自动回溯内置 3,493 条食物库 + 自建食物库 + 补给品库补齐微量元素）。
+  Future<Map<String, dynamic>> toSyncJsonWithMicronutrients({
+    String? ownerDisplayName,
+  }) async {
+    final base = toSyncJson(ownerDisplayName: ownerDisplayName);
+    final allIntakes = [...breakfast, ...lunch, ...dinner, ...snack];
+    if (allIntakes.isEmpty) {
+      base['micronutrients'] = syncedMicronutrients ?? const [];
+      base['activeSupplements'] = syncedActiveSupplements ?? const [];
+      return base;
+    }
+
+    final fallbacks = await DailyNutrientPanel.loadCustomFallbackMaps();
+    final activeItems = await DailyNutrientPanel.loadActiveIngredientMaps();
+    final totals = NutrientPanelTotals.fromIntakes(
+      allIntakes,
+      fallbackByCode: fallbacks.byCode,
+      fallbackByName: fallbacks.byName,
+      activeItemByCode: activeItems.byCode,
+      activeItemByName: activeItems.byName,
+    );
+
+    final rawMicroDefs = <({
+      String key,
+      String label,
+      double val,
+      double ref,
+      String unit,
+      bool isLimit,
+    })>[
+      (key: NutrientPanelKeys.fiber, label: '膳食纤维', val: totals.fiberG, ref: DailyNutrientPanel.defaultFibreRefG, unit: 'g', isLimit: false),
+      (key: NutrientPanelKeys.sodium, label: '钠', val: totals.sodiumMg, ref: DailyNutrientPanel.defaultSodiumRefMg, unit: 'mg', isLimit: true),
+      (key: NutrientPanelKeys.saturatedFat, label: '饱和脂肪', val: totals.saturatedFatG, ref: DailyNutrientPanel.defaultSaturatedFatRefG, unit: 'g', isLimit: true),
+      (key: NutrientPanelKeys.sugar, label: '糖', val: totals.sugarG, ref: DailyNutrientPanel.defaultSugarRefG, unit: 'g', isLimit: true),
+      (key: NutrientPanelKeys.calcium, label: '钙', val: totals.calciumMg, ref: DailyNutrientPanel.defaultCalciumRefMg, unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.iron, label: '铁', val: totals.ironMg, ref: 14.0, unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.zinc, label: '锌', val: totals.zincMg, ref: DailyNutrientPanel.defaultZincRefMg, unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.potassium, label: '钾', val: totals.potassiumMg, ref: DailyNutrientPanel.defaultPotassiumRefMg, unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.magnesium, label: '镁', val: totals.magnesiumMg, ref: DailyNutrientPanel.defaultMagnesiumRefMg, unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.vitaminC, label: '维生素C', val: totals.vitaminCMg, ref: DailyNutrientPanel.defaultVitaminCRefMg, unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.vitaminD, label: '维生素D', val: totals.vitaminDMcg, ref: DailyNutrientPanel.defaultVitaminDRefUg, unit: 'µg', isLimit: false),
+      (key: NutrientPanelKeys.vitaminB12, label: '维生素B12', val: totals.vitaminB12Mcg, ref: DailyNutrientPanel.defaultVitaminB12RefUg, unit: 'µg', isLimit: false),
+    ];
+
+    final microList = <Map<String, dynamic>>[];
+    for (final m in rawMicroDefs) {
+      if (m.val <= 0) continue;
+      final sources = totals.contributorsByKey[m.key] ?? const [];
+      microList.add({
+        'key': m.key,
+        'label': m.label,
+        'value': double.parse(m.val.toStringAsFixed(2)),
+        'reference': m.ref,
+        'unit': m.unit,
+        'isLimit': m.isLimit,
+        'sources': sources
+            .map((c) => {
+                  'name': c.name,
+                  'amount': double.parse(c.amount.toStringAsFixed(2)),
+                })
+            .toList(),
+      });
+    }
+
+    final supList = <Map<String, dynamic>>[];
+    for (final sup in totals.activeSupplements) {
+      if (sup.amount <= 0) continue;
+      supList.add({
+        'name': sup.name,
+        'value': double.parse(sup.amount.toStringAsFixed(2)),
+        'reference': sup.reference,
+        'unit': sup.unit,
+        'isLimit': sup.isLimit,
+        'sources': sup.contributors
+            .map((c) => {
+                  'name': c.name,
+                  'amount': double.parse(c.amount.toStringAsFixed(2)),
+                })
+            .toList(),
+      });
+    }
+
+    base['micronutrients'] = microList;
+    base['activeSupplements'] = supList;
+    base['annotatedMealCount'] = totals.annotatedMealCount;
+    base['totalMealCount'] = totals.totalMealCount;
+    return base;
   }
 
   factory DailyDietSnapshot.fromSyncJson(Map<String, dynamic> map) {
@@ -148,6 +245,20 @@ class DailyDietSnapshot {
       }
     }
 
+    final syncedMicros = <Map<String, dynamic>>[];
+    if (map['micronutrients'] is List) {
+      for (final item in map['micronutrients'] as List) {
+        if (item is Map<String, dynamic>) syncedMicros.add(item);
+      }
+    }
+
+    final syncedSups = <Map<String, dynamic>>[];
+    if (map['activeSupplements'] is List) {
+      for (final item in map['activeSupplements'] as List) {
+        if (item is Map<String, dynamic>) syncedSups.add(item);
+      }
+    }
+
     return DailyDietSnapshot(
       totalKcalDaily: d('totalKcalDaily'),
       totalKcalLeft: d('totalKcalLeft'),
@@ -163,6 +274,8 @@ class DailyDietSnapshot {
       waterGoalMl: i('waterGoalMl'),
       syncedMealGroups: meals,
       syncedActivities: acts,
+      syncedMicronutrients: syncedMicros.isEmpty ? null : syncedMicros,
+      syncedActiveSupplements: syncedSups.isEmpty ? null : syncedSups,
       displayName: map['displayName']?.toString(),
       dateKey: map['dateKey']?.toString(),
       updatedAtIso: map['updatedAtIso']?.toString(),
@@ -248,7 +361,7 @@ class DailyDietAiException implements Exception {
 class DailyDietAnalysisService {
   static const _systemPrompt = '''
 你是一位务实、贴心的中文注册营养师与运动饮食顾问。
-请根据用户今日的饮食记录、热量剩余、三大营养素（蛋白质/碳水/脂肪）、已记录微量元素（膳食纤维/钠/饱和脂肪/糖/钙/铁/钾/镁/维生素D/维生素B12）、饮水与运动情况，输出简洁、可执行、符合中国日常饮食习惯的点评。
+请根据用户今日的饮食记录、热量剩余、三大营养素（蛋白质/碳水/脂肪）、已记录微量元素（膳食纤维/钠/饱和脂肪/糖/钙/铁/锌/钾/镁/维生素C/维生素D/维生素B12）、补剂活性成分（如肌酸/Omega-3/咖啡因等）、饮水与运动情况，输出简洁、可执行、符合中国日常饮食习惯的点评。
 若数据标注了「分析对象：我的结伴对象」，请在点评与下一餐建议里兼顾伴侣关心视角（例如我可以顺手帮她准备/点什么、提醒她补水或补蛋白）。
 严格只输出一段合法的 JSON（不要任何 markdown 之外的多余解释）：
 {
@@ -260,7 +373,7 @@ class DailyDietAnalysisService {
 }
 要求：
 1. score 为 0-100 整数；若今天还没记录任何餐食，score 给 60 左右并给出开餐建议。
-2. 若提供了「今日已记录微量元素」，请结合高钠/高糖/高饱和脂肪、膳食纤维与维D/钙/镁等实际有数值的项目做精准点评；未列出或未标注的微量元素可能只是普通家常菜未记录，切勿武断判为严重缺乏。
+2. 若提供了「今日已记录微量元素」或「今日补剂与活性成分」，请结合高钠/高糖/高饱和脂肪、膳食纤维、维C/维D/钙/铁/锌/镁以及肌酸/Omega-3/咖啡因上限等实际有数值的项目做精准点评；未列出或未标注的微量元素可能只是普通家常菜未记录，切勿武断判为严重缺乏。
 3. 每条建议控制在 18-45 字，直接讲重点，不要空泛说教。
 4. highlights、gaps、next_meal_advice 各给 2-3 条。
 ''';
@@ -274,12 +387,50 @@ class DailyDietAnalysisService {
       ...snapshot.dinner,
       ...snapshot.snack,
     ];
-    if (allIntakes.isEmpty) return '';
+    if (allIntakes.isEmpty) {
+      // 结伴云端快照场景：直接复用已同步过来的微量元素与补剂汇总
+      final syncedM = snapshot.syncedMicronutrients ?? const [];
+      final syncedS = snapshot.syncedActiveSupplements ?? const [];
+      if (syncedM.isEmpty && syncedS.isEmpty) return '';
+      String fmtSynced(num v, String unit) =>
+          '${v.toDouble().toStringAsFixed(v >= 10 ? 0 : 1)}$unit';
+      final buf = StringBuffer();
+      if (syncedM.isNotEmpty) {
+        final lines = syncedM.map((m) {
+          final label = (m['label'] ?? m['key'] ?? '微量元素').toString();
+          final unit = (m['unit'] ?? '').toString();
+          final val = (m['value'] as num?) ?? 0;
+          final ref = m['reference'] as num?;
+          final refPrefix = m['isLimit'] == true ? '上限' : '参考';
+          final refStr = ref != null ? ' / $refPrefix ${fmtSynced(ref, unit)}' : '';
+          return '- $label：${fmtSynced(val, unit)}$refStr';
+        }).join('\n');
+        buf.write('\n今日已记录微量元素：\n$lines\n');
+      }
+      if (syncedS.isNotEmpty) {
+        final supLines = syncedS.map((s) {
+          final name = (s['name'] ?? '补剂').toString();
+          final unit = (s['unit'] ?? '').toString();
+          final val = (s['value'] as num?) ?? 0;
+          final ref = s['reference'] as num?;
+          final refPrefix = s['isLimit'] == true ? '上限' : '参考';
+          final refStr = (ref != null && ref > 0)
+              ? ' / $refPrefix ${fmtSynced(ref, unit)}'
+              : '';
+          return '- $name：${fmtSynced(val, unit)}$refStr';
+        }).join('\n');
+        buf.write('\n今日补剂与活性成分：\n$supLines\n');
+      }
+      return buf.toString();
+    }
     final fallbacks = await DailyNutrientPanel.loadCustomFallbackMaps();
+    final activeItems = await DailyNutrientPanel.loadActiveIngredientMaps();
     final totals = NutrientPanelTotals.fromIntakes(
       allIntakes,
       fallbackByCode: fallbacks.byCode,
       fallbackByName: fallbacks.byName,
+      activeItemByCode: activeItems.byCode,
+      activeItemByName: activeItems.byName,
     );
 
     String fmtVal(double v, String unit) =>
@@ -299,8 +450,10 @@ class DailyDietAnalysisService {
       (key: NutrientPanelKeys.sugar, label: '糖', val: totals.sugarG, ref: DailyNutrientPanel.defaultSugarRefG, unit: 'g', isLimit: true),
       (key: NutrientPanelKeys.calcium, label: '钙', val: totals.calciumMg, ref: DailyNutrientPanel.defaultCalciumRefMg, unit: 'mg', isLimit: false),
       (key: NutrientPanelKeys.iron, label: '铁', val: totals.ironMg, ref: 14.0, unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.zinc, label: '锌', val: totals.zincMg, ref: DailyNutrientPanel.defaultZincRefMg, unit: 'mg', isLimit: false),
       (key: NutrientPanelKeys.potassium, label: '钾', val: totals.potassiumMg, ref: DailyNutrientPanel.defaultPotassiumRefMg, unit: 'mg', isLimit: false),
       (key: NutrientPanelKeys.magnesium, label: '镁', val: totals.magnesiumMg, ref: DailyNutrientPanel.defaultMagnesiumRefMg, unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.vitaminC, label: '维生素C', val: totals.vitaminCMg, ref: DailyNutrientPanel.defaultVitaminCRefMg, unit: 'mg', isLimit: false),
       (key: NutrientPanelKeys.vitaminD, label: '维生素D', val: totals.vitaminDMcg, ref: DailyNutrientPanel.defaultVitaminDRefUg, unit: 'µg', isLimit: false),
       (key: NutrientPanelKeys.vitaminB12, label: '维生素B12', val: totals.vitaminB12Mcg, ref: DailyNutrientPanel.defaultVitaminB12RefUg, unit: 'µg', isLimit: false),
     ];
@@ -317,8 +470,31 @@ class DailyDietAnalysisService {
         '- ${item.label}：${fmtVal(item.val, item.unit)} / $refPrefix ${fmtVal(item.ref, item.unit)}$sourceText',
       );
     }
-    if (lines.isEmpty) return '';
-    return '\n今日已记录微量元素（仅统计有标注的记录，未列出项代表暂未标注）：\n${lines.join('\n')}\n';
+
+    final supLines = <String>[];
+    for (final sup in totals.activeSupplements) {
+      if (sup.amount <= 0) continue;
+      final refText = (sup.reference != null && sup.reference! > 0)
+          ? ' / ${sup.isLimit ? '上限' : '参考'} ${fmtVal(sup.reference!, sup.unit)}'
+          : '';
+      final sourceText = sup.contributors.isNotEmpty
+          ? '（来源：${sup.contributors.map((c) => '${c.name} ${fmtVal(c.amount, sup.unit)}').join('、')}）'
+          : '';
+      supLines.add(
+        '- ${sup.name}：${fmtVal(sup.amount, sup.unit)}$refText$sourceText',
+      );
+    }
+
+    final buf = StringBuffer();
+    if (lines.isNotEmpty) {
+      buf.write(
+        '\n今日已记录微量元素（已匹配 ${totals.annotatedMealCount}/${totals.totalMealCount} 项餐食，未列出项代表暂未标注）：\n${lines.join('\n')}\n',
+      );
+    }
+    if (supLines.isNotEmpty) {
+      buf.write('\n今日补剂与活性成分：\n${supLines.join('\n')}\n');
+    }
+    return buf.toString();
   }
 
   static Future<DailyDietAnalysisResult> analyzeWithAi(

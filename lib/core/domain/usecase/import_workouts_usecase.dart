@@ -2,6 +2,7 @@ import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 import 'package:opennutritracker/core/data/data_source/health/external_workout.dart';
 import 'package:opennutritracker/core/data/data_source/health/health_connect_workout_reader.dart';
+import 'package:opennutritracker/core/data/data_source/health/health_sync_preferences.dart';
 import 'package:opennutritracker/core/data/repository/config_repository.dart';
 import 'package:opennutritracker/core/data/repository/health_import_repository.dart';
 import 'package:opennutritracker/core/data/repository/user_activity_repository.dart';
@@ -33,9 +34,19 @@ class ImportWorkoutsUsecase {
   static const overlapTolerance = Duration(hours: 24);
 
   /// Debounce for [importIfDue]. Startup and every app resume ask for an
-  /// import; without this a user switching apps would trigger a platform read
-  /// every few seconds.
-  static const minimumInterval = Duration(minutes: 15);
+  /// import; 5 minutes keeps daily active calories fresh when the user returns
+  /// to the app without hammering Health Connect's hourly request quota.
+  static const minimumInterval = Duration(minutes: 5);
+
+  /// Maximum days to backfill for daily active calories so initial sync stays
+  /// well within Health Connect's quota while covering the recent week.
+  static const dailyActiveBackfillDays = 7;
+
+  /// Prefix for deterministic external IDs of synced daily active-calorie rows.
+  static const dailyActiveExternalIdPrefix = 'hc_daily_active_';
+
+  /// Display name for the synced daily active-calorie activity entry.
+  static const dailyActiveActivityName = 'Health Connect 活动消耗';
 
   /// How long [importIfDue] stays away from the platform after Health Connect
   /// answered with its request-quota error. The quota is hourly, so retrying
@@ -183,29 +194,127 @@ class ImportWorkoutsUsecase {
                 ))
             .subtract(overlapTolerance);
 
-    final workouts = await _healthImportRepository.getWorkouts(
-      from: from,
-      to: to,
-    );
+    HealthSyncPreferences syncPrefs = const HealthSyncPreferences();
+    try {
+      syncPrefs = await HealthSyncPreferences.load();
+    } catch (_) {
+      // Host tests without SharedPreferences fall back to all-enabled defaults.
+    }
+
+    final workouts = syncPrefs.readWorkouts
+        ? await _healthImportRepository.getWorkouts(from: from, to: to)
+        : const <ExternalWorkout>[];
     // The platform read is the long await, and the likeliest place for a
     // switch to land. Everything past this point writes.
     if (!_stillOnProfile(profileId)) return 0;
 
+    final dailyWindows = syncPrefs.readActiveCalories
+        ? _buildDailyActiveCalorieWindows(
+            now: to,
+            lastImportAt: config.healthLastImportAt,
+            offsetMinutes: config.dayStartOffsetTotalMinutes,
+          )
+        : const <DailyCalorieWindow>[];
+    final dailyActiveKcalByDay = syncPrefs.readActiveCalories
+        ? await _healthImportRepository.getDailyActiveCalories(dailyWindows)
+        : const <String, double>{};
+    if (!_stillOnProfile(profileId)) return 0;
+
+    var imported = 0;
+    final syncedActiveDays = <String>{};
+    final deletedExternalIds = config.healthDeletedExternalIds;
+
+    // 1. Sync daily active calories (excluding BMR) first: each day keeps a
+    // single deterministic entry (`hc_daily_active_YYYY-MM-DD`) that updates in
+    // place as the watch/band records more movement throughout the day.
+    for (final window in dailyWindows) {
+      final reportedKcal = dailyActiveKcalByDay[window.dayKey];
+      if (reportedKcal == null || reportedKcal < 1.0) continue;
+
+      final externalId = '$dailyActiveExternalIdPrefix${window.dayKey}';
+      if (deletedExternalIds.contains(externalId)) {
+        // User explicitly deleted this day's synced active-calorie entry;
+        // still mark the day covered so workouts aren't unexpectedly backfilled.
+        syncedActiveDays.add(window.dayKey);
+        continue;
+      }
+
+      // Store raw reported active energy (100%) so the activity list shows the
+      // true watch/band burn; 轻数's global activity-credit multiplier in
+      // GetKcalGoalUsecase / HomeBloc applies the compensation share once.
+      final creditedKcal = reportedKcal;
+      if (creditedKcal < 1.0) continue;
+
+      syncedActiveDays.add(window.dayKey);
+      if (!_stillOnProfile(profileId)) return imported;
+
+      final existing = await _userActivityRepository.getActivityByExternalId(
+        externalId,
+      );
+      if (!_stillOnProfile(profileId)) return imported;
+
+      final changed = await withTrackedDayLock(() async {
+        if (!_stillOnProfile(profileId)) return false;
+        final offsetMinutes =
+            (await _configRepository.getConfig()).dayStartOffsetTotalMinutes;
+        final logicalDay = DayBoundaryCalc.logicalDayOfMinutes(
+          window.from,
+          offsetMinutes,
+        );
+        if (existing == null) {
+          final activity = UserActivityEntity(
+            IdGenerator.getUniqueID(),
+            0.0,
+            creditedKcal,
+            window.from,
+            PhysicalActivityEntity.customNamed(dailyActiveActivityName),
+            userKcal: creditedKcal,
+            externalId: externalId,
+            sourceReportedKcal: reportedKcal,
+          );
+          await _logUserActivityUsecase.logActivity(activity, day: logicalDay);
+          return true;
+        }
+
+        final delta = creditedKcal - existing.burnedKcal;
+        if (delta.abs() < 1.0) return false;
+        await _userActivityRepository.updateUserActivity(
+          existing.id,
+          0.0,
+          creditedKcal,
+          userKcal: creditedKcal,
+          sourceReportedKcal: reportedKcal,
+        );
+        await _logUserActivityUsecase.adjustDayGoals(logicalDay, delta);
+        return true;
+      });
+      if (changed) imported++;
+    }
+
+    // 2. Fallback to standalone workout sessions only for days that had no
+    // daily active-calorie aggregate, preventing double-counting when a watch
+    // writes both ExerciseSessionRecord and ActiveCaloriesBurnedRecord.
     final seenIds = await _userActivityRepository.getExternalIdsSince(from);
     // Deleting an imported workout has to stick. The dedupe set above is
     // built from the activities on file, so a deleted one leaves nothing
     // behind to recognise it by and the overlapping re-read would file it
     // all over again.
-    seenIds.addAll(config.healthDeletedExternalIds);
+    seenIds.addAll(deletedExternalIds);
     final activityByCode = {
       for (final activity
           in await _getPhysicalActivityUsecase.getAllPhysicalActivities())
         activity.code: activity,
     };
 
-    var imported = 0;
     for (final workout in workouts) {
       if (!_isImportable(workout) || !seenIds.add(workout.id)) continue;
+      final workoutDayKey = _dayKey(
+        DayBoundaryCalc.logicalDayOfMinutes(
+          workout.start,
+          config.dayStartOffsetTotalMinutes,
+        ),
+      );
+      if (syncedActiveDays.contains(workoutDayKey)) continue;
       // Re-checked per workout rather than once before the loop: logging an
       // activity is itself several awaits, so a long import has a switch
       // window between every row. Rows already written went to the right
@@ -331,6 +440,66 @@ class ImportWorkoutsUsecase {
       _readableTypeName(workout.activityTypeName),
     );
   }
+
+  /// Builds per-logical-day `[from, to)` windows covering from the start of
+  /// the overlap window (capped at [dailyActiveBackfillDays]) through [now].
+  List<DailyCalorieWindow> _buildDailyActiveCalorieWindows({
+    required DateTime now,
+    required DateTime? lastImportAt,
+    required int offsetMinutes,
+  }) {
+    final today = DayBoundaryCalc.logicalDayOfMinutes(now, offsetMinutes);
+    final earliestAllowed = today.subtract(
+      const Duration(days: dailyActiveBackfillDays - 1),
+    );
+    DateTime startDay;
+    if (lastImportAt == null) {
+      startDay = earliestAllowed;
+    } else {
+      final overlapDay = DayBoundaryCalc.logicalDayOfMinutes(
+        lastImportAt.subtract(overlapTolerance),
+        offsetMinutes,
+      );
+      startDay = overlapDay.isBefore(earliestAllowed)
+          ? earliestAllowed
+          : overlapDay;
+    }
+    if (startDay.isAfter(today)) {
+      startDay = today;
+    }
+
+    final windows = <DailyCalorieWindow>[];
+    var cursor = startDay;
+    while (!cursor.isAfter(today)) {
+      final windowStart = DateTime(
+        cursor.year,
+        cursor.month,
+        cursor.day,
+      ).add(Duration(minutes: offsetMinutes));
+      final nextDayStart = DateTime(
+        cursor.year,
+        cursor.month,
+        cursor.day + 1,
+      ).add(Duration(minutes: offsetMinutes));
+      final windowEnd = nextDayStart.isAfter(now) ? now : nextDayStart;
+      if (windowEnd.isAfter(windowStart)) {
+        windows.add(
+          DailyCalorieWindow(
+            dayKey: _dayKey(cursor),
+            from: windowStart,
+            to: windowEnd,
+          ),
+        );
+      }
+      cursor = DateTime(cursor.year, cursor.month, cursor.day + 1);
+    }
+    return windows;
+  }
+
+  static String _dayKey(DateTime day) =>
+      '${day.year.toString().padLeft(4, '0')}-'
+      '${day.month.toString().padLeft(2, '0')}-'
+      '${day.day.toString().padLeft(2, '0')}';
 
   /// `HIGH_INTENSITY_INTERVAL_TRAINING` reads as "High intensity interval
   /// training". Not localized: this is the platform's label for the record,

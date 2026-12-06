@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.LocaleList
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.health.connect.client.PermissionController
 import io.flutter.embedding.android.FlutterFragmentActivity
 import java.io.File
 import io.flutter.embedding.engine.FlutterEngine
@@ -48,6 +49,28 @@ class MainActivity : FlutterFragmentActivity() {
      * racing engine startup for the one launch that most needs to work.
      */
     private var healthRationalePending = false
+
+    private var pendingHealthPermissionResult: MethodChannel.Result? = null
+
+    private val requestHealthPermissionsLauncher =
+        registerForActivityResult(
+            PermissionController.createRequestPermissionResultContract(),
+        ) { granted ->
+            val pending = pendingHealthPermissionResult
+            pendingHealthPermissionResult = null
+            if (pending != null) {
+                val matched = HealthConnectWorkoutReader.allPermissions
+                    .filter { granted.contains(it) }
+                    .sorted()
+                pending.success(
+                    mapOf(
+                        "grantedCount" to matched.size,
+                        "totalCount" to HealthConnectWorkoutReader.allPermissions.size,
+                        "granted" to matched,
+                    ),
+                )
+            }
+        }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -109,6 +132,147 @@ class MainActivity : FlutterFragmentActivity() {
                         HealthConnectWorkoutReader.hasWorkoutReadPermissions(
                             applicationContext,
                         )
+                    }
+                    "hasActiveCaloriesReadPermission" -> answerFromHealthConnect(result) {
+                        HealthConnectWorkoutReader.hasActiveCaloriesReadPermission(
+                            applicationContext,
+                        )
+                    }
+                    "readDailyActiveCalories" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val windows = call.argument<List<Map<String, Any?>>>("windows")
+                        if (windows == null) {
+                            result.error(
+                                "invalid_arguments",
+                                "readDailyActiveCalories needs windows",
+                                null,
+                            )
+                            return@setMethodCallHandler
+                        }
+                        answerFromHealthConnect(result) {
+                            HealthConnectWorkoutReader.readDailyActiveCalories(
+                                applicationContext,
+                                windows,
+                            )
+                        }
+                    }
+                    "getPermissionStatus" -> answerFromHealthConnect(result) {
+                        HealthConnectWorkoutReader.getPermissionStatus(applicationContext)
+                    }
+                    "requestAllHealthPermissions" -> {
+                        if (pendingHealthPermissionResult != null) {
+                            result.error(
+                                "request_in_progress",
+                                "A Health Connect permission request is already active",
+                                null,
+                            )
+                            return@setMethodCallHandler
+                        }
+                        pendingHealthPermissionResult = result
+                        try {
+                            requestHealthPermissionsLauncher.launch(
+                                HealthConnectWorkoutReader.allPermissions,
+                            )
+                        } catch (e: Exception) {
+                            pendingHealthPermissionResult = null
+                            result.error("health_connect_unavailable", e.message, null)
+                        }
+                    }
+                    "readTodaySnapshot" -> {
+                        val from = call.argument<Number>("fromMillis")?.toLong()
+                        val to = call.argument<Number>("toMillis")?.toLong()
+                        if (from == null || to == null) {
+                            result.error(
+                                "invalid_arguments",
+                                "readTodaySnapshot needs fromMillis and toMillis",
+                                null,
+                            )
+                            return@setMethodCallHandler
+                        }
+                        answerFromHealthConnect(result) {
+                            HealthConnectWorkoutReader.readTodaySnapshot(
+                                applicationContext,
+                                from,
+                                to,
+                            )
+                        }
+                    }
+                    "readWeightRecords" -> {
+                        val from = call.argument<Number>("fromMillis")?.toLong()
+                        val to = call.argument<Number>("toMillis")?.toLong()
+                        if (from == null || to == null) {
+                            result.error(
+                                "invalid_arguments",
+                                "readWeightRecords needs fromMillis and toMillis",
+                                null,
+                            )
+                            return@setMethodCallHandler
+                        }
+                        answerFromHealthConnect(result) {
+                            HealthConnectWorkoutReader.readWeightRecords(
+                                applicationContext,
+                                from,
+                                to,
+                            )
+                        }
+                    }
+                    "readDailyHydration" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val windows = call.argument<List<Map<String, Any?>>>("windows")
+                        if (windows == null) {
+                            result.error(
+                                "invalid_arguments",
+                                "readDailyHydration needs windows",
+                                null,
+                            )
+                            return@setMethodCallHandler
+                        }
+                        answerFromHealthConnect(result) {
+                            HealthConnectWorkoutReader.readDailyHydration(
+                                applicationContext,
+                                windows,
+                            )
+                        }
+                    }
+                    "upsertNutritionRecords" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val items = call.argument<List<Map<String, Any?>>>("items") ?: emptyList()
+                        answerFromHealthConnect(result) {
+                            HealthConnectWorkoutReader.upsertNutritionRecords(
+                                applicationContext,
+                                items,
+                            )
+                        }
+                    }
+                    "upsertExerciseRecords" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val items = call.argument<List<Map<String, Any?>>>("items") ?: emptyList()
+                        answerFromHealthConnect(result) {
+                            HealthConnectWorkoutReader.upsertExerciseRecords(
+                                applicationContext,
+                                items,
+                            )
+                        }
+                    }
+                    "upsertWeightRecords" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val items = call.argument<List<Map<String, Any?>>>("items") ?: emptyList()
+                        answerFromHealthConnect(result) {
+                            HealthConnectWorkoutReader.upsertWeightRecords(
+                                applicationContext,
+                                items,
+                            )
+                        }
+                    }
+                    "upsertHydrationRecords" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val items = call.argument<List<Map<String, Any?>>>("items") ?: emptyList()
+                        answerFromHealthConnect(result) {
+                            HealthConnectWorkoutReader.upsertHydrationRecords(
+                                applicationContext,
+                                items,
+                            )
+                        }
                     }
                     else -> result.notImplemented()
                 }

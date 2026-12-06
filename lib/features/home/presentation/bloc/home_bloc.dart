@@ -538,25 +538,50 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
   }
 
   /// Logs a single water intake entry and reloads the home view so the
-  /// chip updates immediately. The dialog itself only owns the slider
-  /// value; persistence and recomputation flow back through the bloc.
-  Future<void> addWaterIntake(int amountMl) async {
+  /// chip updates immediately. Respects [selectedDay] (or explicit [forDay])
+  /// when the user is viewing/backfilling a past day instead of today.
+  Future<void> addWaterIntake(int amountMl, {DateTime? forDay}) async {
     if (amountMl <= 0) return;
+    final now = DateTime.now();
+    final targetDay = forDay ?? selectedDay;
+    final DateTime entryTime;
+    if (targetDay == null) {
+      entryTime = now;
+    } else {
+      final isToday = targetDay.year == now.year &&
+          targetDay.month == now.month &&
+          targetDay.day == now.day;
+      entryTime = isToday
+          ? now
+          : DateTime(
+              targetDay.year,
+              targetDay.month,
+              targetDay.day,
+              12,
+              now.minute,
+              now.second,
+            );
+    }
     final entry = WaterIntakeEntity(
-      id: 'water-${DateTime.now().microsecondsSinceEpoch}',
-      dateTime: DateTime.now(),
+      id: 'water-${now.microsecondsSinceEpoch}',
+      dateTime: entryTime,
       amountMl: amountMl,
     );
     await _addWaterIntakeUsecase.addEntry(entry);
     add(const LoadItemsEvent());
   }
 
-  /// Rolls back the most recent water entry for the configured logical
-  /// day. Returns whether anything was deleted, so the dialog can react
-  /// without re-reading state.
-  Future<bool> undoLastWaterIntake() async {
+  /// Rolls back the most recent water entry for the currently viewed day
+  /// ([forDay] ?? [selectedDay] ?? logical today).
+  Future<bool> undoLastWaterIntake({DateTime? forDay}) async {
     final config = await _getConfigUsecase.getConfig();
-    final entries = await _getWaterIntakeUsecase.getTodayEntries(
+    final targetDay = forDay ??
+        selectedDay ??
+        DayBoundaryCalc.currentLogicalDayMinutes(
+          config.dayStartOffsetTotalMinutes,
+        );
+    final entries = await _getWaterIntakeUsecase.getEntriesForDay(
+      targetDay,
       dayStartOffsetTotalMinutes: config.dayStartOffsetTotalMinutes,
     );
     if (entries.isEmpty) return false;

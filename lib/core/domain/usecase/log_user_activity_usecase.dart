@@ -45,6 +45,28 @@ class LogUserActivityUsecase {
     await _increaseDayGoals(day, activity.burnedKcal);
   });
 
+  /// Adjusts [day]'s calorie and macro goals by [kcalDelta] when an already
+  /// logged activity (e.g. today's synced Health Connect active calories) is
+  /// updated in place.
+  Future<void> adjustDayGoals(DateTime day, double kcalDelta) =>
+      withTrackedDayLock(() async {
+        if (kcalDelta.abs() < 0.001) return;
+        if (kcalDelta > 0) {
+          await _increaseDayGoals(day, kcalDelta);
+        } else {
+          final hasTrackedDay = await _addTrackedDayUsecase.hasTrackedDay(day);
+          if (!hasTrackedDay) return;
+          final reduction = -kcalDelta;
+          await _addTrackedDayUsecase.reduceDayCalorieGoal(day, reduction);
+          await _addTrackedDayUsecase.reduceDayMacroGoals(
+            day,
+            carbsAmount: MacroCalc.getTotalCarbsGoal(reduction),
+            fatAmount: MacroCalc.getTotalFatsGoal(reduction),
+            proteinAmount: MacroCalc.getTotalProteinsGoal(reduction),
+          );
+        }
+      });
+
   Future<void> _increaseDayGoals(DateTime day, double caloriesBurned) async {
     final hasTrackedDay = await _addTrackedDayUsecase.hasTrackedDay(day);
     if (!hasTrackedDay) {

@@ -22,6 +22,7 @@ import 'package:opennutritracker/core/presentation/widgets/edit_dialog.dart';
 import 'package:opennutritracker/core/presentation/widgets/delete_dialog.dart';
 import 'package:opennutritracker/core/presentation/widgets/disclaimer_dialog.dart';
 import 'package:opennutritracker/core/domain/usecase/import_workouts_usecase.dart';
+import 'package:opennutritracker/core/domain/usecase/health_full_sync_service.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/meal_type_suggester.dart';
 import 'package:opennutritracker/features/add_meal/presentation/add_meal_type.dart';
@@ -772,8 +773,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// swallowed by [ImportWorkoutsUsecase.importIfDue]: there is no user
   /// waiting on this and nowhere to show an error.
   Future<void> _importHealthWorkouts() async {
-    final imported = await locator<ImportWorkoutsUsecase>().importIfDue();
-    if (imported == 0 || !mounted) return;
+    final result = await locator<HealthFullSyncService>().syncIfDue();
+    if (!result.hasLocalChanges || !mounted) return;
     _homeBloc.add(const LoadItemsEvent());
     locator<DiaryBloc>().add(const LoadDiaryYearEvent());
     locator<CalendarDayBloc>().add(RefreshCalendarDayEvent());

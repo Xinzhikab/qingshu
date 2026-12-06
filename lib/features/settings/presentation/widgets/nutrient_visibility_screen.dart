@@ -72,6 +72,10 @@ class _NutrientVisibilityScreenState extends State<NutrientVisibilityScreen> {
         return s.vitaminB12Label;
       case NutrientPanelKeys.magnesium:
         return s.magnesiumLabel;
+      case NutrientPanelKeys.zinc:
+        return s.zincLabel;
+      case NutrientPanelKeys.vitaminC:
+        return s.vitaminCLabel;
       default:
         return key;
     }

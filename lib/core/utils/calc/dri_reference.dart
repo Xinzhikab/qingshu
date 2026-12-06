@@ -209,6 +209,28 @@ const Map<String, Map<_LifeStage, DriReference>> _driTable = {
     _LifeStage.f51to70: DriReference(amount: 320, unit: 'mg', basis: 'RDA'),
     _LifeStage.f71plus: DriReference(amount: 320, unit: 'mg', basis: 'RDA'),
   },
+  NutrientPanelKeys.zinc: {
+    // IOM RDA: men 11 mg, women 8 mg for all adults 19+.
+    _LifeStage.m19to30: DriReference(amount: 11, unit: 'mg', basis: 'RDA'),
+    _LifeStage.m31to50: DriReference(amount: 11, unit: 'mg', basis: 'RDA'),
+    _LifeStage.m51to70: DriReference(amount: 11, unit: 'mg', basis: 'RDA'),
+    _LifeStage.m71plus: DriReference(amount: 11, unit: 'mg', basis: 'RDA'),
+    _LifeStage.f19to30: DriReference(amount: 8, unit: 'mg', basis: 'RDA'),
+    _LifeStage.f31to50: DriReference(amount: 8, unit: 'mg', basis: 'RDA'),
+    _LifeStage.f51to70: DriReference(amount: 8, unit: 'mg', basis: 'RDA'),
+    _LifeStage.f71plus: DriReference(amount: 8, unit: 'mg', basis: 'RDA'),
+  },
+  NutrientPanelKeys.vitaminC: {
+    // IOM RDA: men 90 mg, women 75 mg for all adults 19+.
+    _LifeStage.m19to30: DriReference(amount: 90, unit: 'mg', basis: 'RDA'),
+    _LifeStage.m31to50: DriReference(amount: 90, unit: 'mg', basis: 'RDA'),
+    _LifeStage.m51to70: DriReference(amount: 90, unit: 'mg', basis: 'RDA'),
+    _LifeStage.m71plus: DriReference(amount: 90, unit: 'mg', basis: 'RDA'),
+    _LifeStage.f19to30: DriReference(amount: 75, unit: 'mg', basis: 'RDA'),
+    _LifeStage.f31to50: DriReference(amount: 75, unit: 'mg', basis: 'RDA'),
+    _LifeStage.f51to70: DriReference(amount: 75, unit: 'mg', basis: 'RDA'),
+    _LifeStage.f71plus: DriReference(amount: 75, unit: 'mg', basis: 'RDA'),
+  },
 };
 
 /// Looks up the IOM reference intake for a given nutrient and user.

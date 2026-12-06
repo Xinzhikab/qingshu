@@ -4,6 +4,8 @@ import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/utils/ai_credential_storage.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
+import 'package:opennutritracker/features/cloud_sync/data/cloud_sync_config.dart';
+import 'package:opennutritracker/features/cloud_sync/data/cloud_sync_service.dart';
 import 'package:opennutritracker/features/home/data/daily_diet_analysis_service.dart';
 import 'package:opennutritracker/features/settings/presentation/widgets/ai_assist_dialog.dart';
 import 'package:opennutritracker/features/webdav/data/webdav_config.dart';
@@ -56,6 +58,7 @@ class _DailyDietAnalysisSheetContent extends StatefulWidget {
 
 class _DailyDietAnalysisSheetContentState
     extends State<_DailyDietAnalysisSheetContent> {
+  CloudSyncConfig _cloud = const CloudSyncConfig();
   WebDavConfig _webDav = const WebDavConfig();
   bool _viewingPartner = false;
   bool _loading = true;
@@ -67,6 +70,15 @@ class _DailyDietAnalysisSheetContentState
   String? _aiNotice;
   bool _missingConfig = false;
 
+  bool get _hasAnyCloudConfigured =>
+      _cloud.isConfigured || _webDav.isConfigured;
+
+  bool get _hasAnyPartner => _cloud.hasPartner || _webDav.hasPartner;
+
+  String get _partnerLabel => _cloud.hasPartner
+      ? _cloud.effectivePartnerLabel
+      : _webDav.effectivePartnerLabel;
+
   @override
   void initState() {
     super.initState();
@@ -75,11 +87,13 @@ class _DailyDietAnalysisSheetContentState
   }
 
   Future<void> _initAndAnalyze() async {
+    final cloudCfg = await CloudSyncConfigStorage.read();
     final cfg = await WebDavConfigStorage.read();
     if (!mounted) return;
     setState(() {
+      _cloud = cloudCfg;
       _webDav = cfg;
-      if (_viewingPartner && !cfg.hasPartner) {
+      if (_viewingPartner && !cloudCfg.hasPartner && !cfg.hasPartner) {
         _viewingPartner = false;
       }
     });
@@ -101,10 +115,11 @@ class _DailyDietAnalysisSheetContentState
     String? subjectName;
 
     if (_viewingPartner) {
-      subjectName = _webDav.effectivePartnerLabel;
+      subjectName = _partnerLabel;
       try {
-        final fetched =
-            await WebDavSyncService.fetchPartnerTodaySnapshot(_webDav);
+        final fetched = _cloud.hasPartner
+            ? await CloudSyncService.fetchPartnerTodaySnapshot(_cloud)
+            : await WebDavSyncService.fetchPartnerTodaySnapshot(_webDav);
         if (!mounted) return;
         _partnerSnapshot = fetched;
         targetSnapshot = fetched;
@@ -154,18 +169,28 @@ class _DailyDietAnalysisSheetContentState
   }
 
   Future<void> _syncMineNow() async {
-    if (_syncingMine || !_webDav.isConfigured) return;
+    if (_syncingMine || !_hasAnyCloudConfigured) return;
     HapticFeedback.lightImpact();
     setState(() {
       _syncingMine = true;
       _syncStatusText = null;
     });
     try {
-      await WebDavSyncService.uploadTodaySnapshot(_webDav, widget.mySnapshot);
+      if (_cloud.isConfigured) {
+        await CloudSyncService.uploadTodaySnapshot(
+          widget.mySnapshot,
+          configOverride: _cloud,
+        );
+      }
+      if (_webDav.isConfigured) {
+        await WebDavSyncService.uploadTodaySnapshot(_webDav, widget.mySnapshot);
+      }
       if (!mounted) return;
       setState(() {
         _syncingMine = false;
-        _syncStatusText = '已将我的今日数据同步至 WebDAV';
+        _syncStatusText = _cloud.isConfigured
+            ? '已将我的今日数据同步至轻数云端'
+            : '已将我的今日数据同步至 WebDAV';
       });
     } catch (e) {
       if (!mounted) return;
@@ -254,16 +279,14 @@ class _DailyDietAnalysisSheetContentState
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                _viewingPartner
-                    ? '${_webDav.effectivePartnerLabel}的今日饮食'
-                    : '今日饮食分析',
+                _viewingPartner ? '$_partnerLabel的今日饮食' : '今日饮食分析',
                 style: text.titleLarge,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            if (_webDav.isConfigured && !_viewingPartner)
+            if (_hasAnyCloudConfigured && !_viewingPartner)
               IconButton(
-                tooltip: '同步我的今日到 WebDAV',
+                tooltip: '同步我的今日到云端',
                 onPressed: _syncingMine ? null : _syncMineNow,
                 icon: _syncingMine
                     ? SizedBox(
@@ -293,7 +316,7 @@ class _DailyDietAnalysisSheetContentState
         ),
 
         // 结伴切换胶囊（已配结伴显示双切换，未配结伴则不打扰、仅在底部保留配置入口）
-        if (_webDav.hasPartner) ...[
+        if (_hasAnyPartner) ...[
           const SizedBox(height: 8),
           SegmentedButton<bool>(
             showSelectedIcon: false,
@@ -301,7 +324,7 @@ class _DailyDietAnalysisSheetContentState
               const ButtonSegment(value: false, label: Text('我的今日')),
               ButtonSegment(
                 value: true,
-                label: Text('${_webDav.effectivePartnerLabel}的今日'),
+                label: Text('$_partnerLabel的今日'),
               ),
             ],
             selected: {_viewingPartner},

@@ -67,6 +67,14 @@ class _FakeWorkoutReader extends Fake implements HealthConnectWorkoutReader {
   }
 
   @override
+  Future<bool> hasActiveCaloriesReadPermission() async => false;
+
+  @override
+  Future<Map<String, double>> readDailyActiveCalories(
+    List<DailyCalorieWindow> windows,
+  ) async => const <String, double>{};
+
+  @override
   Future<List<ExternalWorkout>> readExerciseSessions({
     required DateTime from,
     required DateTime to,
@@ -302,6 +310,7 @@ void main() {
       expect(health.requestedTypes, [
         HealthDataType.WORKOUT,
         HealthDataType.TOTAL_CALORIES_BURNED,
+        HealthDataType.ACTIVE_ENERGY_BURNED,
       ]);
     });
 
