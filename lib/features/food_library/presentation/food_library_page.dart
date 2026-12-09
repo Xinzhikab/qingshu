@@ -1,8 +1,10 @@
+﻿import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:opennutritracker/core/data/data_source/intake_data_source.dart';
 import 'package:opennutritracker/core/domain/entity/intake_type_entity.dart';
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
@@ -14,12 +16,16 @@ import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_dat
 import 'package:opennutritracker/features/food_library/data/last_portion_store.dart';
 import 'package:opennutritracker/features/food_library/data/nutrition_label_ai_service.dart';
 import 'package:opennutritracker/features/food_library/presentation/edit_custom_food_page.dart';
+import 'package:opennutritracker/features/food_library/util/zh_pinyin_initial.dart';
 import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 import 'package:opennutritracker/features/meal_detail/presentation/bloc/meal_detail_bloc.dart';
+import 'package:opennutritracker/features/supplies/data/supplies_repository.dart';
+import 'package:opennutritracker/features/supplies/domain/supply_item.dart';
 
 /// MD3 × iOS 风格「食物库」主页面：
-/// - 浏览/搜索内置《中国食物成分表（1,676 项）》、内置运动补给品与用户详细自建食物
-/// - 支持常用收藏置顶 ⭐、多组自定义份量一键记餐、全功能新增/编辑自建食物
+/// - 第一层「常用」：顶部收藏横滑速记条 + 去重后的最近用过 & 高频常吃，支持列表右侧「+」按上次份量一键秒记
+/// - 第二层「搜索」：零卡顿本地倒排索引，按「匹配度 + 个人使用频次」排序
+/// - 第三层「分类与自建」：我的自建支持「全部/食物/补剂」筛选、持久化「默认/首字母 A-Z」排序及字母快捷跳转条
 class FoodLibraryPage extends StatefulWidget {
   final DateTime? targetDay;
   final IntakeTypeEntity? initialMealType;
@@ -34,24 +40,43 @@ class FoodLibraryPage extends StatefulWidget {
   State<FoodLibraryPage> createState() => _FoodLibraryPageState();
 }
 
+enum _CustomSubFilter { all, food, supplement }
+
 class _FoodLibraryPageState extends State<FoodLibraryPage> {
   static const _filters = [
+    ('common', '常用'),
     ('custom', '我的自建'),
-    ('all', '全部'),
-    ('favorite', '⭐ 常用'),
     ('supplement', '补给品'),
-    ('curated', '常见中餐'),
     ('staple', '主食谷薯'),
     ('protein', '肉蛋奶'),
     ('veggie', '蔬菜水果'),
     ('drink', '饮品零食'),
+    ('curated', '常见中餐'),
+    ('all', '全部'),
   ];
 
   final _searchCtrl = TextEditingController();
   final _searchFocus = FocusNode();
-  String _filterKey = 'custom';
+
+  late IntakeTypeEntity _selectedMealType;
+  String _filterKey = 'common';
+  bool _customSortByInitial = false;
+  _CustomSubFilter _customSubFilter = _CustomSubFilter.all;
+
   List<FoodLibraryItem> _items = const [];
+  List<FoodLibraryItem> _recentItems = const [];
+  List<FoodLibraryItem> _frequentItems = const [];
+  List<FoodLibraryItem> _favoriteItems = const [];
+  Map<String, int> _useCounts = const {};
+  Map<String, LastPortionRecord> _lastPortions = const {};
+  List<SupplyItem> _supplies = const [];
   Set<String> _favIds = const {};
+  Map<String, List<FoodLibraryItem>> _duplicateCustomGroups = const {};
+  bool _deletingCustom = false;
+  final Set<String> _justLoggedIds = <String>{};
+  final Map<String, GlobalKey> _letterKeys = <String, GlobalKey>{};
+
+  List<({String? code, String name, DateTime at})>? _historyCache;
   bool _loading = true;
 
   DateTime get _day => widget.targetDay ?? DateTime.now();
@@ -59,33 +84,205 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
   @override
   void initState() {
     super.initState();
-    _reload();
+    _selectedMealType = widget.initialMealType ??
+        MealTypeSuggester.suggestFromTime(DateTime.now());
+    SuppliesRepository.revision.addListener(_onSuppliesChanged);
+    _initLoad();
   }
 
   @override
   void dispose() {
+    SuppliesRepository.revision.removeListener(_onSuppliesChanged);
     _searchFocus.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _reload() async {
+  void _onSuppliesChanged() {
+    if (!mounted) return;
+    SuppliesRepository().loadAll().then((list) {
+      if (mounted) setState(() => _supplies = list);
+    });
+  }
+
+  static String _mealLabel(IntakeTypeEntity t) => switch (t) {
+        IntakeTypeEntity.breakfast => '早餐',
+        IntakeTypeEntity.lunch => '午餐',
+        IntakeTypeEntity.dinner => '晚餐',
+        IntakeTypeEntity.snack => '加餐',
+      };
+
+  static String _fmtGrams(double v) {
+    if ((v - v.roundToDouble()).abs() < 0.005) return v.round().toString();
+    return v.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+  }
+
+  Future<void> _initLoad() async {
+    final savedSort = await CnFoodDataSource.instance.getCustomSortByInitial();
+    if (!mounted) return;
+    _customSortByInitial = savedSort;
+    await _reload(refreshHistory: true);
+  }
+
+  Future<List<({String? code, String name, DateTime at})>>
+      _loadRecentHistory({bool force = false}) async {
+    if (!force && _historyCache != null) return _historyCache!;
+    try {
+      final all = await locator<IntakeDataSource>().getAllIntakes();
+      final cutoff = DateTime.now().subtract(const Duration(days: 30));
+      _historyCache = [
+        for (final i in all)
+          if (i.dateTime.isAfter(cutoff))
+            (
+              code: i.meal.code,
+              name: (i.meal.name ?? '').trim(),
+              at: i.dateTime,
+            ),
+      ];
+      return _historyCache!;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 刷新列表：输入搜索词时 [refreshHistory] 为 false，直接走内存倒排索引避免卡顿。
+  Future<void> _reload({bool refreshHistory = false}) async {
     final favs = await CnFoodDataSource.instance.getFavoriteIds();
     final trimmedQuery = _searchCtrl.text.trim();
-    // 默认停在「我的自建」时，输入关键词自动搜全库（自建仍优先置顶），清空后自动回到自建列表
-    final effectiveFilter =
-        (trimmedQuery.isNotEmpty && _filterKey == 'custom') ? 'all' : _filterKey;
+
+    if (refreshHistory || _historyCache == null) {
+      final results = await Future.wait([
+        _loadRecentHistory(force: refreshHistory),
+        LastPortionStore.loadAll(),
+        SuppliesRepository().loadAll(),
+      ]);
+      final history =
+          results[0] as List<({String? code, String name, DateTime at})>;
+      _lastPortions = results[1] as Map<String, LastPortionRecord>;
+      _supplies = results[2] as List<SupplyItem>;
+      final common = await CnFoodDataSource.instance.buildCommonLayer(history);
+      _recentItems = common.recent;
+      _frequentItems = common.frequent;
+      _favoriteItems = common.favorites;
+      _useCounts = common.useCounts;
+    }
+
+    final duplicateGroups =
+        await CnFoodDataSource.instance.findDuplicateCustomNameGroups();
+
+    if (trimmedQuery.isEmpty && _filterKey == 'common') {
+      final hasCommon = _recentItems.isNotEmpty ||
+          _frequentItems.isNotEmpty ||
+          _favoriteItems.isNotEmpty;
+      final fallbackList = hasCommon
+          ? const <FoodLibraryItem>[]
+          : await CnFoodDataSource.instance.browse(
+              filterKey: 'curated',
+              limit: 40,
+            );
+      if (!mounted) return;
+      setState(() {
+        _favIds = favs;
+        _duplicateCustomGroups = duplicateGroups;
+        _items = fallbackList;
+        _loading = false;
+      });
+      return;
+    }
+
+    final effectiveFilter = (trimmedQuery.isNotEmpty &&
+            (_filterKey == 'common' || _filterKey == 'custom'))
+        ? 'all'
+        : _filterKey;
     final list = await CnFoodDataSource.instance.browse(
       query: trimmedQuery,
       filterKey: effectiveFilter,
-      limit: 100,
+      limit: effectiveFilter == 'custom' ? 500 : 100,
     );
     if (!mounted) return;
     setState(() {
       _favIds = favs;
+      _duplicateCustomGroups = duplicateGroups;
       _items = list;
       _loading = false;
     });
+  }
+
+  bool _isDuplicateCustom(FoodLibraryItem item) =>
+      item.isUserCustom &&
+      _duplicateCustomGroups
+          .containsKey(CnFoodDataSource.normalizeFoodName(item.name));
+
+  /// 计算该食物一键秒记时采用的默认重量/体积（优先上次记录，其次主份量，最后 100g/ml）。
+  /// 若存在同名自建条目，仅按唯一 ID 读取份量记忆，避免同名兄弟之间互相串台。
+  ({double grams, String label, bool isLastPortion}) _quickPortionOf(
+    FoodLibraryItem item,
+  ) {
+    final rec = _lastPortions[LastPortionStore.keyForLibraryItem(item)] ??
+        (_isDuplicateCustom(item)
+            ? null
+            : _lastPortions[LastPortionStore.nameKeyForLibraryItem(item)]);
+    if (rec != null && rec.unit == item.baseUnit && rec.amount > 0) {
+      return (
+        grams: rec.amount,
+        label: '${_fmtGrams(rec.amount)}${item.baseUnit}',
+        isLastPortion: true,
+      );
+    }
+    final primary = item.primaryServing;
+    if (primary != null && primary.grams > 0) {
+      return (
+        grams: primary.grams,
+        label: primary.label,
+        isLastPortion: false,
+      );
+    }
+    return (grams: 100.0, label: '100${item.baseUnit}', isLastPortion: false);
+  }
+
+  Future<void> _quickLogItem(FoodLibraryItem item) async {
+    if (_justLoggedIds.contains(item.id)) return;
+    HapticFeedback.mediumImpact();
+    final portion = _quickPortionOf(item);
+    final gramsStr = _fmtGrams(portion.grams);
+
+    setState(() => _justLoggedIds.add(item.id));
+    try {
+      final bloc = locator<MealDetailBloc>();
+      await bloc.addIntake(
+        context,
+        item.baseUnit,
+        gramsStr,
+        _selectedMealType,
+        item.toMealEntity(),
+        _day,
+      );
+      locator<HomeBloc>().add(const LoadItemsEvent());
+      reloadDiaryAndTrends();
+      if (!mounted) return;
+      final kcal = (item.kcal100 * portion.grams / 100.0).round();
+      final supplyNote = bloc.lastSupplyDeductions.isNotEmpty
+          ? ' · 日用-${bloc.lastSupplyDeductions.map((r) => '${SupplyItem.formatQty(r.delta)}${r.unit}').join('/')}'
+          : '';
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(milliseconds: 2000),
+          content: Text(
+            '已记入${_mealLabel(_selectedMealType)}：${item.name} $gramsStr${item.baseUnit}（$kcal千卡）$supplyNote',
+          ),
+        ),
+      );
+      unawaited(_reload(refreshHistory: true));
+    } finally {
+      Future<void>.delayed(const Duration(milliseconds: 900), () {
+        if (mounted) {
+          setState(() => _justLoggedIds.remove(item.id));
+        }
+      });
+    }
   }
 
   Future<void> _openAddOrEditFood({
@@ -97,13 +294,15 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
       MaterialPageRoute<FoodLibraryItem>(
         builder: (_) => EditCustomFoodPage(
           editing: editing,
-          defaultSupplement: _filterKey == 'supplement',
+          defaultSupplement: _filterKey == 'supplement' ||
+              (_filterKey == 'custom' &&
+                  _customSubFilter == _CustomSubFilter.supplement),
           scanBanner: scanBanner,
         ),
       ),
     );
     if (saved != null) {
-      await _reload();
+      await _reload(refreshHistory: true);
     }
   }
 
@@ -159,14 +358,14 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     try {
       final item = await NutritionLabelAiService.analyzePhoto(File(picked.path));
       if (!mounted) return;
-      Navigator.of(context).pop(); // 关闭 loading
+      Navigator.of(context).pop();
       await _openAddOrEditFood(
         editing: item,
-        scanBanner: 'AI 已自动识别营养成分表，核对微调后点右上角「保存」即可入库',
+        scanBanner: 'AI 已识别营养成分表，核对微调后点「保存」即可入库',
       );
     } catch (e) {
       if (!mounted) return;
-      Navigator.of(context).pop(); // 关闭 loading
+      Navigator.of(context).pop();
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -184,22 +383,25 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
   }
 
   Future<void> _openLogFoodSheet(FoodLibraryItem item) async {
-    HapticFeedback.lightImpact();
-    // 打开记录面板前先彻底收起搜索框焦点，避免关闭后输入法自动弹起
     _searchFocus.unfocus();
     FocusManager.instance.primaryFocus?.unfocus();
-    await showModalBottomSheet<void>(
+    HapticFeedback.lightImpact();
+    final logged = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (_) => _LogLibraryFoodSheet(
+      builder: (ctx) => _LogLibraryFoodSheet(
         item: item,
         day: _day,
-        initialMealType:
-            widget.initialMealType ?? MealTypeSuggester.suggestFromTime(DateTime.now()),
+        initialMealType: _selectedMealType,
+        avoidNameFallback: _isDuplicateCustom(item),
       ),
     );
+    if (!mounted) return;
+    if (logged == true) {
+      await _reload(refreshHistory: true);
+    }
     if (!mounted) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -212,31 +414,819 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
   Future<void> _toggleFav(FoodLibraryItem item) async {
     HapticFeedback.selectionClick();
     await CnFoodDataSource.instance.toggleFavorite(item.id);
-    await _reload();
+    await _reload(refreshHistory: true);
+  }
+
+  String _itemFingerprint(FoodLibraryItem item) {
+    final parts = <String>[];
+    final b = item.brand?.trim();
+    if (b != null && b.isNotEmpty) parts.add(b);
+    final primary = item.primaryServing;
+    if (primary != null && primary.grams > 0) {
+      final kcal = (item.kcal100 * primary.grams / 100.0).round();
+      parts.add('$kcal千卡/${primary.label}(${_fmtGrams(primary.grams)}${item.baseUnit})');
+    } else {
+      parts.add('${item.kcal100.round()}千卡/100${item.baseUnit}');
+    }
+    if (item.micronutrients.isNotEmpty) {
+      parts.add(
+        item.micronutrients.entries
+            .take(2)
+            .map((e) => '${e.key} ${e.value}')
+            .join(' · '),
+      );
+    } else {
+      parts.add(
+        '每100${item.baseUnit} 蛋${_fmtMacro(item.protein100)} 碳${_fmtMacro(item.carbs100)} 脂${_fmtMacro(item.fat100)}',
+      );
+    }
+    return parts.join(' · ');
   }
 
   Future<void> _confirmDeleteCustom(FoodLibraryItem item) async {
-    final ok = await showDialog<bool>(
+    if (_deletingCustom) return;
+    _deletingCustom = true;
+    try {
+      final normName = CnFoodDataSource.normalizeFoodName(item.name);
+      final dupGroup = _duplicateCustomGroups[normName];
+      final siblingCount = (dupGroup != null && dupGroup.length > 1)
+          ? dupGroup.length - 1
+          : 0;
+      final fingerprint = _itemFingerprint(item);
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('删除自建食物'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('确定从食物库中删除「${item.name}」吗？'),
+              const SizedBox(height: 6),
+              Text(
+                fingerprint,
+                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+              if (siblingCount > 0) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '当前共有 ${siblingCount + 1} 条同名条目，本次仅按唯一 ID 删除这一条，其余 $siblingCount 条不受影响。',
+                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(ctx).colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('仅删此条'),
+            ),
+          ],
+        ),
+      );
+      if (ok == true) {
+        await CnFoodDataSource.instance.deleteCustomFood(item.id);
+        await LastPortionStore.deleteByCode(item.id);
+        await _reload(refreshHistory: true);
+      }
+    } finally {
+      _deletingCustom = false;
+    }
+  }
+
+  Future<void> _openDuplicateCleanupSheet() async {
+    HapticFeedback.lightImpact();
+    await showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('删除自建食物'),
-        content: Text('确定从食物库中删除「${item.name}」吗？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('删除'),
-          ),
-        ],
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (ctx) => _DuplicateCustomFoodsSheet(
+        useCounts: _useCounts,
+        supplies: _supplies,
+        onChanged: () => _reload(refreshHistory: true),
       ),
     );
-    if (ok == true) {
-      await CnFoodDataSource.instance.deleteCustomFood(item.id);
-      await _reload();
+    if (mounted) {
+      await _reload(refreshHistory: true);
     }
+  }
+
+  Widget _buildDuplicateBanner(
+    AppPalette palette,
+    ColorScheme scheme,
+    TextTheme text,
+  ) {
+    final groupCount = _duplicateCustomGroups.length;
+    final extraCount = _duplicateCustomGroups.values
+        .fold<int>(0, (sum, list) => sum + list.length - 1);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Material(
+        color: palette.surface.withValues(alpha: 0.94),
+        borderRadius: BorderRadius.circular(13),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(13),
+          onTap: _openDuplicateCleanupSheet,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(
+                color: palette.fatColor.withValues(alpha: 0.45),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.content_copy_rounded,
+                  size: 16,
+                  color: palette.fatColor,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '发现 $groupCount 组同名自建（多出 $extraCount 条），点此改名区分或合并去重',
+                    style: text.labelMedium?.copyWith(
+                      color: palette.textStrong,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '整理',
+                  style: text.labelMedium?.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: scheme.primary,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSectionTitle(
+    String title,
+    String? subtitle,
+    AppPalette palette,
+    TextTheme text, {
+    Key? sectionKey,
+  }) {
+    return Padding(
+      key: sectionKey,
+      padding: const EdgeInsets.fromLTRB(0, 10, 0, 6),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: palette.surface.withValues(alpha: 0.88),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                title,
+                style: text.labelMedium?.copyWith(
+                  color: palette.textStrong,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              if (subtitle != null) ...[
+                const SizedBox(width: 6),
+                Text(
+                  subtitle,
+                  style: text.labelSmall?.copyWith(
+                    color: palette.textMuted,
+                    fontSize: 10.5,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  static String _fmtMacro(double v) {
+    if (v < 0.05) return '0';
+    if (v >= 10 || (v - v.roundToDouble()).abs() < 0.05) {
+      return v.round().toString();
+    }
+    return v.toStringAsFixed(1);
+  }
+
+  /// 紧凑高密度食物卡片（一屏可看 7~8 条），右侧提供「+」按上次份量一键秒记。
+  Widget _buildFoodCard(
+    FoodLibraryItem item,
+    AppPalette palette,
+    ColorScheme scheme,
+    TextTheme text,
+  ) {
+    final isFav = _favIds.contains(item.id);
+    final justLogged = _justLoggedIds.contains(item.id);
+    final portion = _quickPortionOf(item);
+    final ratio = portion.grams / 100.0;
+    final quickKcal = (item.kcal100 * ratio).round();
+    final useCount = _useCounts[item.id] ?? 0;
+    final linkedSupplies = SupplyItem.selectAutoCheckInTargets(
+      _supplies,
+      item.name,
+      mealCode: item.id,
+    );
+    final linkedSupply = linkedSupplies.isNotEmpty ? linkedSupplies.first : null;
+
+    final Color badgeBg;
+    final Color badgeFg;
+    if (item.isSupplement) {
+      badgeBg = palette.fatColor.withValues(alpha: 0.14);
+      badgeFg = palette.fatColor;
+    } else if (item.isUserCustom) {
+      badgeBg = scheme.primary.withValues(alpha: 0.14);
+      badgeFg = scheme.primary;
+    } else if (item.isBrandItem) {
+      badgeBg = scheme.tertiary.withValues(alpha: 0.14);
+      badgeFg = scheme.tertiary;
+    } else {
+      badgeBg = palette.surfaceMuted;
+      badgeFg = palette.textMuted;
+    }
+
+    final isDuplicateCustom = _isDuplicateCustom(item);
+    final scaledMicros = item.scaledMicronutrients(portion.grams);
+    final baseDetail = scaledMicros.isNotEmpty
+        ? scaledMicros.entries
+            .take(2)
+            .map((e) => '${e.key} ${e.value}')
+            .join(' · ')
+        : '蛋${_fmtMacro(item.protein100 * ratio)} 碳${_fmtMacro(item.carbs100 * ratio)} 脂${_fmtMacro(item.fat100 * ratio)}';
+    final dupHint = isDuplicateCustom
+        ? (item.brand?.trim().isNotEmpty == true
+            ? '${item.brand!.trim()} · '
+            : '${item.kcal100.round()}千卡/100${item.baseUnit} · ')
+        : '';
+    final detailText = '$dupHint$baseDetail';
+
+    return Padding(
+      key: ValueKey(item.id),
+      padding: const EdgeInsets.only(bottom: 6),
+      child: AppCard(
+        borderRadius: 15,
+        padding: EdgeInsets.zero,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(15),
+          onTap: () => _openLogFoodSheet(item),
+          onLongPress:
+              item.isUserCustom ? () => _confirmDeleteCustom(item) : null,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // 第一行：食物名 + 来源标签 + 同名标记 + 吃过次数角标
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              item.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: text.bodyMedium?.copyWith(
+                                color: palette.textStrong,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: badgeBg,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              item.isUserCustom
+                                  ? (item.isSupplement ? '自建补剂' : '自建')
+                                  : item.sourceBadgeLabel,
+                              style: text.labelSmall?.copyWith(
+                                color: badgeFg,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (isDuplicateCustom) ...[
+                            const SizedBox(width: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: palette.fatColor.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Text(
+                                '同名',
+                                style: text.labelSmall?.copyWith(
+                                  color: palette.fatColor,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (linkedSupply != null) ...[
+                            const SizedBox(width: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: linkedSupply.isLowStock
+                                    ? palette.fatColor.withValues(alpha: 0.16)
+                                    : scheme.primary.withValues(alpha: 0.10),
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Text(
+                                '余${SupplyItem.formatQty(linkedSupply.remainingQuantity)}${linkedSupply.unit}',
+                                style: text.labelSmall?.copyWith(
+                                  color: linkedSupply.isLowStock
+                                      ? palette.fatColor
+                                      : scheme.primary,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (useCount >= 2) ...[
+                            const SizedBox(width: 4),
+                            Text(
+                              '×$useCount',
+                              style: text.labelSmall?.copyWith(
+                                color: palette.textMuted,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      // 第二行：同份量热量 + 同份量宏量/微量摘要（单位对齐，不再截断）
+                      Row(
+                        children: [
+                          Text(
+                            '$quickKcal千卡/${portion.label}',
+                            style: text.labelSmall?.copyWith(
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 11,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              detailText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: text.bodySmall?.copyWith(
+                                color: palette.textMuted,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                if (item.isUserCustom)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => _openAddOrEditFood(editing: item),
+                    child: Padding(
+                      padding: const EdgeInsets.all(5),
+                      child: Icon(
+                        Icons.edit_outlined,
+                        size: 16,
+                        color: palette.textMuted,
+                      ),
+                    ),
+                  ),
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => _toggleFav(item),
+                  child: Padding(
+                    padding: const EdgeInsets.all(5),
+                    child: Icon(
+                      isFav ? Icons.star_rounded : Icons.star_outline_rounded,
+                      size: 17,
+                      color: isFav
+                          ? palette.fatColor
+                          : palette.textMuted.withValues(alpha: 0.55),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                // 一键按上次/默认份量秒记按钮
+                Tooltip(
+                  message: '一键记入${_mealLabel(_selectedMealType)}（${portion.label}）',
+                  child: Material(
+                    color: justLogged
+                        ? Colors.green.withValues(alpha: 0.18)
+                        : scheme.primary.withValues(alpha: 0.14),
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: () => _quickLogItem(item),
+                      child: SizedBox(
+                        width: 32,
+                        height: 32,
+                        child: Icon(
+                          justLogged ? Icons.check_rounded : Icons.add_rounded,
+                          size: 19,
+                          color: justLogged ? Colors.green.shade600 : scheme.primary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 「常用」首屏：顶部紧凑横滑收藏速记条 + 去重后的最近用过 & 其余高频常吃。
+  Widget _buildCommonLayerBody(
+    AppPalette palette,
+    ColorScheme scheme,
+    TextTheme text,
+  ) {
+    final hasAnyCommon = _recentItems.isNotEmpty ||
+        _frequentItems.isNotEmpty ||
+        _favoriteItems.isNotEmpty;
+    if (!hasAnyCommon) {
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+        children: [
+          _buildSectionTitle(
+            '常用食物推荐',
+            '记过几餐后这里会自动出现你的最近与高频食物',
+            palette,
+            text,
+          ),
+          for (final item in _items) _buildFoodCard(item, palette, scheme, text),
+        ],
+      );
+    }
+
+    final favIdSet = {for (final f in _favoriteItems) f.id};
+    final dedupRecent =
+        _recentItems.where((i) => !favIdSet.contains(i.id)).toList();
+    final dedupFrequent =
+        _frequentItems.where((i) => !favIdSet.contains(i.id)).toList();
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+      children: [
+        if (_favoriteItems.isNotEmpty) ...[
+          _buildSectionTitle('⭐ 收藏速记', '点名调量 · 点+秒记', palette, text),
+          SizedBox(
+            height: 38,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _favoriteItems.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final item = _favoriteItems[index];
+                final portion = _quickPortionOf(item);
+                final justLogged = _justLoggedIds.contains(item.id);
+                return Material(
+                  color: palette.surface.withValues(alpha: 0.94),
+                  borderRadius: BorderRadius.circular(12),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => _openLogFoodSheet(item),
+                    onLongPress: () => _toggleFav(item),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 0, 4, 0),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 120),
+                            child: Text(
+                              item.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: text.labelMedium?.copyWith(
+                                color: palette.textStrong,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            portion.label,
+                            style: text.labelSmall?.copyWith(
+                              color: palette.textMuted,
+                              fontSize: 10.5,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(99),
+                            onTap: () => _quickLogItem(item),
+                            child: Padding(
+                              padding: const EdgeInsets.all(5),
+                              child: Icon(
+                                justLogged
+                                    ? Icons.check_circle_rounded
+                                    : Icons.add_circle_rounded,
+                                size: 18,
+                                color: justLogged
+                                    ? Colors.green.shade600
+                                    : scheme.primary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 2),
+        ],
+        if (dedupRecent.isNotEmpty) ...[
+          _buildSectionTitle(
+            '最近用过',
+            '点右侧 + 秒记入${_mealLabel(_selectedMealType)}',
+            palette,
+            text,
+          ),
+          for (final item in dedupRecent)
+            _buildFoodCard(item, palette, scheme, text),
+        ],
+        if (dedupFrequent.isNotEmpty) ...[
+          _buildSectionTitle('其余高频常吃', '近 30 天反复吃过', palette, text),
+          for (final item in dedupFrequent)
+            _buildFoodCard(item, palette, scheme, text),
+        ],
+      ],
+    );
+  }
+
+  /// 「我的自建」：支持「全部/食物/补剂」筛选、持久化「默认/A-Z」排序与字母快捷跳转条。
+  Widget _buildCustomListBody(
+    AppPalette palette,
+    ColorScheme scheme,
+    TextTheme text,
+  ) {
+    final filtered = _items.where((item) {
+      return switch (_customSubFilter) {
+        _CustomSubFilter.all => true,
+        _CustomSubFilter.food => !item.isSupplement,
+        _CustomSubFilter.supplement => item.isSupplement,
+      };
+    }).toList();
+
+    final controlBar = Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: AppCard(
+        borderRadius: 14,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+        child: Row(
+          children: [
+            for (final entry in const [
+              (_CustomSubFilter.all, '全部'),
+              (_CustomSubFilter.food, '食物'),
+              (_CustomSubFilter.supplement, '补剂'),
+            ]) ...[
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(9),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _customSubFilter = entry.$1);
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _customSubFilter == entry.$1
+                          ? scheme.primary
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: Text(
+                      entry.$2,
+                      style: text.labelSmall?.copyWith(
+                        color: _customSubFilter == entry.$1
+                            ? scheme.onPrimary
+                            : palette.textStrong,
+                        fontWeight: _customSubFilter == entry.$1
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+            const Spacer(),
+            SegmentedButton<bool>(
+              style: const ButtonStyle(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(value: false, label: Text('最近')),
+                ButtonSegment(value: true, label: Text('A-Z')),
+              ],
+              selected: {_customSortByInitial},
+              onSelectionChanged: (sel) {
+                HapticFeedback.selectionClick();
+                final next = sel.first;
+                setState(() => _customSortByInitial = next);
+                unawaited(CnFoodDataSource.instance.setCustomSortByInitial(next));
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (filtered.isEmpty) {
+      return Column(
+        children: [
+          controlBar,
+          if (_duplicateCustomGroups.isNotEmpty)
+            _buildDuplicateBanner(palette, scheme, text),
+          Expanded(
+            child: Center(
+              child: Text(
+                '当前筛选下暂无自建条目',
+                style: text.bodyMedium?.copyWith(color: palette.textMuted),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (!_customSortByInitial) {
+      return Column(
+        children: [
+          controlBar,
+          if (_duplicateCustomGroups.isNotEmpty)
+            _buildDuplicateBanner(palette, scheme, text),
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+              itemCount: filtered.length,
+              itemBuilder: (context, index) => _buildFoodCard(
+                filtered[index],
+                palette,
+                scheme,
+                text,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    final sorted = List<FoodLibraryItem>.from(filtered)
+      ..sort(
+        (a, b) => ZhPinyinInitial.sortKey(a.name)
+            .compareTo(ZhPinyinInitial.sortKey(b.name)),
+      );
+    final grouped = <String, List<FoodLibraryItem>>{};
+    for (final item in sorted) {
+      final letter = ZhPinyinInitial.initialOf(item.name);
+      (grouped[letter] ??= <FoodLibraryItem>[]).add(item);
+    }
+    final letters = grouped.keys.toList()
+      ..sort((a, b) {
+        if (a == '#') return 1;
+        if (b == '#') return -1;
+        return a.compareTo(b);
+      });
+    for (final l in letters) {
+      _letterKeys.putIfAbsent(l, () => GlobalKey());
+    }
+
+    return Column(
+      children: [
+        controlBar,
+        if (_duplicateCustomGroups.isNotEmpty)
+          _buildDuplicateBanner(palette, scheme, text),
+        if (letters.length >= 3)
+          SizedBox(
+            height: 30,
+            child: ListView.separated(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+              scrollDirection: Axis.horizontal,
+              itemCount: letters.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              itemBuilder: (context, i) {
+                final l = letters[i];
+                return InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    final ctx = _letterKeys[l]?.currentContext;
+                    if (ctx != null) {
+                      Scrollable.ensureVisible(
+                        ctx,
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        alignment: 0.02,
+                      );
+                    }
+                  },
+                  child: Container(
+                    width: 26,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: palette.surface.withValues(alpha: 0.94),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      l,
+                      style: text.labelSmall?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final letter in letters) ...[
+                  _buildSectionTitle(
+                    letter,
+                    '${grouped[letter]!.length} 项',
+                    palette,
+                    text,
+                    sectionKey: _letterKeys[letter],
+                  ),
+                  for (final item in grouped[letter]!)
+                    _buildFoodCard(item, palette, scheme, text),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   @override
@@ -281,37 +1271,102 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
         children: [
           // 搜索框
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: TextField(
               controller: _searchCtrl,
               focusNode: _searchFocus,
-              onChanged: (_) => _reload(),
+              onChanged: (_) => _reload(refreshHistory: false),
               decoration: InputDecoration(
-                hintText: '搜索食物、补给品或品牌（如 蛋白粉、鸡胸肉、拿铁）',
+                hintText: '搜索食物、补剂或品牌（如 鸡胸肉、肌酸、牛奶）',
                 prefixIcon: Icon(Icons.search_rounded, color: palette.textMuted),
                 suffixIcon: _searchCtrl.text.isNotEmpty
                     ? IconButton(
-                        icon: Icon(Icons.close_rounded, size: 18, color: palette.textMuted),
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 18,
+                          color: palette.textMuted,
+                        ),
                         onPressed: () {
                           _searchCtrl.clear();
-                          _reload();
+                          _reload(refreshHistory: false);
                         },
                       )
                     : null,
                 filled: true,
                 fillColor: palette.surfaceMuted,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(14),
                   borderSide: BorderSide.none,
                 ),
               ),
             ),
           ),
 
-          // 分类胶囊横向筛选条
+          // 目标餐次快捷切换条（包在磨砂卡片里，自定义壁纸下也清晰醒目）
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: AppCard(
+              borderRadius: 14,
+              padding: const EdgeInsets.all(4),
+              child: Row(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Text(
+                      '记入',
+                      style: text.labelSmall?.copyWith(
+                        color: palette.textMuted,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  for (final t in IntakeTypeEntity.values) ...[
+                    Expanded(
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          right: t != IntakeTypeEntity.values.last ? 4 : 0,
+                        ),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() => _selectedMealType = t);
+                          },
+                          child: Container(
+                            height: 28,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: _selectedMealType == t
+                                  ? scheme.primary
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              _mealLabel(t),
+                              style: text.labelSmall?.copyWith(
+                                color: _selectedMealType == t
+                                    ? scheme.onPrimary
+                                    : palette.textStrong,
+                                fontWeight: _selectedMealType == t
+                                    ? FontWeight.w800
+                                    : FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+
+          // 分类胶囊横向筛选条（实底高对比，兼容自定义壁纸）
           SizedBox(
-            height: 38,
+            height: 36,
             child: ListView.separated(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               scrollDirection: Axis.horizontal,
@@ -323,241 +1378,81 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
                 return ChoiceChip(
                   label: Text(label),
                   selected: selected,
+                  showCheckmark: false,
+                  visualDensity: VisualDensity.compact,
                   onSelected: (_) {
                     HapticFeedback.selectionClick();
                     setState(() => _filterKey = key);
-                    _reload();
+                    _reload(refreshHistory: false);
                   },
-                  selectedColor: scheme.primary.withValues(alpha: 0.22),
+                  backgroundColor: palette.surface.withValues(alpha: 0.94),
+                  selectedColor: scheme.primary,
                   labelStyle: text.labelMedium?.copyWith(
-                    color: selected ? scheme.primary : palette.textStrong,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected ? scheme.onPrimary : palette.textStrong,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
                   ),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(11),
                   ),
-                  side: BorderSide(
-                    color: selected
-                        ? scheme.primary.withValues(alpha: 0.6)
-                        : Colors.transparent,
-                  ),
+                  side: BorderSide.none,
                 );
               },
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
 
           // 食物列表
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
-                : _items.isEmpty
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 32),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.restaurant_menu_rounded,
-                                size: 42,
-                                color: palette.textMuted.withValues(alpha: 0.5),
-                              ),
-                              const SizedBox(height: 10),
-                              Text(
-                                _filterKey == 'favorite'
-                                    ? '还没有收藏常用食物，点列表右侧星标即可置顶'
-                                    : '没有找到匹配的条目，点下方按钮直接新增到你的食物库',
-                                textAlign: TextAlign.center,
-                                style: text.bodyMedium?.copyWith(color: palette.textMuted),
-                              ),
-                              const SizedBox(height: 14),
-                              FilledButton.icon(
-                                onPressed: () => _openAddOrEditFood(),
-                                icon: const Icon(Icons.add_rounded, size: 18),
-                                label: const Text('添加到食物库'),
-                              ),
-                            ],
-                          ),
-                        ),
-                      )
-                    : ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
-                        itemCount: _items.length,
-                        itemBuilder: (context, index) {
-                          final item = _items[index];
-                          final isFav = _favIds.contains(item.id);
-                          final primary = item.primaryServing;
-                          final showPerServing = item.isSupplement && primary != null;
-                          final displayKcal = showPerServing
-                              ? (item.kcal100 * primary.grams / 100.0).round()
-                              : item.kcal100.round();
-                          final displayUnit = showPerServing
-                              ? '/${primary.label}'
-                              : '/100${item.baseUnit}';
-
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: AppCard(
-                              borderRadius: 18,
-                              padding: EdgeInsets.zero,
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(18),
-                                onTap: () => _openLogFoodSheet(item),
-                                onLongPress: item.isUserCustom
-                                    ? () => _confirmDeleteCustom(item)
-                                    : null,
-                                child: Padding(
-                                  padding: const EdgeInsets.fromLTRB(14, 12, 10, 10),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      // 第一行：完整食物名（最多 2 行不被省略）+ 右侧热量
-                                      Row(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Expanded(
-                                            child: Text(
-                                              item.name,
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: text.titleSmall?.copyWith(
-                                                color: palette.textStrong,
-                                                fontWeight: FontWeight.w700,
-                                                height: 1.3,
-                                              ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 10),
-                                          Column(
-                                            crossAxisAlignment: CrossAxisAlignment.end,
-                                            children: [
-                                              Text(
-                                                '$displayKcal 千卡',
-                                                style: text.titleSmall?.copyWith(
-                                                  color: scheme.primary,
-                                                  fontWeight: FontWeight.w800,
-                                                ),
-                                              ),
-                                              Text(
-                                                displayUnit,
-                                                style: text.labelSmall?.copyWith(
-                                                  color: palette.textMuted,
-                                                  fontSize: 10,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 6),
-                                      // 第二行：分类标签 + 营养素/微量元素摘要 + 紧凑收藏/编辑按钮
-                                      Row(
-                                        children: [
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 6,
-                                              vertical: 2,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: item.isSupplement
-                                                  ? palette.fatColor.withValues(alpha: 0.16)
-                                                  : (item.isUserCustom
-                                                      ? scheme.primary.withValues(alpha: 0.16)
-                                                      : palette.surfaceMuted),
-                                              borderRadius: BorderRadius.circular(6),
-                                            ),
-                                            child: Text(
-                                              item.isUserCustom
-                                                  ? (item.isSupplement ? '自建补给' : '自建')
-                                                  : item.category,
-                                              style: text.labelSmall?.copyWith(
-                                                color: item.isSupplement
-                                                    ? palette.fatColor
-                                                    : (item.isUserCustom
-                                                        ? scheme.primary
-                                                        : palette.textMuted),
-                                                fontSize: 10,
-                                              ),
-                                            ),
-                                          ),
-                                          if (item.timingTag != null &&
-                                              item.timingTag!.isNotEmpty) ...[
-                                            const SizedBox(width: 4),
-                                            Container(
-                                              padding: const EdgeInsets.symmetric(
-                                                horizontal: 5,
-                                                vertical: 2,
-                                              ),
-                                              decoration: BoxDecoration(
-                                                color: scheme.primary.withValues(alpha: 0.14),
-                                                borderRadius: BorderRadius.circular(6),
-                                              ),
-                                              child: Text(
-                                                item.timingTag!,
-                                                style: text.labelSmall?.copyWith(
-                                                  color: scheme.primary,
-                                                  fontSize: 10,
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                          const SizedBox(width: 8),
-                                          Expanded(
-                                            child: Text(
-                                              item.micronutrients.isNotEmpty
-                                                  ? item.micronutrients.entries
-                                                      .take(3)
-                                                      .map((e) => '${e.key} ${e.value}')
-                                                      .join(' · ')
-                                                  : '蛋 ${item.protein100.toStringAsFixed(1)}g · 碳 ${item.carbs100.toStringAsFixed(1)}g · 脂 ${item.fat100.toStringAsFixed(1)}g',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: text.bodySmall?.copyWith(
-                                                color: palette.textMuted,
-                                                fontSize: 11.5,
-                                              ),
-                                            ),
-                                          ),
-                                          InkWell(
-                                            borderRadius: BorderRadius.circular(8),
-                                            onTap: () => _toggleFav(item),
-                                            child: Padding(
-                                              padding: const EdgeInsets.all(4),
-                                              child: Icon(
-                                                isFav
-                                                    ? Icons.star_rounded
-                                                    : Icons.star_outline_rounded,
-                                                size: 19,
-                                                color: isFav
-                                                    ? palette.fatColor
-                                                    : palette.textMuted.withValues(alpha: 0.6),
-                                              ),
-                                            ),
-                                          ),
-                                          if (item.isUserCustom)
-                                            InkWell(
-                                              borderRadius: BorderRadius.circular(8),
-                                              onTap: () => _openAddOrEditFood(editing: item),
-                                              child: Padding(
-                                                padding: const EdgeInsets.all(4),
-                                                child: Icon(
-                                                  Icons.edit_outlined,
-                                                  size: 18,
-                                                  color: palette.textMuted,
-                                                ),
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                    ],
+                : (_filterKey == 'common' && _searchCtrl.text.trim().isEmpty)
+                    ? _buildCommonLayerBody(palette, scheme, text)
+                    : _items.isEmpty
+                        ? Center(
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 32),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.restaurant_menu_rounded,
+                                    size: 42,
+                                    color: palette.textMuted
+                                        .withValues(alpha: 0.5),
                                   ),
-                                ),
+                                  const SizedBox(height: 10),
+                                  Text(
+                                    '没有找到匹配的条目，点下方按钮直接新增到你的食物库',
+                                    textAlign: TextAlign.center,
+                                    style: text.bodyMedium
+                                        ?.copyWith(color: palette.textMuted),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  FilledButton.icon(
+                                    onPressed: () => _openAddOrEditFood(),
+                                    icon: const Icon(Icons.add_rounded,
+                                        size: 18),
+                                    label: const Text('添加到食物库'),
+                                  ),
+                                ],
                               ),
                             ),
-                          );
-                        },
-                      ),
+                          )
+                        : (_filterKey == 'custom' &&
+                                _searchCtrl.text.trim().isEmpty)
+                            ? _buildCustomListBody(palette, scheme, text)
+                            : ListView.builder(
+                                padding:
+                                    const EdgeInsets.fromLTRB(16, 0, 16, 28),
+                                itemCount: _items.length,
+                                itemBuilder: (context, index) => _buildFoodCard(
+                                  _items[index],
+                                  palette,
+                                  scheme,
+                                  text,
+                                ),
+                              ),
           ),
         ],
       ),
@@ -565,16 +1460,18 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
   }
 }
 
-/// 选择食物库食物/补给品并快速记入今日餐食面板
+/// 选择食物库食物/补给品并精细调节份量记入餐食面板
 class _LogLibraryFoodSheet extends StatefulWidget {
   final FoodLibraryItem item;
   final DateTime day;
   final IntakeTypeEntity initialMealType;
+  final bool avoidNameFallback;
 
   const _LogLibraryFoodSheet({
     required this.item,
     required this.day,
     required this.initialMealType,
+    this.avoidNameFallback = false,
   });
 
   @override
@@ -582,7 +1479,9 @@ class _LogLibraryFoodSheet extends StatefulWidget {
 }
 
 class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
-  static const _gramPresets = [50, 100, 150, 200, 300];
+  static const _gramPresets = [50, 100, 150, 200, 250, 300];
+  static final _servingLabelPattern = RegExp(r'^(\d+(?:\.\d+)?)\s*(.*)$');
+
   late IntakeTypeEntity _mealType;
   late double _grams;
   late final TextEditingController _ctrl;
@@ -590,30 +1489,53 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
   bool _userEdited = false;
   String? _lastPortionHint;
 
+  static String _fmtNum(double v) {
+    if ((v - v.roundToDouble()).abs() < 0.005) return v.round().toString();
+    return v.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+  }
+
+  /// 将主份量标签（如 `1勺`、`2片`、`1粒`）按倍率 [mult] 正确缩放，修复 `2片 × 2` 变成 `22片` 的问题。
+  static String _scaledServingLabel(
+    FoodServingOption primary,
+    double mult,
+    String baseUnit,
+  ) {
+    final g = primary.grams * mult;
+    final gText = '${_fmtNum(g)}$baseUnit';
+    final m = _servingLabelPattern.firstMatch(primary.label.trim());
+    if (m != null) {
+      final baseQty = double.tryParse(m.group(1)!) ?? 1.0;
+      final unitName = m.group(2)!.trim();
+      final totalQty = baseQty * mult;
+      if (unitName.isNotEmpty) {
+        return '${_fmtNum(totalQty)}$unitName ($gText)';
+      }
+    }
+    return '${_fmtNum(mult)}份 ($gText)';
+  }
+
   @override
   void initState() {
     super.initState();
     _mealType = widget.initialMealType;
     _grams = widget.item.servingGrams ?? 100.0;
-    _ctrl = TextEditingController(
-      text: _grams == _grams.roundToDouble()
-          ? _grams.round().toString()
-          : _grams.toStringAsFixed(1),
-    );
+    _ctrl = TextEditingController(text: _fmtNum(_grams));
     _restoreLastPortion();
   }
 
   Future<void> _restoreLastPortion() async {
     final rec = await LastPortionStore.load(
       LastPortionStore.keyForLibraryItem(widget.item),
-      fallbackNameKey: LastPortionStore.nameKeyForLibraryItem(widget.item),
+      fallbackNameKey: widget.avoidNameFallback
+          ? null
+          : LastPortionStore.nameKeyForLibraryItem(widget.item),
     );
     if (!mounted || rec == null || _userEdited) return;
     if (rec.unit == widget.item.baseUnit && rec.amount > 0) {
       setState(() {
         _grams = rec.amount;
-        _ctrl.text = rec.formattedAmount;
-        _lastPortionHint = '已预填上次份量 ${rec.formattedAmount}${rec.unit}';
+        _ctrl.text = _fmtNum(rec.amount);
+        _lastPortionHint = '已预填上次份量 ${_fmtNum(rec.amount)}${rec.unit}';
       });
     }
   }
@@ -639,7 +1561,7 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
     await locator<MealDetailBloc>().addIntake(
       context,
       widget.item.baseUnit,
-      _grams.toStringAsFixed(1),
+      _fmtNum(_grams),
       _mealType,
       widget.item.toMealEntity(),
       widget.day,
@@ -648,7 +1570,7 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
     reloadDiaryAndTrends();
 
     if (!mounted) return;
-    Navigator.of(context).pop();
+    Navigator.of(context).pop(true);
   }
 
   @override
@@ -665,6 +1587,10 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
     final carbs = widget.item.carbs100 * ratio;
     final fat = widget.item.fat100 * ratio;
     final scaledMicros = widget.item.scaledMicronutrients(_grams);
+
+    final primary = widget.item.primaryServing;
+    final isSmallSupplement =
+        widget.item.isSupplement && primary != null && primary.grams < 20.0;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -687,8 +1613,11 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                       Text(widget.item.name, style: text.titleMedium),
                       const SizedBox(height: 2),
                       Text(
-                        '每 100$unit：${widget.item.kcal100.round()} 千卡 · 蛋 ${widget.item.protein100.toStringAsFixed(1)}g · 碳 ${widget.item.carbs100.toStringAsFixed(1)}g · 脂 ${widget.item.fat100.toStringAsFixed(1)}g',
-                        style: text.labelSmall?.copyWith(color: palette.textMuted),
+                        isSmallSupplement
+                            ? '每 ${primary.label} (${_fmtNum(primary.grams)}$unit)：${(widget.item.kcal100 * primary.grams / 100.0).round()} 千卡'
+                            : '每 100$unit：${widget.item.kcal100.round()} 千卡 · 蛋 ${widget.item.protein100.toStringAsFixed(1)}g · 碳 ${widget.item.carbs100.toStringAsFixed(1)}g · 脂 ${widget.item.fat100.toStringAsFixed(1)}g',
+                        style:
+                            text.labelSmall?.copyWith(color: palette.textMuted),
                       ),
                       if (_lastPortionHint != null) ...[
                         const SizedBox(height: 5),
@@ -752,8 +1681,10 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                           child: Text(
                             _mealLabel(t),
                             style: text.labelLarge?.copyWith(
-                              color: selected ? scheme.primary : palette.textMuted,
-                              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                              color:
+                                  selected ? scheme.primary : palette.textMuted,
+                              fontWeight:
+                                  selected ? FontWeight.w700 : FontWeight.w500,
                             ),
                           ),
                         ),
@@ -765,34 +1696,27 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
             ),
             const SizedBox(height: 12),
 
-            // 份数倍率（如 0.5粒/1粒/1.5粒/2粒/3粒）+ 多组自定义份量 + 常规克数快捷胶囊
+            // 份数倍率 + 多组自定义份量 + （仅常规食物显示）克数快捷胶囊
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
-                if (widget.item.primaryServing case final primary?)
+                if (primary != null)
                   for (final mult in const [0.5, 1.0, 1.5, 2.0, 3.0]) ...[
                     Builder(
                       builder: (context) {
                         final g = primary.grams * mult;
-                        final unitName = primary.label.replaceFirst(RegExp(r'^1(?:\.0)?'), '');
-                        final multText = mult == mult.roundToDouble()
-                            ? mult.round().toString()
-                            : mult.toStringAsFixed(1);
-                        final chipLabel = unitName.isNotEmpty
-                            ? '$multText$unitName (${g == g.roundToDouble() ? g.round() : g.toStringAsFixed(1)}$unit)'
-                            : '$multText份';
+                        final chipLabel =
+                            _scaledServingLabel(primary, mult, unit);
                         return ChoiceChip(
                           label: Text(chipLabel),
-                          selected: (_grams - g).abs() < 0.05,
+                          selected: (_grams - g).abs() < 0.01,
                           onSelected: (_) {
                             HapticFeedback.selectionClick();
                             setState(() {
                               _userEdited = true;
                               _grams = g;
-                              _ctrl.text = g == g.roundToDouble()
-                                  ? g.round().toString()
-                                  : g.toStringAsFixed(1);
+                              _ctrl.text = _fmtNum(g);
                             });
                           },
                         );
@@ -801,32 +1725,31 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                   ],
                 for (final s in widget.item.servings.skip(1))
                   ChoiceChip(
-                    label: Text('${s.label} (${s.grams == s.grams.roundToDouble() ? s.grams.round() : s.grams.toStringAsFixed(1)}$unit)'),
-                    selected: (_grams - s.grams).abs() < 0.05,
+                    label: Text('${s.label} (${_fmtNum(s.grams)}$unit)'),
+                    selected: (_grams - s.grams).abs() < 0.01,
                     onSelected: (_) {
                       HapticFeedback.selectionClick();
                       setState(() {
                         _userEdited = true;
                         _grams = s.grams;
-                        _ctrl.text = s.grams == s.grams.roundToDouble()
-                            ? s.grams.round().toString()
-                            : s.grams.toStringAsFixed(1);
+                        _ctrl.text = _fmtNum(s.grams);
                       });
                     },
                   ),
-                for (final g in _gramPresets)
-                  ChoiceChip(
-                    label: Text('$g$unit'),
-                    selected: (_grams - g).abs() < 0.05,
-                    onSelected: (_) {
-                      HapticFeedback.selectionClick();
-                      setState(() {
-                        _userEdited = true;
-                        _grams = g.toDouble();
-                        _ctrl.text = '$g';
-                      });
-                    },
-                  ),
+                if (!isSmallSupplement)
+                  for (final g in _gramPresets)
+                    ChoiceChip(
+                      label: Text('$g$unit'),
+                      selected: (_grams - g).abs() < 0.05,
+                      onSelected: (_) {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          _userEdited = true;
+                          _grams = g.toDouble();
+                          _ctrl.text = '$g';
+                        });
+                      },
+                    ),
               ],
             ),
             const SizedBox(height: 12),
@@ -838,14 +1761,20 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                   flex: 4,
                   child: TextField(
                     controller: _ctrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
                     inputFormatters: [
-                      FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,1}')),
+                      FilteringTextInputFormatter.allow(
+                        RegExp(r'^\d*\.?\d{0,2}'),
+                      ),
                     ],
                     onChanged: (v) {
                       final parsed = double.tryParse(v);
                       if (parsed != null && parsed > 0 && parsed <= 5000) {
-                        setState(() => _grams = parsed);
+                        setState(() {
+                          _userEdited = true;
+                          _grams = parsed;
+                        });
                       }
                     },
                     decoration: InputDecoration(
@@ -864,9 +1793,13 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                 Expanded(
                   flex: 6,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
                     decoration: BoxDecoration(
-                      color: scheme.primary.withValues(alpha: isDark ? 0.16 : 0.10),
+                      color:
+                          scheme.primary.withValues(alpha: isDark ? 0.16 : 0.10),
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: Column(
@@ -898,7 +1831,8 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
               const SizedBox(height: 10),
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                 decoration: BoxDecoration(
                   color: palette.surfaceMuted,
                   borderRadius: BorderRadius.circular(12),
@@ -932,10 +1866,434 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                 ),
                 child: Text(
                   '记入${_mealLabel(_mealType)} · $kcal 千卡',
-                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 15,
+                  ),
                 ),
               ),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 同名自建食物整理面板：支持逐条改名区分、保留一条合并其余（自动继承收藏与日用绑定）或仅删单条。
+class _DuplicateCustomFoodsSheet extends StatefulWidget {
+  final Map<String, int> useCounts;
+  final List<SupplyItem> supplies;
+  final Future<void> Function() onChanged;
+
+  const _DuplicateCustomFoodsSheet({
+    required this.useCounts,
+    required this.supplies,
+    required this.onChanged,
+  });
+
+  @override
+  State<_DuplicateCustomFoodsSheet> createState() =>
+      _DuplicateCustomFoodsSheetState();
+}
+
+class _DuplicateCustomFoodsSheetState
+    extends State<_DuplicateCustomFoodsSheet> {
+  Map<String, List<FoodLibraryItem>> _groups = const {};
+  Set<String> _favIds = const {};
+  bool _loading = true;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final results = await Future.wait([
+      CnFoodDataSource.instance.findDuplicateCustomNameGroups(),
+      CnFoodDataSource.instance.getFavoriteIds(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _groups = results[0] as Map<String, List<FoodLibraryItem>>;
+      _favIds = results[1] as Set<String>;
+      _loading = false;
+    });
+  }
+
+  static String _fmtNum(double v) {
+    if ((v - v.roundToDouble()).abs() < 0.005) return v.round().toString();
+    return v.toStringAsFixed(1).replaceFirst(RegExp(r'\.?0+$'), '');
+  }
+
+  String _summaryOf(FoodLibraryItem item) {
+    final parts = <String>[];
+    final b = item.brand?.trim();
+    if (b != null && b.isNotEmpty) parts.add('品牌:$b');
+    parts.add('${item.kcal100.round()}千卡/100${item.baseUnit}');
+    final p = item.primaryServing;
+    if (p != null && p.grams > 0) {
+      parts.add('份量:${p.label}(${_fmtNum(p.grams)}${item.baseUnit})');
+    }
+    if (item.micronutrients.isNotEmpty) {
+      parts.add(
+        item.micronutrients.entries
+            .take(2)
+            .map((e) => '${e.key} ${e.value}')
+            .join(' · '),
+      );
+    } else {
+      parts.add(
+        '蛋${_fmtNum(item.protein100)} 碳${_fmtNum(item.carbs100)} 脂${_fmtNum(item.fat100)}',
+      );
+    }
+    return parts.join(' · ');
+  }
+
+  Future<void> _renameItem(FoodLibraryItem item) async {
+    if (_busy) return;
+    final suggested = await CnFoodDataSource.instance.suggestUniqueCustomName(
+      item.name,
+      brand: item.brand,
+      servingLabel: item.primaryServing?.label,
+      excludeId: item.id,
+    );
+    if (!mounted) return;
+    final ctrl = TextEditingController(text: suggested);
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('改名区分'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '新名称',
+            hintText: '如 钙片（迪巧） / 鸡胸肉（山姆）',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('保存名称'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (newName == null || newName.isEmpty || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await CnFoodDataSource.instance.renameCustomFood(item.id, newName);
+      await widget.onChanged();
+      await _load();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _keepAndMerge(
+    FoodLibraryItem keep,
+    List<FoodLibraryItem> group,
+  ) async {
+    if (_busy) return;
+    final removeIds = [
+      for (final other in group)
+        if (other.id != keep.id) other.id,
+    ];
+    if (removeIds.isEmpty) return;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('保留此条并合并其余'),
+        content: Text(
+          '将保留「${keep.name}」（${_summaryOf(keep)}），并删除同组其余 ${removeIds.length} 条重复项。\n\n原收藏标记与日用库绑定会自动迁移到保留项。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认合并'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final remapped = await SuppliesRepository().remapLinkedFoodId(
+        fromFoodIds: removeIds,
+        toFoodId: keep.id,
+      );
+      final removed = await CnFoodDataSource.instance.mergeDuplicateCustomFood(
+        keepId: keep.id,
+        removeIds: removeIds,
+      );
+      for (final rid in removeIds) {
+        await LastPortionStore.deleteByCode(rid);
+      }
+      await widget.onChanged();
+      await _load();
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            '已合并去重 $removed 条「${keep.name}」${remapped > 0 ? '，并自动保留 $remapped 项日用绑定' : ''}',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _deleteSingle(FoodLibraryItem item) async {
+    if (_busy) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('仅删除这一条'),
+        content: Text(
+          '确定仅删除「${item.name}」（${_summaryOf(item)}）吗？其余同名条目会保留。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('仅删此条'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await CnFoodDataSource.instance.deleteCustomFood(item.id);
+      await LastPortionStore.deleteByCode(item.id);
+      await widget.onChanged();
+      await _load();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = isDark ? AppPalette.dark : AppPalette.light;
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.82,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('同名自建整理', style: text.titleMedium),
+                      const SizedBox(height: 2),
+                      Text(
+                        '改名加上品牌/规格区分，或保留一条并自动合并收藏与日用绑定',
+                        style: text.labelSmall?.copyWith(
+                          color: palette.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('完成'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_groups.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 28),
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.check_circle_outline_rounded,
+                        size: 40,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '已全部整理完成，目前没有同名自建条目',
+                        style: text.bodyMedium?.copyWith(
+                          color: palette.textStrong,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final entry in _groups.entries) ...[
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6, bottom: 6),
+                        child: Text(
+                          '「${entry.value.first.name}」· 共 ${entry.value.length} 条',
+                          style: text.labelLarge?.copyWith(
+                            color: palette.textStrong,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      for (final item in entry.value)
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.all(11),
+                          decoration: BoxDecoration(
+                            color: palette.surfaceMuted,
+                            borderRadius: BorderRadius.circular(13),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      _summaryOf(item),
+                                      style: text.bodySmall?.copyWith(
+                                        color: palette.textStrong,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  if (_favIds.contains(item.id)) ...[
+                                    const SizedBox(width: 4),
+                                    Icon(
+                                      Icons.star_rounded,
+                                      size: 15,
+                                      color: palette.fatColor,
+                                    ),
+                                  ],
+                                  if ((widget.useCounts[item.id] ?? 0) > 0) ...[
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '近30天×${widget.useCounts[item.id]}',
+                                      style: text.labelSmall?.copyWith(
+                                        color: scheme.primary,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              if (widget.supplies.any(
+                                (s) => s.linkedFoodId?.trim() == item.id,
+                              )) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  '已绑定日用：${widget.supplies.where((s) => s.linkedFoodId?.trim() == item.id).map((s) => s.name).join('、')}',
+                                  style: text.labelSmall?.copyWith(
+                                    color: scheme.primary,
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: [
+                                  OutlinedButton.icon(
+                                    onPressed: _busy
+                                        ? null
+                                        : () => _renameItem(item),
+                                    icon: const Icon(
+                                      Icons.drive_file_rename_outline_rounded,
+                                      size: 15,
+                                    ),
+                                    label: const Text('改名区分'),
+                                    style: OutlinedButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                    ),
+                                  ),
+                                  FilledButton.tonalIcon(
+                                    onPressed: _busy
+                                        ? null
+                                        : () => _keepAndMerge(
+                                              item,
+                                              entry.value,
+                                            ),
+                                    icon: const Icon(
+                                      Icons.merge_type_rounded,
+                                      size: 15,
+                                    ),
+                                    label: const Text('保留此条并合并'),
+                                    style: FilledButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: _busy
+                                        ? null
+                                        : () => _deleteSingle(item),
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      foregroundColor: scheme.error,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                      ),
+                                    ),
+                                    child: const Text('仅删此条'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
           ],
         ),
       ),

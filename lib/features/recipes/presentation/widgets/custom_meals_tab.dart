@@ -132,7 +132,7 @@ class CustomMealsTab extends StatelessWidget {
                             ),
                           IconButton(
                             icon: Icon(Icons.delete_outline_rounded, color: palette.textMuted),
-                            onPressed: () => _confirmDelete(context, meal),
+                            onPressed: () => _confirmDelete(context, meal, index),
                           ),
                         ],
                       ),
@@ -163,7 +163,11 @@ class CustomMealsTab extends StatelessWidget {
     bloc.add(LoadCustomMealsEvent());
   }
 
-  Future<void> _confirmDelete(BuildContext context, MealEntity meal) async {
+  Future<void> _confirmDelete(
+    BuildContext context,
+    MealEntity meal,
+    int index,
+  ) async {
     final bloc = context.read<CustomMealsBloc>();
     final confirmed = await showDialog<bool>(
       context: context,
@@ -183,7 +187,12 @@ class CustomMealsTab extends StatelessWidget {
       ),
     );
     if (confirmed == true) {
-      bloc.add(DeleteCustomMealEvent(meal.code ?? meal.name ?? ''));
+      bloc.add(
+        DeleteCustomMealEvent(
+          meal.code ?? meal.name ?? '',
+          itemIndex: index,
+        ),
+      );
     }
   }
 

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
@@ -128,6 +129,22 @@ class FoodLibraryItem {
     this.isCurated = false,
     this.isSupplement = false,
   });
+
+  bool get isBrandItem =>
+      !isUserCustom &&
+      !isSupplement &&
+      (id.startsWith('kfc_') || (brand != null && brand!.trim().isNotEmpty));
+
+  /// 食物来源短标签（用于食物库列表卡片区分标准库 / 品牌 / 自建 / 补剂）。
+  String get sourceBadgeLabel {
+    if (isUserCustom) return '自建';
+    if (isSupplement) return '补剂';
+    if (isBrandItem) {
+      final b = brand?.trim();
+      return (b != null && b.isNotEmpty) ? b : '品牌';
+    }
+    return '标准库';
+  }
 
   bool get hasAnyMicronutrient =>
       fiber100 != null ||
@@ -406,6 +423,7 @@ class CnFoodDataSource {
   static const _assetPath = 'assets/food/cn_food_db.json';
   static const _customBoxName = 'CustomFoodLibraryBox';
   static const _favBoxName = 'FoodLibraryFavoritesBox';
+  static const _prefSortInitialKey = '__pref_custom_sort_initial__';
 
   /// 开箱即用的高频运动补给品预设
   static const List<FoodLibraryItem> builtInSupplements = [
@@ -975,13 +993,31 @@ class CnFoodDataSource {
       final box = await _openFavBox();
       final ids = <String>{};
       for (final key in box.keys) {
-        if (box.get(key) == true) ids.add(key.toString());
+        final k = key.toString();
+        if (k == _prefSortInitialKey) continue;
+        if (box.get(key) == true) ids.add(k);
       }
       _favIdsCache = ids;
       return ids;
     } catch (_) {
       return const {};
     }
+  }
+
+  Future<bool> getCustomSortByInitial() async {
+    try {
+      final box = await _openFavBox();
+      return box.get(_prefSortInitialKey) == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> setCustomSortByInitial(bool value) async {
+    try {
+      final box = await _openFavBox();
+      await box.put(_prefSortInitialKey, value);
+    } catch (_) {}
   }
 
   Future<bool> toggleFavorite(String id) async {
@@ -997,14 +1033,31 @@ class CnFoodDataSource {
     return next;
   }
 
-  /// 批量覆盖/恢复食物库收藏 ID 集合（用于云端同步与全量备份恢复）。
+  /// 批量覆盖/恢复食物库收藏 ID 集合（用于云端同步与全量备份恢复），保留排序偏好键。
   Future<void> setFavoriteIds(Set<String> ids) async {
     final box = await _openFavBox();
+    final keepSortInitial = box.get(_prefSortInitialKey) == true;
     await box.clear();
     if (ids.isNotEmpty) {
       await box.putAll({for (final id in ids) id: true});
     }
+    if (keepSortInitial) {
+      await box.put(_prefSortInitialKey, true);
+    }
     _favIdsCache = Set<String>.from(ids);
+  }
+
+  /// 标准化食物名称，用于同名检测与分组（去除首尾空白、折叠内部空格、忽略英文字母大小写）。
+  static String normalizeFoodName(String name) =>
+      name.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+
+  @visibleForTesting
+  void resetForTest({Box<String>? customBox, Box<bool>? favBox}) {
+    _customBox = customBox;
+    _favBox = favBox;
+    _customCache = null;
+    _customEntryCache = null;
+    _favIdsCache = null;
   }
 
   Future<List<FoodLibraryItem>> getCustomFoods() async {
@@ -1012,13 +1065,17 @@ class CnFoodDataSource {
     try {
       final box = await _openCustomBox();
       final items = <FoodLibraryItem>[];
-      for (final raw in box.values) {
-        final decoded = jsonDecode(raw);
-        if (decoded is Map<String, dynamic>) {
-          final item = FoodLibraryItem.fromCustomMap(decoded);
-          if (item.id.isNotEmpty && item.name.isNotEmpty) {
-            items.add(item);
+      for (final entry in box.toMap().entries) {
+        try {
+          final decoded = jsonDecode(entry.value);
+          if (decoded is Map<String, dynamic>) {
+            final item = FoodLibraryItem.fromCustomMap(decoded);
+            if (item.id.isNotEmpty && item.name.isNotEmpty) {
+              items.add(item);
+            }
           }
+        } catch (_) {
+          // 单条损坏数据跳过，避免整库无法读取
         }
       }
       _customCache = items.reversed.toList();
@@ -1042,11 +1099,151 @@ class CnFoodDataSource {
     _customEntryCache = null;
   }
 
+  /// 严格按唯一 ID 删除单条自建食物（绝不按名称误删同名条目），并同步清理该 ID 的收藏标记。
   Future<void> deleteCustomFood(String id) async {
+    final trimmed = id.trim();
+    if (trimmed.isEmpty) return;
     final box = await _openCustomBox();
-    await box.delete(id);
+    if (box.containsKey(trimmed)) {
+      await box.delete(trimmed);
+    } else {
+      // 兼容极少数历史键与载荷 id 不一致的记录：仅删除匹配该 id 的单条记录
+      for (final entry in box.toMap().entries) {
+        try {
+          final decoded = jsonDecode(entry.value);
+          if (decoded is Map<String, dynamic> &&
+              (decoded['id'] ?? '').toString() == trimmed) {
+            await box.delete(entry.key);
+            break;
+          }
+        } catch (_) {}
+      }
+    }
+    try {
+      final favBox = await _openFavBox();
+      if (favBox.containsKey(trimmed)) {
+        await favBox.delete(trimmed);
+      }
+      _favIdsCache = null;
+    } catch (_) {}
     _customCache = null;
     _customEntryCache = null;
+  }
+
+  /// 查找自建食物库中与 [name] 标准化同名的条目（可通过 [excludeId] 排除正在编辑的条目自身）。
+  Future<List<FoodLibraryItem>> findCustomFoodsByName(
+    String name, {
+    String? excludeId,
+  }) async {
+    final key = normalizeFoodName(name);
+    if (key.isEmpty) return const [];
+    final customs = await getCustomFoods();
+    return customs
+        .where(
+          (item) =>
+              item.id != excludeId && normalizeFoodName(item.name) == key,
+        )
+        .toList(growable: false);
+  }
+
+  /// 返回所有存在 2 条及以上同名自建食物的分组（key 为标准化名称）。
+  Future<Map<String, List<FoodLibraryItem>>> findDuplicateCustomNameGroups() async {
+    final customs = await getCustomFoods();
+    final grouped = <String, List<FoodLibraryItem>>{};
+    for (final item in customs) {
+      final key = normalizeFoodName(item.name);
+      if (key.isEmpty) continue;
+      (grouped[key] ??= <FoodLibraryItem>[]).add(item);
+    }
+    grouped.removeWhere((_, list) => list.length < 2);
+    return grouped;
+  }
+
+  /// 基于品牌、主份量或序号自动生成不与现有自建食物重名的推荐名称。
+  Future<String> suggestUniqueCustomName(
+    String baseName, {
+    String? brand,
+    String? servingLabel,
+    String? excludeId,
+  }) async {
+    final trimmed = baseName.trim();
+    if (trimmed.isEmpty) return trimmed;
+    final customs = await getCustomFoods();
+    final used = <String>{
+      for (final item in customs)
+        if (item.id != excludeId) normalizeFoodName(item.name),
+    };
+    if (!used.contains(normalizeFoodName(trimmed))) return trimmed;
+
+    final cleanBrand = brand?.trim() ?? '';
+    if (cleanBrand.isNotEmpty &&
+        !trimmed.toLowerCase().contains(cleanBrand.toLowerCase())) {
+      final candidate = '$trimmed（$cleanBrand）';
+      if (!used.contains(normalizeFoodName(candidate))) return candidate;
+    }
+
+    final cleanServing = servingLabel?.trim() ?? '';
+    if (cleanServing.isNotEmpty &&
+        cleanServing != '1份' &&
+        !trimmed.toLowerCase().contains(cleanServing.toLowerCase())) {
+      final candidate = '$trimmed（$cleanServing）';
+      if (!used.contains(normalizeFoodName(candidate))) return candidate;
+    }
+
+    for (var n = 2; n <= 99; n++) {
+      final candidate = '$trimmed（$n）';
+      if (!used.contains(normalizeFoodName(candidate))) return candidate;
+    }
+    return '$trimmed（新）';
+  }
+
+  /// 合并同名自建条目：保留 [keepId]，继承被删条目的收藏标记，并仅删除 [removeIds]。
+  Future<int> mergeDuplicateCustomFood({
+    required String keepId,
+    required Iterable<String> removeIds,
+  }) async {
+    final targetKeep = keepId.trim();
+    if (targetKeep.isEmpty) return 0;
+    final customs = await getCustomFoods();
+    final keepExists = customs.any((item) => item.id == targetKeep);
+    if (!keepExists) return 0;
+
+    final toRemove = <String>{
+      for (final id in removeIds)
+        if (id.trim().isNotEmpty && id.trim() != targetKeep) id.trim(),
+    };
+    if (toRemove.isEmpty) return 0;
+
+    final favs = await getFavoriteIds();
+    final shouldKeepFav =
+        favs.contains(targetKeep) || toRemove.any(favs.contains);
+    if (shouldKeepFav && !favs.contains(targetKeep)) {
+      await toggleFavorite(targetKeep);
+    }
+
+    var removed = 0;
+    for (final rid in toRemove) {
+      await deleteCustomFood(rid);
+      removed++;
+    }
+    return removed;
+  }
+
+  /// 仅修改指定自建食物的名称（保留原 ID、营养素数据、收藏与日用绑定，不触碰其他字段）。
+  Future<bool> renameCustomFood(String id, String newName) async {
+    final trimmedId = id.trim();
+    final trimmedName = newName.trim();
+    if (trimmedId.isEmpty || trimmedName.isEmpty) return false;
+    final box = await _openCustomBox();
+    final raw = box.get(trimmedId);
+    if (raw == null) return false;
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map<String, dynamic>) return false;
+    decoded['n'] = trimmedName;
+    await box.put(trimmedId, jsonEncode(decoded));
+    _customCache = null;
+    _customEntryCache = null;
+    return true;
   }
 
   Future<List<_CnFoodEntry>> _loadFromAsset() async {
@@ -1179,7 +1376,132 @@ class CnFoodDataSource {
     };
   }
 
-  /// 食物库页面检索与分类浏览：常用收藏 & 自建食物优先置顶。
+  /// 个人饮食频次缓存（由食物库/记餐侧注入），用于搜索排序「匹配度 × 使用频次」。
+  Map<String, int> _usageCountsById = const {};
+  Map<String, int> _usageCountsByName = const {};
+
+  void updateUsageCounts({
+    required Map<String, int> byId,
+    required Map<String, int> byName,
+  }) {
+    _usageCountsById = byId;
+    _usageCountsByName = byName;
+  }
+
+  int _usageBoost(FoodLibraryItem item) {
+    final byId = _usageCountsById[item.id] ?? 0;
+    final byName = _usageCountsByName[item.name.trim().toLowerCase()] ?? 0;
+    final count = byId > byName ? byId : byName;
+    if (count <= 0) return 0;
+    return (count * 4).clamp(0, 22);
+  }
+
+  /// 根据近期饮食记录解析「常用层」三组食物：
+  /// - `favorites`: 手动收藏（用于顶部紧凑横滑条）
+  /// - `recent`: 最近用过（按最新时间倒序，最多 [recentLimit] 条）
+  /// - `frequent`: 高频常吃（自动去重，剔除已在 `recent` 展示的条目，避免同屏大面积重复）
+  /// - `useCounts`: 每条食物近 30 天使用次数（用于卡片轻量角标）
+  Future<
+      ({
+        List<FoodLibraryItem> recent,
+        List<FoodLibraryItem> frequent,
+        List<FoodLibraryItem> favorites,
+        Map<String, int> useCounts,
+      })> buildCommonLayer(
+    List<({String? code, String name, DateTime at})> history, {
+    int recentLimit = 8,
+    int frequentLimit = 12,
+  }) async {
+    final customEntries = await _getCustomEntries();
+    final assets = await _ensureAssetLoaded();
+    final favs = await getFavoriteIds();
+
+    final byId = <String, FoodLibraryItem>{};
+    final byName = <String, FoodLibraryItem>{};
+    void indexItem(FoodLibraryItem item) {
+      if (item.id.isNotEmpty) byId.putIfAbsent(item.id, () => item);
+      final k = item.name.trim().toLowerCase();
+      if (k.isNotEmpty) byName.putIfAbsent(k, () => item);
+    }
+
+    for (final c in customEntries) {
+      indexItem(c.item);
+    }
+    for (final s in _builtInSupplementEntries) {
+      indexItem(s.item);
+    }
+    for (final f in _builtInFruitEntries) {
+      indexItem(f.item);
+    }
+    for (final a in assets) {
+      indexItem(a.item);
+    }
+
+    final countsById = <String, int>{};
+    final countsByName = <String, int>{};
+    final latestByItemId = <String, DateTime>{};
+    final countByItemId = <String, int>{};
+    final matchedItems = <String, FoodLibraryItem>{};
+
+    for (final h in history) {
+      final code = h.code?.trim();
+      final nameKey = h.name.trim().toLowerCase();
+      if (code != null && code.isNotEmpty) {
+        countsById[code] = (countsById[code] ?? 0) + 1;
+      }
+      if (nameKey.isNotEmpty) {
+        countsByName[nameKey] = (countsByName[nameKey] ?? 0) + 1;
+      }
+      final hit = (code != null && code.isNotEmpty ? byId[code] : null) ??
+          (nameKey.isNotEmpty ? byName[nameKey] : null);
+      if (hit == null) continue;
+      matchedItems[hit.id] = hit;
+      countByItemId[hit.id] = (countByItemId[hit.id] ?? 0) + 1;
+      final prev = latestByItemId[hit.id];
+      if (prev == null || h.at.isAfter(prev)) {
+        latestByItemId[hit.id] = h.at;
+      }
+    }
+
+    updateUsageCounts(byId: countsById, byName: countsByName);
+
+    final recentIds = latestByItemId.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final recent = recentIds
+        .take(recentLimit)
+        .map((e) => matchedItems[e.key]!)
+        .toList(growable: false);
+    final recentIdSet = {for (final item in recent) item.id};
+
+    final freqIds = countByItemId.entries.toList()
+      ..sort((a, b) {
+        final cmp = b.value.compareTo(a.value);
+        if (cmp != 0) return cmp;
+        final ta = latestByItemId[a.key] ?? DateTime(2000);
+        final tb = latestByItemId[b.key] ?? DateTime(2000);
+        return tb.compareTo(ta);
+      });
+    final frequent = freqIds
+        .where((e) => e.value >= 2 && !recentIdSet.contains(e.key))
+        .take(frequentLimit)
+        .map((e) => matchedItems[e.key]!)
+        .toList(growable: false);
+
+    final favorites = <FoodLibraryItem>[];
+    for (final id in favs) {
+      final item = byId[id];
+      if (item != null) favorites.add(item);
+    }
+
+    return (
+      recent: recent,
+      frequent: frequent,
+      favorites: favorites,
+      useCounts: countByItemId,
+    );
+  }
+
+  /// 食物库页面检索与分类浏览：搜索按「匹配度 + 个人使用频次」排序，自定义库不再越级抢标准库精确命中。
   Future<List<FoodLibraryItem>> browse({
     String query = '',
     String filterKey = 'all',
@@ -1255,10 +1577,13 @@ class CnFoodDataSource {
       var score = _scoreQueryEntry(entry, q, qUnits);
       if (score > 0) {
         final item = entry.item;
-        if (favs.contains(item.id)) score += 20;
-        if (item.isUserCustom) score += 30;
-        if (item.isSupplement) score += 15;
-        if (item.isCurated) score += 12;
+        // 匹配度为主，叠加个人使用频次加权（0~22）与轻量收藏/自建平局加权，
+        // 避免自建模糊条目越级抢跑标准库精确命中。
+        score += _usageBoost(item);
+        if (favs.contains(item.id)) score += 12;
+        if (item.isUserCustom) score += 6;
+        if (item.isSupplement) score += 8;
+        if (item.isCurated) score += 8;
         scored.add((item: item, score: score));
       }
     }
@@ -1320,21 +1645,21 @@ class CnFoodDataSource {
     for (final c in customEntries) {
       final score = _scoreQueryEntry(c, q, qUnits);
       if (score > 0) {
-        scored.add((meal: c.meal, score: score + 30));
+        scored.add((meal: c.meal, score: score + 6 + _usageBoost(c.item)));
       }
     }
 
     for (final s in _builtInSupplementEntries) {
       final score = _scoreQueryEntry(s, q, qUnits);
       if (score > 0) {
-        scored.add((meal: s.meal, score: score + 18));
+        scored.add((meal: s.meal, score: score + 10 + _usageBoost(s.item)));
       }
     }
 
     for (final f in _builtInFruitEntries) {
       final score = _scoreQueryEntry(f, q, qUnits);
       if (score > 0) {
-        scored.add((meal: f.meal, score: score + 18));
+        scored.add((meal: f.meal, score: score + 10 + _usageBoost(f.item)));
       }
     }
 
@@ -1344,7 +1669,8 @@ class CnFoodDataSource {
         final e = entries[candidateIds[i]];
         var score = _scoreQueryEntry(e, q, qUnits);
         if (score > 0) {
-          if (e.item.isCurated) score += 12;
+          if (e.item.isCurated) score += 8;
+          score += _usageBoost(e.item);
           scored.add((meal: e.meal, score: score));
         }
       }
@@ -1352,7 +1678,8 @@ class CnFoodDataSource {
       for (final e in entries) {
         var score = _scoreQueryEntry(e, q, qUnits);
         if (score > 0) {
-          if (e.item.isCurated) score += 12;
+          if (e.item.isCurated) score += 8;
+          score += _usageBoost(e.item);
           scored.add((meal: e.meal, score: score));
         }
       }

@@ -104,4 +104,37 @@ class LastPortionStore {
       return null;
     }
   }
+
+  /// 一次性加载全部食物的「上次份量」记录，供食物库列表零延迟展示默认份量与一键秒记。
+  static Future<Map<String, LastPortionRecord>> loadAll() async {
+    try {
+      final box = await _openBox();
+      final result = <String, LastPortionRecord>{};
+      for (final key in box.keys) {
+        final raw = box.get(key);
+        if (raw == null || raw.isEmpty) continue;
+        try {
+          final parsed = LastPortionRecord.fromMap(
+            jsonDecode(raw) as Map<String, dynamic>,
+          );
+          if (parsed.amount > 0) {
+            result[key.toString()] = parsed;
+          }
+        } catch (_) {}
+      }
+      return result;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// 仅删除指定食物唯一 ID（`code:$code`）的份量记忆，不影响同名其他食物。
+  static Future<void> deleteByCode(String code) async {
+    final trimmed = code.trim();
+    if (trimmed.isEmpty) return;
+    try {
+      final box = await _openBox();
+      await box.delete('code:$trimmed');
+    } catch (_) {}
+  }
 }

@@ -46,6 +46,9 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
   /// food (#1307). Left out where a test does not log a starred food.
   final ToggleFavouriteMealUsecase? _favourites;
 
+  /// 最近一次 `addIntake` 触发的日用库自动扣减明细，供食物库秒记等界面立即给出反馈。
+  List<SupplyCheckInResult> lastSupplyDeductions = const [];
+
   /// Takes a stored intake back out when the tracked-day update after it
   /// fails (#1461). Left out where a test never fails that update.
   final DeleteIntakeUsecase? _deleteIntakeUsecase;
@@ -229,15 +232,20 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
         fallbackNameKey: mealNameKey,
       ),
     );
+    lastSupplyDeductions = const [];
     final now = DateTime.now();
     final isToday =
         day.year == now.year && day.month == now.month && day.day == now.day;
     if (isToday) {
-      unawaited(_autoCheckInSuppliesForLoggedMeal(meal, quantity, unit));
+      lastSupplyDeductions = await _autoCheckInSuppliesForLoggedMeal(
+        meal,
+        quantity,
+        unit,
+      );
     }
   }
 
-  Future<void> _autoCheckInSuppliesForLoggedMeal(
+  Future<List<SupplyCheckInResult>> _autoCheckInSuppliesForLoggedMeal(
     MealEntity meal,
     double quantity,
     String unit,
@@ -251,23 +259,73 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
           final ratio = recipe.totalWeightG > 0
               ? (quantity / recipe.totalWeightG).clamp(0.1, 10.0)
               : 1.0;
+          final allResults = <SupplyCheckInResult>[];
           for (final ing in recipe.ingredients) {
-            await SuppliesRepository.autoCheckInForMeal(
+            final res = await SuppliesRepository.autoCheckInForMeal(
+              mealCode: ing.snapshotMeal.code,
               mealName: ing.snapshotMeal.name,
               amount: ing.amount * ratio,
               unit: ing.unit,
+              servingGrams: ing.snapshotMeal.servingQuantity,
+            );
+            allResults.addAll(res);
+          }
+          return allResults;
+        }
+      }
+      return await SuppliesRepository.autoCheckInForMeal(
+        mealCode: meal.code,
+        mealName: meal.name,
+        amount: quantity,
+        unit: unit,
+        servingGrams: meal.servingQuantity,
+      );
+    } catch (_) {
+      // 日用自动打卡失败不影响正常记餐
+      return const [];
+    }
+  }
+
+  /// 删除今日误记餐食时，自动按同规则回退对应日用库存（历史日期删除不动当前库存）。
+  static Future<void> rollbackSuppliesForDeletedMeal(
+    IntakeEntity intake,
+    DateTime day,
+  ) async {
+    final now = DateTime.now();
+    final isToday =
+        day.year == now.year && day.month == now.month && day.day == now.day;
+    if (!isToday) return;
+    try {
+      final meal = intake.meal;
+      if (meal.source == MealSourceEntity.recipe &&
+          meal.code != null &&
+          meal.code!.isNotEmpty) {
+        final recipe = locator<RecipeRepository>().getRecipeById(meal.code!);
+        if (recipe != null && recipe.ingredients.isNotEmpty) {
+          final ratio = recipe.totalWeightG > 0
+              ? (intake.amount / recipe.totalWeightG).clamp(0.1, 10.0)
+              : 1.0;
+          for (final ing in recipe.ingredients) {
+            await SuppliesRepository.rollbackCheckInForMeal(
+              mealCode: ing.snapshotMeal.code,
+              mealName: ing.snapshotMeal.name,
+              amount: ing.amount * ratio,
+              unit: ing.unit,
+              servingGrams: ing.snapshotMeal.servingQuantity,
             );
           }
           return;
         }
       }
-      await SuppliesRepository.autoCheckInForMeal(
+      await SuppliesRepository.rollbackCheckInForMeal(
+        mealCode: meal.code,
         mealName: meal.name,
-        amount: quantity,
-        unit: unit,
+        amount: intake.amount,
+        unit: intake.unit,
+        servingGrams: meal.servingQuantity,
       );
     } catch (_) {
-      // 日用自动打卡失败不影响正常记餐
+      // 日用回退失败不影响正常删餐
     }
   }
 

@@ -6,8 +6,9 @@ class LoadCustomMealsEvent extends CustomMealsEvent {}
 
 class DeleteCustomMealEvent extends CustomMealsEvent {
   final String mealKey;
+  final int? itemIndex;
 
-  DeleteCustomMealEvent(this.mealKey);
+  DeleteCustomMealEvent(this.mealKey, {this.itemIndex});
 }
 
 /// Folds [loserKey]'s diary entries into [winnerKey] and drops the loser

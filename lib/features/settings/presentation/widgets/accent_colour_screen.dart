@@ -4,11 +4,13 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:provider/provider.dart';
 
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
+import 'package:opennutritracker/core/presentation/widgets/section_group.dart';
 import 'package:opennutritracker/core/styles/accent_colors.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/theme_mode_provider.dart';
+import 'package:opennutritracker/core/utils/wallpaper_provider.dart';
 import 'package:opennutritracker/features/settings/presentation/bloc/settings_bloc.dart';
 import 'package:opennutritracker/generated/l10n.dart';
 
@@ -21,15 +23,30 @@ class AccentColourScreen extends StatefulWidget {
 
 class _AccentColourScreenState extends State<AccentColourScreen> {
   late final SettingsBloc _settingsBloc;
+  SettingsLoadedState? _cachedState;
 
   @override
   void initState() {
     _settingsBloc = locator<SettingsBloc>();
+    if (_settingsBloc.state is SettingsLoadedState) {
+      _cachedState = _settingsBloc.state as SettingsLoadedState;
+    }
     _settingsBloc.add(LoadSettingsEvent());
     super.initState();
   }
 
+  void _selectDefaultBrand() {
+    HapticFeedback.selectionClick();
+    _settingsBloc.setUseMaterialYou(false);
+    _settingsBloc.setAccentColor(null);
+    final theme = Provider.of<ThemeModeProvider>(context, listen: false);
+    theme.updateUseMaterialYou(false);
+    theme.updateAccentColor(null);
+    _settingsBloc.add(LoadSettingsEvent());
+  }
+
   void _selectMaterialYou() {
+    HapticFeedback.selectionClick();
     _settingsBloc.setUseMaterialYou(true);
     _settingsBloc.setAccentColor(null);
     final theme = Provider.of<ThemeModeProvider>(context, listen: false);
@@ -39,6 +56,7 @@ class _AccentColourScreenState extends State<AccentColourScreen> {
   }
 
   void _selectColor(Color color) {
+    HapticFeedback.selectionClick();
     final argb = color.toARGB32();
     _settingsBloc.setAccentColor(argb);
     // A custom colour should win over Material You; otherwise the picked
@@ -53,75 +71,181 @@ class _AccentColourScreenState extends State<AccentColourScreen> {
   @override
   Widget build(BuildContext context) {
     final isAndroid = Theme.of(context).platform == TargetPlatform.android;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = isDark ? AppPalette.dark : AppPalette.light;
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final wp = context.watch<WallpaperProvider?>();
+    final hasWallpaper = wp != null && wp.hasWallpaper;
+
+    final appBarBg = hasWallpaper
+        ? (isDark ? const Color(0xFF151A1A) : Colors.white)
+            .withValues(alpha: isDark ? 0.72 : 0.80)
+        : null;
+    final appBarBorderColor = isDark
+        ? Colors.white.withValues(alpha: 0.12)
+        : Colors.white.withValues(alpha: 0.65);
+
     return Scaffold(
-      appBar: AppBar(title: Text(S.of(context).settingsAccentColourTitle)),
+      appBar: AppBar(
+        title: Text(S.of(context).settingsAccentColourTitle),
+        backgroundColor: appBarBg,
+        bottom: hasWallpaper
+            ? PreferredSize(
+                preferredSize: const Size.fromHeight(0.8),
+                child: Container(height: 0.8, color: appBarBorderColor),
+              )
+            : null,
+        actions: [
+          TextButton(
+            onPressed: _selectDefaultBrand,
+            child: const Text('恢复默认'),
+          ),
+        ],
+      ),
       body: BlocBuilder<SettingsBloc, SettingsState>(
         bloc: _settingsBloc,
-        builder: (context, state) {
-          if (state is! SettingsLoadedState) {
+        builder: (context, rawState) {
+          if (rawState is SettingsLoadedState) {
+            _cachedState = rawState;
+          }
+          final state = _cachedState;
+          if (state == null) {
             return const Center(child: CircularProgressIndicator());
           }
-          final isDark = Theme.of(context).brightness == Brightness.dark;
-          final palette = isDark ? AppPalette.dark : AppPalette.light;
-          final accent = Theme.of(context).colorScheme.primary;
-          final materialYouActive = isAndroid && state.useMaterialYou;
+          final accent = scheme.primary;
+          final materialYouActive =
+              isAndroid && state.useMaterialYou && state.accentColor == null;
+          final defaultBrandActive =
+              state.accentColor == null && !materialYouActive;
           final currentArgb = state.accentColor;
+
           return ListView(
             padding: const EdgeInsets.fromLTRB(
               Dimens.spacing16,
-              Dimens.spacing16,
+              Dimens.spacing12,
               Dimens.spacing16,
               Dimens.spacing32,
             ),
             children: [
-              if (isAndroid)
-                AppCard(
-                  padding: const EdgeInsets.symmetric(vertical: Dimens.spacing4),
-                  child: Semantics(
-                    identifier: 'accent-option-material-you',
-                    child: ListTile(
-                      leading: _SwatchTile.iconChip(
-                        Icons.auto_awesome_rounded,
-                        accent,
+              // 顶部实时配色效果预览卡
+              AppCard(
+                borderRadius: 22,
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        borderRadius: BorderRadius.circular(14),
                       ),
-                      title: Text(
-                        S.of(context).settingsMaterialYouTitle,
-                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      child: Icon(
+                        Icons.palette_rounded,
+                        color: scheme.onPrimary,
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '当前主题色已按明暗模式自动协调',
+                            style: text.titleSmall?.copyWith(
+                              color: palette.textStrong,
                               fontWeight: FontWeight.w700,
                             ),
-                      ),
-                      subtitle: Text(
-                        S.of(context).settingsMaterialYouSubtitle,
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '浅色沉稳清晰、深色柔和通透，仅更换主色不改动壁纸',
+                            style: text.bodySmall?.copyWith(
                               color: palette.textMuted,
+                              fontSize: 12,
                             ),
+                          ),
+                        ],
                       ),
-                      trailing: Icon(
-                        materialYouActive
-                            ? Icons.check_circle_rounded
-                            : Icons.circle_outlined,
-                        color: materialYouActive ? accent : palette.textMuted,
-                      ),
-                      onTap: _selectMaterialYou,
                     ),
-                  ),
-                ),
-              if (isAndroid) const SizedBox(height: Dimens.spacing24),
-              Padding(
-                padding: const EdgeInsets.only(
-                  left: Dimens.spacing4,
-                  bottom: Dimens.spacing12,
-                ),
-                child: Text(
-                  S.of(context).settingsAccentPresetsHeader,
-                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                        color: palette.textMuted,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.3,
-                      ),
+                  ],
                 ),
               ),
+              const SizedBox(height: 18),
+
+              // 默认色与 Material You
+              SectionGroup(
+                palette: palette,
+                tiles: [
+                  ListTile(
+                    leading: _SwatchTile.iconChip(
+                      Icons.eco_rounded,
+                      isDark
+                          ? AppPalette.dark.accent
+                          : AppPalette.light.accent,
+                    ),
+                    title: Text(
+                      '轻数默认青岚',
+                      style: text.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    subtitle: Text(
+                      '官方调配的温润青岚品牌主色',
+                      style: text.bodySmall?.copyWith(
+                        color: palette.textMuted,
+                      ),
+                    ),
+                    trailing: Icon(
+                      defaultBrandActive
+                          ? Icons.check_circle_rounded
+                          : Icons.circle_outlined,
+                      color: defaultBrandActive ? accent : palette.textMuted,
+                    ),
+                    onTap: _selectDefaultBrand,
+                  ),
+                  if (isAndroid)
+                    Semantics(
+                      identifier: 'accent-option-material-you',
+                      child: ListTile(
+                        leading: _SwatchTile.iconChip(
+                          Icons.auto_awesome_rounded,
+                          accent,
+                        ),
+                        title: Text(
+                          S.of(context).settingsMaterialYouTitle,
+                          style: text.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        subtitle: Text(
+                          S.of(context).settingsMaterialYouSubtitle,
+                          style: text.bodySmall?.copyWith(
+                            color: palette.textMuted,
+                          ),
+                        ),
+                        trailing: Icon(
+                          materialYouActive
+                              ? Icons.check_circle_rounded
+                              : Icons.circle_outlined,
+                          color: materialYouActive ? accent : palette.textMuted,
+                        ),
+                        onTap: _selectMaterialYou,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 20),
+
+              SectionHeader(
+                label: S.of(context).settingsAccentPresetsHeader,
+                palette: palette,
+              ),
+              const SizedBox(height: 10),
               AppCard(
+                borderRadius: 22,
                 padding: const EdgeInsets.all(Dimens.spacing16),
                 child: GridView.builder(
                   shrinkWrap: true,
@@ -170,8 +294,9 @@ class _AccentColourScreenState extends State<AccentColourScreen> {
                   },
                 ),
               ),
-              const SizedBox(height: Dimens.spacing24),
+              const SizedBox(height: 20),
               AppCard(
+                borderRadius: 22,
                 padding: const EdgeInsets.symmetric(vertical: Dimens.spacing4),
                 child: Semantics(
                   identifier: 'accent-custom-colour',
@@ -179,15 +304,15 @@ class _AccentColourScreenState extends State<AccentColourScreen> {
                     leading: _SwatchTile.iconChip(Icons.colorize_rounded, accent),
                     title: Text(
                       S.of(context).settingsAccentCustomColour,
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
+                      style: text.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                     subtitle: Text(
                       S.of(context).settingsAccentCustomSubtitle,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: palette.textMuted,
-                          ),
+                      style: text.bodySmall?.copyWith(
+                        color: palette.textMuted,
+                      ),
                     ),
                     trailing: Icon(Icons.chevron_right_rounded, color: accent),
                     onTap: () => _openCustomColourDialog(currentArgb),

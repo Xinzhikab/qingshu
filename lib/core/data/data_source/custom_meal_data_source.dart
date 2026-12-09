@@ -66,6 +66,29 @@ class CustomMealDataSource {
     }
   }
 
+  /// 仅删除列表指定位置（或首个匹配）的单条自定义食物，避免同名且无条码的多条记录被一并误删。
+  Future<void> deleteCustomMealAt(
+    int index, {
+    required String expectedMealKey,
+  }) async {
+    final entries = _customMealBox.values.toList();
+    if (index >= 0 &&
+        index < entries.length &&
+        (entries[index].code ?? entries[index].name) == expectedMealKey) {
+      await entries[index].delete();
+      return;
+    }
+    for (final meal in entries) {
+      if ((meal.code ?? meal.name) == expectedMealKey) {
+        await meal.delete();
+        return;
+      }
+    }
+  }
+
+  bool hasCustomMealWithKey(String mealKey) =>
+      _customMealBox.values.any((m) => (m.code ?? m.name) == mealKey);
+
   /// Fires after every write to the box, so a list showing a custom meal
   /// can follow an edit made on another screen.
   Stream<void> watch() => _customMealBox.watch().map((_) {});

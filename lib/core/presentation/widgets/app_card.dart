@@ -87,7 +87,12 @@ class AppCard extends StatelessWidget {
         width: width,
         height: height,
         decoration: decoration,
-        child: content,
+        child: Material(
+          type: MaterialType.transparency,
+          borderRadius: radius,
+          clipBehavior: Clip.antiAlias,
+          child: content,
+        ),
       );
     }
 

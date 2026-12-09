@@ -32,6 +32,11 @@ import 'package:opennutritracker/core/domain/entity/user_entity.dart';
 import 'package:opennutritracker/core/domain/entity/user_gender_entity.dart';
 import 'package:opennutritracker/features/diary/presentation/widgets/daily_nutrient_panel.dart';
 
+/// Dietary reference standard selectable by the user.
+/// - [cn2023]: 中国居民膳食营养素参考摄入量（2023版）
+/// - [iom]: 美国 IOM / National Academies DRIs
+enum DriStandard { cn2023, iom }
+
 /// A single reference-intake row returned from [getReferenceFor]. The value
 /// is already in the unit the panel uses for that nutrient — grams for
 /// fibre / saturated fat / sugar, milligrams for sodium / calcium / iron /
@@ -233,17 +238,158 @@ const Map<String, Map<_LifeStage, DriReference>> _driTable = {
   },
 };
 
-/// Looks up the IOM reference intake for a given nutrient and user.
+// 中国居民膳食营养素参考摄入量（2023版，中国营养学会）成人参考值（RNI / AI / PI-NCD）。
+const Map<String, Map<_LifeStage, DriReference>> _cn2023DriTable = {
+  NutrientPanelKeys.fiber: {
+    _LifeStage.m19to30: DriReference(amount: 25, unit: 'g', basis: 'AI'),
+    _LifeStage.m31to50: DriReference(amount: 25, unit: 'g', basis: 'AI'),
+    _LifeStage.m51to70: DriReference(amount: 25, unit: 'g', basis: 'AI'),
+    _LifeStage.m71plus: DriReference(amount: 25, unit: 'g', basis: 'AI'),
+    _LifeStage.f19to30: DriReference(amount: 25, unit: 'g', basis: 'AI'),
+    _LifeStage.f31to50: DriReference(amount: 25, unit: 'g', basis: 'AI'),
+    _LifeStage.f51to70: DriReference(amount: 25, unit: 'g', basis: 'AI'),
+    _LifeStage.f71plus: DriReference(amount: 25, unit: 'g', basis: 'AI'),
+  },
+  NutrientPanelKeys.sodium: {
+    // 中国 DRIs 2023 PI-NCD：成人预防慢病建议摄入上限 2000 mg/天（50岁及以上 1900 mg/天）
+    _LifeStage.m19to30: DriReference(amount: 2000, unit: 'mg', basis: 'PI-NCD'),
+    _LifeStage.m31to50: DriReference(amount: 2000, unit: 'mg', basis: 'PI-NCD'),
+    _LifeStage.m51to70: DriReference(amount: 1900, unit: 'mg', basis: 'PI-NCD'),
+    _LifeStage.m71plus: DriReference(amount: 1900, unit: 'mg', basis: 'PI-NCD'),
+    _LifeStage.f19to30: DriReference(amount: 2000, unit: 'mg', basis: 'PI-NCD'),
+    _LifeStage.f31to50: DriReference(amount: 2000, unit: 'mg', basis: 'PI-NCD'),
+    _LifeStage.f51to70: DriReference(amount: 1900, unit: 'mg', basis: 'PI-NCD'),
+    _LifeStage.f71plus: DriReference(amount: 1900, unit: 'mg', basis: 'PI-NCD'),
+  },
+  NutrientPanelKeys.calcium: {
+    // 中国 DRIs 2023 RNI：18-49岁 800 mg，50岁及以上 1000 mg
+    _LifeStage.m19to30: DriReference(amount: 800, unit: 'mg', basis: 'RNI'),
+    _LifeStage.m31to50: DriReference(amount: 800, unit: 'mg', basis: 'RNI'),
+    _LifeStage.m51to70: DriReference(amount: 1000, unit: 'mg', basis: 'RNI'),
+    _LifeStage.m71plus: DriReference(amount: 1000, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f19to30: DriReference(amount: 800, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f31to50: DriReference(amount: 800, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f51to70: DriReference(amount: 1000, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f71plus: DriReference(amount: 1000, unit: 'mg', basis: 'RNI'),
+  },
+  NutrientPanelKeys.iron: {
+    // 中国 DRIs 2023 RNI：男性 12 mg，女性 18-49岁 18 mg，女性 50岁及以上 10 mg
+    _LifeStage.m19to30: DriReference(amount: 12, unit: 'mg', basis: 'RNI'),
+    _LifeStage.m31to50: DriReference(amount: 12, unit: 'mg', basis: 'RNI'),
+    _LifeStage.m51to70: DriReference(amount: 12, unit: 'mg', basis: 'RNI'),
+    _LifeStage.m71plus: DriReference(amount: 12, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f19to30: DriReference(amount: 18, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f31to50: DriReference(amount: 18, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f51to70: DriReference(amount: 10, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f71plus: DriReference(amount: 10, unit: 'mg', basis: 'RNI'),
+  },
+  NutrientPanelKeys.zinc: {
+    // 中国 DRIs 2023 RNI：成年男性 12.5 mg（70+ 11.5 mg），成年女性 8.5 mg
+    _LifeStage.m19to30: DriReference(amount: 12.5, unit: 'mg', basis: 'RNI'),
+    _LifeStage.m31to50: DriReference(amount: 12.5, unit: 'mg', basis: 'RNI'),
+    _LifeStage.m51to70: DriReference(amount: 12.5, unit: 'mg', basis: 'RNI'),
+    _LifeStage.m71plus: DriReference(amount: 11.5, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f19to30: DriReference(amount: 8.5, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f31to50: DriReference(amount: 8.5, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f51to70: DriReference(amount: 8.5, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f71plus: DriReference(amount: 8.5, unit: 'mg', basis: 'RNI'),
+  },
+  NutrientPanelKeys.potassium: {
+    // 中国 DRIs 2023 AI：成年人 2000 mg/天
+    _LifeStage.m19to30: DriReference(amount: 2000, unit: 'mg', basis: 'AI'),
+    _LifeStage.m31to50: DriReference(amount: 2000, unit: 'mg', basis: 'AI'),
+    _LifeStage.m51to70: DriReference(amount: 2000, unit: 'mg', basis: 'AI'),
+    _LifeStage.m71plus: DriReference(amount: 2000, unit: 'mg', basis: 'AI'),
+    _LifeStage.f19to30: DriReference(amount: 2000, unit: 'mg', basis: 'AI'),
+    _LifeStage.f31to50: DriReference(amount: 2000, unit: 'mg', basis: 'AI'),
+    _LifeStage.f51to70: DriReference(amount: 2000, unit: 'mg', basis: 'AI'),
+    _LifeStage.f71plus: DriReference(amount: 2000, unit: 'mg', basis: 'AI'),
+  },
+  NutrientPanelKeys.magnesium: {
+    // 中国 DRIs 2023 RNI：成年人 330 mg（70+ 320 mg）
+    _LifeStage.m19to30: DriReference(amount: 330, unit: 'mg', basis: 'RNI'),
+    _LifeStage.m31to50: DriReference(amount: 330, unit: 'mg', basis: 'RNI'),
+    _LifeStage.m51to70: DriReference(amount: 330, unit: 'mg', basis: 'RNI'),
+    _LifeStage.m71plus: DriReference(amount: 320, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f19to30: DriReference(amount: 330, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f31to50: DriReference(amount: 330, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f51to70: DriReference(amount: 330, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f71plus: DriReference(amount: 320, unit: 'mg', basis: 'RNI'),
+  },
+  NutrientPanelKeys.vitaminC: {
+    // 中国 DRIs 2023 RNI：成年人 100 mg/天
+    _LifeStage.m19to30: DriReference(amount: 100, unit: 'mg', basis: 'RNI'),
+    _LifeStage.m31to50: DriReference(amount: 100, unit: 'mg', basis: 'RNI'),
+    _LifeStage.m51to70: DriReference(amount: 100, unit: 'mg', basis: 'RNI'),
+    _LifeStage.m71plus: DriReference(amount: 100, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f19to30: DriReference(amount: 100, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f31to50: DriReference(amount: 100, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f51to70: DriReference(amount: 100, unit: 'mg', basis: 'RNI'),
+    _LifeStage.f71plus: DriReference(amount: 100, unit: 'mg', basis: 'RNI'),
+  },
+  NutrientPanelKeys.vitaminD: {
+    // 中国 DRIs 2023 RNI：18-64岁 10 µg（400 IU），65岁及以上 15 µg（600 IU）
+    _LifeStage.m19to30: DriReference(amount: 10, unit: 'µg', basis: 'RNI'),
+    _LifeStage.m31to50: DriReference(amount: 10, unit: 'µg', basis: 'RNI'),
+    _LifeStage.m51to70: DriReference(amount: 10, unit: 'µg', basis: 'RNI'),
+    _LifeStage.m71plus: DriReference(amount: 15, unit: 'µg', basis: 'RNI'),
+    _LifeStage.f19to30: DriReference(amount: 10, unit: 'µg', basis: 'RNI'),
+    _LifeStage.f31to50: DriReference(amount: 10, unit: 'µg', basis: 'RNI'),
+    _LifeStage.f51to70: DriReference(amount: 10, unit: 'µg', basis: 'RNI'),
+    _LifeStage.f71plus: DriReference(amount: 15, unit: 'µg', basis: 'RNI'),
+  },
+  NutrientPanelKeys.vitaminB12: {
+    // 中国 DRIs 2023 RNI：成年人 2.4 µg/天
+    _LifeStage.m19to30: DriReference(amount: 2.4, unit: 'µg', basis: 'RNI'),
+    _LifeStage.m31to50: DriReference(amount: 2.4, unit: 'µg', basis: 'RNI'),
+    _LifeStage.m51to70: DriReference(amount: 2.4, unit: 'µg', basis: 'RNI'),
+    _LifeStage.m71plus: DriReference(amount: 2.4, unit: 'µg', basis: 'RNI'),
+    _LifeStage.f19to30: DriReference(amount: 2.4, unit: 'µg', basis: 'RNI'),
+    _LifeStage.f31to50: DriReference(amount: 2.4, unit: 'µg', basis: 'RNI'),
+    _LifeStage.f51to70: DriReference(amount: 2.4, unit: 'µg', basis: 'RNI'),
+    _LifeStage.f71plus: DriReference(amount: 2.4, unit: 'µg', basis: 'RNI'),
+  },
+};
+
+/// 成人可耐受最高摄入量（UL）安全红线：用于警示补剂叠加导致的长期过量风险。
+const Map<String, double> _cn2023UlTable = {
+  NutrientPanelKeys.vitaminD: 50.0, // µg (2000 IU)
+  NutrientPanelKeys.calcium: 2000.0, // mg
+  NutrientPanelKeys.iron: 42.0, // mg
+  NutrientPanelKeys.zinc: 40.0, // mg
+  NutrientPanelKeys.vitaminC: 2000.0, // mg
+};
+
+const Map<String, double> _iomUlTable = {
+  NutrientPanelKeys.vitaminD: 100.0, // µg (4000 IU)
+  NutrientPanelKeys.calcium: 2500.0, // mg
+  NutrientPanelKeys.iron: 45.0, // mg
+  NutrientPanelKeys.zinc: 40.0, // mg
+  NutrientPanelKeys.vitaminC: 2000.0, // mg
+};
+
+/// 返回某项营养素的成人可耐受最高摄入量（UL），无明确 UL 时返回 null。
+double? getUpperLimitFor(
+  String nutrient, {
+  DriStandard standard = DriStandard.cn2023,
+}) {
+  return switch (standard) {
+    DriStandard.cn2023 => _cn2023UlTable[nutrient],
+    DriStandard.iom => _iomUlTable[nutrient],
+  };
+}
+
+/// Looks up the reference intake for a given nutrient and user.
 ///
-/// Returns null when the nutrient has no row in the table — saturated fat
-/// and added sugar are the obvious ones, since the IOM publishes neither
-/// as an RDA. Callers should treat a null as "no reference to display"
-/// and render the row without a DRI bar rather than substituting a guess.
+/// Defaults to IOM ([DriStandard.iom]) for backward compatibility with existing
+/// callers and unit tests; pass [DriStandard.cn2023] for China DRIs 2023.
 DriReference? getReferenceFor({
   required String nutrient,
   required UserEntity user,
+  DriStandard standard = DriStandard.iom,
 }) {
-  final rows = _driTable[nutrient];
+  final table = standard == DriStandard.cn2023 ? _cn2023DriTable : _driTable;
+  final rows = table[nutrient];
   if (rows == null) return null;
   final route = _routeFor(user);
   switch (route) {
@@ -255,16 +401,19 @@ DriReference? getReferenceFor({
       final f = rows[_femaleStage(user.age)];
       final m = rows[_maleStage(user.age)];
       if (f == null || m == null) return f ?? m;
-      // Same unit on both rows by construction; the IOM doesn't change
-      // units within a single nutrient. Basis follows the female row's
-      // label so the dialog text stays accurate for whichever side it
-      // came from — for averaged figures both rows always agree on basis.
       return DriReference(
         amount: (f.amount + m.amount) / 2,
         unit: f.unit,
         basis: f.basis,
       );
   }
+}
+
+/// 无用户档案时的中国 DRIs 2023 成人默认参考值（兜底）。
+double? getChinaAdultDefaultReference(String nutrient) {
+  final rows = _cn2023DriTable[nutrient];
+  if (rows == null) return null;
+  return (rows[_LifeStage.m31to50] ?? rows[_LifeStage.f31to50])?.amount;
 }
 
 /// Canonical URL surfaced in the in-app "where do these come from" dialog.

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:collection/collection.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -33,6 +35,7 @@ import 'package:opennutritracker/core/utils/calc/macro_calc.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/tracked_day_lock.dart';
 import 'package:opennutritracker/features/diary/presentation/bloc/calendar_day_bloc.dart';
+import 'package:opennutritracker/features/meal_detail/presentation/bloc/meal_detail_bloc.dart';
 import 'package:opennutritracker/features/diary/presentation/bloc/diary_bloc.dart';
 
 part 'home_event.dart';
@@ -457,6 +460,9 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
     });
 
     if (dateTime == null) return;
+    unawaited(
+      MealDetailBloc.rollbackSuppliesForDeletedMeal(intakeEntity, dateTime),
+    );
     _updateDiaryPage(dateTime);
   }
 

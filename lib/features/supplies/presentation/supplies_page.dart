@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:opennutritracker/core/data/data_source/intake_data_source.dart';
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/styles/dimens.dart';
+import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
 import 'package:opennutritracker/features/supplies/data/supplies_repository.dart';
 import 'package:opennutritracker/features/supplies/domain/supply_item.dart';
@@ -1093,6 +1095,8 @@ class _SupplyEditSheetState extends State<_SupplyEditSheet> {
   late final TextEditingController _usesCtrl;
   late final TextEditingController _thresholdCtrl;
   late String _category;
+  String? _linkedFoodId;
+  double? _gramsPerUnit;
 
   @override
   void initState() {
@@ -1111,6 +1115,8 @@ class _SupplyEditSheetState extends State<_SupplyEditSheet> {
       text: e != null ? SupplyItem.formatQty(e.thresholdQuantity) : '150',
     );
     _category = (e != null && _cats.contains(e.category)) ? e.category : '补剂';
+    _linkedFoodId = e?.linkedFoodId;
+    _gramsPerUnit = e?.gramsPerUnit;
   }
 
   @override
@@ -1136,6 +1142,7 @@ class _SupplyEditSheetState extends State<_SupplyEditSheet> {
     if (picked == null || !mounted) return;
     setState(() {
       _nameCtrl.text = picked.name;
+      _linkedFoodId = picked.id;
       if (picked.isSupplement || picked.category == '补给品') {
         _category = '补剂';
       } else if (picked.category.contains('饮') || picked.baseUnit == 'ml') {
@@ -1146,22 +1153,33 @@ class _SupplyEditSheetState extends State<_SupplyEditSheet> {
 
       final primary = picked.primaryServing;
       if (primary != null && primary.grams > 0) {
-        final unitName =
-            primary.label.replaceFirst(RegExp(r'^\d+(?:\.\d+)?'), '').trim();
-        const discreteUnits = ['片', '粒', '颗', '袋', '瓶', '支', '根', '个', '盒', '罐'];
-        if (discreteUnits.contains(unitName)) {
+        final match = RegExp(r'^(\d+(?:\.\d+)?)\s*(.*)$')
+            .firstMatch(primary.label.trim());
+        final baseQty = match != null
+            ? (double.tryParse(match.group(1)!) ?? 1.0)
+            : 1.0;
+        final unitName = match != null
+            ? match.group(2)!.trim()
+            : primary.label.trim();
+        const discreteUnits = [
+          '片', '粒', '颗', '袋', '瓶', '支', '根', '个', '盒', '罐', '包', '条', '块',
+        ];
+        if (discreteUnits.contains(unitName) && baseQty > 0) {
           _unitCtrl.text = unitName;
-          _consumeCtrl.text = '1';
-          _capacityCtrl.text = '60';
-          _thresholdCtrl.text = '10';
+          _consumeCtrl.text = SupplyItem.formatQty(baseQty);
+          _gramsPerUnit = primary.grams / baseQty;
+          _capacityCtrl.text = SupplyItem.formatQty(baseQty * 30);
+          _thresholdCtrl.text = SupplyItem.formatQty(baseQty * 5);
         } else {
           _unitCtrl.text = picked.baseUnit;
           _consumeCtrl.text = SupplyItem.formatQty(primary.grams);
+          _gramsPerUnit = null;
           _capacityCtrl.text = SupplyItem.formatQty(primary.grams * 30);
           _thresholdCtrl.text = SupplyItem.formatQty(primary.grams * 5);
         }
       } else {
         _unitCtrl.text = picked.baseUnit;
+        _gramsPerUnit = null;
         _consumeCtrl.text = picked.baseUnit == 'ml' ? '250' : '30';
         _capacityCtrl.text = picked.baseUnit == 'ml' ? '3000' : '1000';
         _thresholdCtrl.text = picked.baseUnit == 'ml' ? '500' : '150';
@@ -1193,6 +1211,8 @@ class _SupplyEditSheetState extends State<_SupplyEditSheet> {
       stockedAtMs: e?.stockedAtMs ?? DateTime.now().millisecondsSinceEpoch,
       lastCheckDateKey: e?.lastCheckDateKey ?? '',
       checkedCountToday: e?.checkedCountToday ?? 0,
+      linkedFoodId: _linkedFoodId,
+      gramsPerUnit: _gramsPerUnit,
     );
     Navigator.of(context).pop(item);
   }
@@ -1250,6 +1270,51 @@ class _SupplyEditSheetState extends State<_SupplyEditSheet> {
               ],
             ),
             const SizedBox(height: 12),
+            if (_linkedFoodId != null && _linkedFoodId!.isNotEmpty) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                margin: const EdgeInsets.only(bottom: 10),
+                decoration: BoxDecoration(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .primary
+                      .withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.link_rounded,
+                      size: 16,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        _gramsPerUnit != null && _gramsPerUnit! > 0
+                            ? '已绑定食物库 · 记餐自动按 ${SupplyItem.formatQty(_gramsPerUnit!)}g/${_unitCtrl.text.trim().isEmpty ? '份' : _unitCtrl.text.trim()} 折算扣减'
+                            : '已绑定食物库 · 记餐自动扣减库存（改名也不断开）',
+                        style: text.labelSmall?.copyWith(
+                          color: Theme.of(context).colorScheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    InkWell(
+                      onTap: () => setState(() {
+                        _linkedFoodId = null;
+                        _gramsPerUnit = null;
+                      }),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 16,
+                        color: palette.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             TextField(controller: _nameCtrl, decoration: dec('名称（如 乳清蛋白粉 / 维D3）')),
             const SizedBox(height: 10),
             Wrap(
@@ -1339,14 +1404,16 @@ class _FoodLibraryPickerSheet extends StatefulWidget {
 
 class _FoodLibraryPickerSheetState extends State<_FoodLibraryPickerSheet> {
   static const _tabs = [
+    ('common', '常用'),
     ('custom', '我的自建'),
     ('supplement', '补给品'),
     ('all', '全部食物'),
   ];
 
   final _searchCtrl = TextEditingController();
-  String _filterKey = 'custom';
+  String _filterKey = 'common';
   List<FoodLibraryItem> _items = const [];
+  List<({String? code, String name, DateTime at})>? _historyCache;
   bool _loading = true;
 
   @override
@@ -1361,10 +1428,58 @@ class _FoodLibraryPickerSheetState extends State<_FoodLibraryPickerSheet> {
     super.dispose();
   }
 
+  Future<List<({String? code, String name, DateTime at})>> _getHistory() async {
+    if (_historyCache != null) return _historyCache!;
+    try {
+      final all = await locator<IntakeDataSource>().getAllIntakes();
+      final cutoff = DateTime.now().subtract(const Duration(days: 30));
+      _historyCache = [
+        for (final i in all)
+          if (i.dateTime.isAfter(cutoff))
+            (
+              code: i.meal.code,
+              name: (i.meal.name ?? '').trim(),
+              at: i.dateTime,
+            ),
+      ];
+      return _historyCache!;
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<void> _load() async {
     final q = _searchCtrl.text.trim();
-    final effectiveFilter =
-        (q.isNotEmpty && _filterKey == 'custom') ? 'all' : _filterKey;
+    if (q.isEmpty && _filterKey == 'common') {
+      final common =
+          await CnFoodDataSource.instance.buildCommonLayer(await _getHistory());
+      final seen = <String>{};
+      final combined = <FoodLibraryItem>[];
+      for (final item in [
+        ...common.favorites,
+        ...common.recent,
+        ...common.frequent,
+      ]) {
+        if (seen.add(item.id)) combined.add(item);
+      }
+      final list = combined.isNotEmpty
+          ? combined
+          : await CnFoodDataSource.instance.browse(
+              filterKey: 'supplement',
+              limit: 60,
+            );
+      if (!mounted) return;
+      setState(() {
+        _items = list;
+        _loading = false;
+      });
+      return;
+    }
+
+    final effectiveFilter = (q.isNotEmpty &&
+            (_filterKey == 'common' || _filterKey == 'custom'))
+        ? 'all'
+        : _filterKey;
     var list = await CnFoodDataSource.instance.browse(
       query: q,
       filterKey: effectiveFilter,

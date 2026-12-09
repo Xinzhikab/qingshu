@@ -3,8 +3,13 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:opennutritracker/core/domain/entity/intake_entity.dart';
 import 'package:opennutritracker/core/domain/entity/user_activity_entity.dart';
+import 'package:opennutritracker/core/domain/entity/user_entity.dart';
+import 'package:opennutritracker/core/domain/usecase/get_config_usecase.dart';
+import 'package:opennutritracker/core/domain/usecase/get_intake_usecase.dart';
+import 'package:opennutritracker/core/domain/usecase/get_user_usecase.dart';
 import 'package:opennutritracker/core/utils/ai_credential_storage.dart';
 import 'package:opennutritracker/core/utils/ai_model_catalogue.dart';
+import 'package:opennutritracker/core/utils/calc/dri_reference.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/features/diary/presentation/widgets/daily_nutrient_panel.dart';
 
@@ -128,8 +133,113 @@ class DailyDietSnapshot {
     };
   }
 
-  /// 构造包含「今日微量元素汇总」与「今日补剂活性成分」的完整云端同步 JSON
-  /// （自动回溯内置 3,493 条食物库 + 自建食物库 + 补给品库补齐微量元素）。
+  static Future<UserEntity?> _tryLoadUser() async {
+    try {
+      return await locator<GetUserUsecase>().getUserData();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static List<({
+    String key,
+    String label,
+    double val,
+    double ref,
+    double? ul,
+    String unit,
+    bool isLimit,
+  })> _buildCnMicroDefs(NutrientPanelTotals totals, UserEntity? user) {
+    double cnRef(String key, double fallback) =>
+        DailyNutrientPanel.defaultReferenceFor(
+          key,
+          user,
+          fallback,
+          standard: DriStandard.cn2023,
+        );
+    double? cnUl(String key) =>
+        getUpperLimitFor(key, standard: DriStandard.cn2023);
+
+    return [
+      (key: NutrientPanelKeys.fiber, label: '膳食纤维', val: totals.fiberG, ref: cnRef(NutrientPanelKeys.fiber, 25.0), ul: null, unit: 'g', isLimit: false),
+      (key: NutrientPanelKeys.sodium, label: '钠', val: totals.sodiumMg, ref: cnRef(NutrientPanelKeys.sodium, 2000.0), ul: null, unit: 'mg', isLimit: true),
+      (key: NutrientPanelKeys.saturatedFat, label: '饱和脂肪', val: totals.saturatedFatG, ref: DailyNutrientPanel.defaultSaturatedFatRefG, ul: null, unit: 'g', isLimit: true),
+      (key: NutrientPanelKeys.sugar, label: '糖', val: totals.sugarG, ref: DailyNutrientPanel.defaultSugarRefG, ul: null, unit: 'g', isLimit: true),
+      (key: NutrientPanelKeys.calcium, label: '钙', val: totals.calciumMg, ref: cnRef(NutrientPanelKeys.calcium, 800.0), ul: cnUl(NutrientPanelKeys.calcium), unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.iron, label: '铁', val: totals.ironMg, ref: cnRef(NutrientPanelKeys.iron, 12.0), ul: cnUl(NutrientPanelKeys.iron), unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.zinc, label: '锌', val: totals.zincMg, ref: cnRef(NutrientPanelKeys.zinc, 12.5), ul: cnUl(NutrientPanelKeys.zinc), unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.potassium, label: '钾', val: totals.potassiumMg, ref: cnRef(NutrientPanelKeys.potassium, 2000.0), ul: null, unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.magnesium, label: '镁', val: totals.magnesiumMg, ref: cnRef(NutrientPanelKeys.magnesium, 330.0), ul: null, unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.vitaminC, label: '维生素C', val: totals.vitaminCMg, ref: cnRef(NutrientPanelKeys.vitaminC, 100.0), ul: cnUl(NutrientPanelKeys.vitaminC), unit: 'mg', isLimit: false),
+      (key: NutrientPanelKeys.vitaminD, label: '维生素D', val: totals.vitaminDMcg, ref: cnRef(NutrientPanelKeys.vitaminD, 10.0), ul: cnUl(NutrientPanelKeys.vitaminD), unit: 'µg', isLimit: false),
+      (key: NutrientPanelKeys.vitaminB12, label: '维生素B12', val: totals.vitaminB12Mcg, ref: cnRef(NutrientPanelKeys.vitaminB12, 2.4), ul: null, unit: 'µg', isLimit: false),
+    ];
+  }
+
+  static Future<List<IntakeEntity>> _tryLoadLastSevenDaysIntakes() async {
+    try {
+      final getIntake = locator<GetIntakeUsecase>();
+      int offsetH = 0;
+      int offsetM = 0;
+      try {
+        final cfg = await locator<GetConfigUsecase>().getConfig();
+        offsetH = cfg.dayStartOffsetHours;
+        offsetM = cfg.dayStartOffsetMinutes;
+      } catch (_) {}
+      final now = DateTime.now();
+      final futures = <Future<List<IntakeEntity>>>[];
+      for (int d = 0; d < 7; d++) {
+        final day = DateTime(now.year, now.month, now.day)
+            .subtract(Duration(days: d));
+        futures.add(getIntake.getBreakfastIntakeByDay(day, dayStartOffsetHours: offsetH, dayStartOffsetMinutes: offsetM));
+        futures.add(getIntake.getLunchIntakeByDay(day, dayStartOffsetHours: offsetH, dayStartOffsetMinutes: offsetM));
+        futures.add(getIntake.getDinnerIntakeByDay(day, dayStartOffsetHours: offsetH, dayStartOffsetMinutes: offsetM));
+        futures.add(getIntake.getSnackIntakeByDay(day, dayStartOffsetHours: offsetH, dayStartOffsetMinutes: offsetM));
+      }
+      final lists = await Future.wait(futures);
+      return [for (final l in lists) ...l];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static List<Map<String, dynamic>> _serializeMicros(
+    NutrientPanelTotals totals,
+    UserEntity? user,
+  ) {
+    final defs = _buildCnMicroDefs(totals, user);
+    final list = <Map<String, dynamic>>[];
+    for (final m in defs) {
+      if (m.val <= 0) continue;
+      final sources = totals.contributorsByKey[m.key] ?? const [];
+      final covered = totals.coveredMealCountByKey[m.key] ?? 0;
+      final total = totals.totalMealCount;
+      final exceedsUl = m.ul != null && m.ul! > 0 && m.val > m.ul!;
+      list.add({
+        'key': m.key,
+        'label': m.label,
+        'value': double.parse(m.val.toStringAsFixed(2)),
+        'reference': m.ref,
+        if (m.ul != null) 'ul': m.ul,
+        'exceedsUl': exceedsUl,
+        'unit': m.unit,
+        'isLimit': m.isLimit,
+        'coveredMeals': covered,
+        'totalMeals': total,
+        'isLowerBound': total > 0 && covered < total,
+        'sources': sources
+            .map((c) => {
+                  'name': c.name,
+                  'amount': double.parse(c.amount.toStringAsFixed(2)),
+                })
+            .toList(),
+      });
+    }
+    return list;
+  }
+
+  /// 构造包含「今日微量元素汇总（中国 DRIs 2023 + UL 红线 + 逐项覆盖度）」「7日均值」与
+  /// 「今日补剂活性成分」的完整云端同步 JSON。
   Future<Map<String, dynamic>> toSyncJsonWithMicronutrients({
     String? ownerDisplayName,
   }) async {
@@ -141,6 +251,7 @@ class DailyDietSnapshot {
       return base;
     }
 
+    final user = await _tryLoadUser();
     final fallbacks = await DailyNutrientPanel.loadCustomFallbackMaps();
     final activeItems = await DailyNutrientPanel.loadActiveIngredientMaps();
     final totals = NutrientPanelTotals.fromIntakes(
@@ -150,48 +261,6 @@ class DailyDietSnapshot {
       activeItemByCode: activeItems.byCode,
       activeItemByName: activeItems.byName,
     );
-
-    final rawMicroDefs = <({
-      String key,
-      String label,
-      double val,
-      double ref,
-      String unit,
-      bool isLimit,
-    })>[
-      (key: NutrientPanelKeys.fiber, label: '膳食纤维', val: totals.fiberG, ref: DailyNutrientPanel.defaultFibreRefG, unit: 'g', isLimit: false),
-      (key: NutrientPanelKeys.sodium, label: '钠', val: totals.sodiumMg, ref: DailyNutrientPanel.defaultSodiumRefMg, unit: 'mg', isLimit: true),
-      (key: NutrientPanelKeys.saturatedFat, label: '饱和脂肪', val: totals.saturatedFatG, ref: DailyNutrientPanel.defaultSaturatedFatRefG, unit: 'g', isLimit: true),
-      (key: NutrientPanelKeys.sugar, label: '糖', val: totals.sugarG, ref: DailyNutrientPanel.defaultSugarRefG, unit: 'g', isLimit: true),
-      (key: NutrientPanelKeys.calcium, label: '钙', val: totals.calciumMg, ref: DailyNutrientPanel.defaultCalciumRefMg, unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.iron, label: '铁', val: totals.ironMg, ref: 14.0, unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.zinc, label: '锌', val: totals.zincMg, ref: DailyNutrientPanel.defaultZincRefMg, unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.potassium, label: '钾', val: totals.potassiumMg, ref: DailyNutrientPanel.defaultPotassiumRefMg, unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.magnesium, label: '镁', val: totals.magnesiumMg, ref: DailyNutrientPanel.defaultMagnesiumRefMg, unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.vitaminC, label: '维生素C', val: totals.vitaminCMg, ref: DailyNutrientPanel.defaultVitaminCRefMg, unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.vitaminD, label: '维生素D', val: totals.vitaminDMcg, ref: DailyNutrientPanel.defaultVitaminDRefUg, unit: 'µg', isLimit: false),
-      (key: NutrientPanelKeys.vitaminB12, label: '维生素B12', val: totals.vitaminB12Mcg, ref: DailyNutrientPanel.defaultVitaminB12RefUg, unit: 'µg', isLimit: false),
-    ];
-
-    final microList = <Map<String, dynamic>>[];
-    for (final m in rawMicroDefs) {
-      if (m.val <= 0) continue;
-      final sources = totals.contributorsByKey[m.key] ?? const [];
-      microList.add({
-        'key': m.key,
-        'label': m.label,
-        'value': double.parse(m.val.toStringAsFixed(2)),
-        'reference': m.ref,
-        'unit': m.unit,
-        'isLimit': m.isLimit,
-        'sources': sources
-            .map((c) => {
-                  'name': c.name,
-                  'amount': double.parse(c.amount.toStringAsFixed(2)),
-                })
-            .toList(),
-      });
-    }
 
     final supList = <Map<String, dynamic>>[];
     for (final sup in totals.activeSupplements) {
@@ -211,10 +280,24 @@ class DailyDietSnapshot {
       });
     }
 
-    base['micronutrients'] = microList;
+    base['driStandard'] = 'CN_DRIs_2023';
+    base['micronutrients'] = _serializeMicros(totals, user);
     base['activeSupplements'] = supList;
     base['annotatedMealCount'] = totals.annotatedMealCount;
     base['totalMealCount'] = totals.totalMealCount;
+
+    final weekIntakes = await _tryLoadLastSevenDaysIntakes();
+    if (weekIntakes.isNotEmpty) {
+      final weeklyTotals = NutrientPanelTotals.fromIntakes(
+        weekIntakes,
+        weekly: true,
+        fallbackByCode: fallbacks.byCode,
+        fallbackByName: fallbacks.byName,
+        activeItemByCode: activeItems.byCode,
+        activeItemByName: activeItems.byName,
+      );
+      base['weeklyMicronutrients'] = _serializeMicros(weeklyTotals, user);
+    }
     return base;
   }
 
@@ -423,6 +506,7 @@ class DailyDietAnalysisService {
       }
       return buf.toString();
     }
+    final user = await DailyDietSnapshot._tryLoadUser();
     final fallbacks = await DailyNutrientPanel.loadCustomFallbackMaps();
     final activeItems = await DailyNutrientPanel.loadActiveIngredientMaps();
     final totals = NutrientPanelTotals.fromIntakes(
@@ -436,38 +520,27 @@ class DailyDietAnalysisService {
     String fmtVal(double v, String unit) =>
         '${v.toStringAsFixed(v >= 10 ? 0 : 1)}$unit';
 
-    final items = <({
-      String key,
-      String label,
-      double val,
-      double ref,
-      String unit,
-      bool isLimit,
-    })>[
-      (key: NutrientPanelKeys.fiber, label: '膳食纤维', val: totals.fiberG, ref: DailyNutrientPanel.defaultFibreRefG, unit: 'g', isLimit: false),
-      (key: NutrientPanelKeys.sodium, label: '钠', val: totals.sodiumMg, ref: DailyNutrientPanel.defaultSodiumRefMg, unit: 'mg', isLimit: true),
-      (key: NutrientPanelKeys.saturatedFat, label: '饱和脂肪', val: totals.saturatedFatG, ref: DailyNutrientPanel.defaultSaturatedFatRefG, unit: 'g', isLimit: true),
-      (key: NutrientPanelKeys.sugar, label: '糖', val: totals.sugarG, ref: DailyNutrientPanel.defaultSugarRefG, unit: 'g', isLimit: true),
-      (key: NutrientPanelKeys.calcium, label: '钙', val: totals.calciumMg, ref: DailyNutrientPanel.defaultCalciumRefMg, unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.iron, label: '铁', val: totals.ironMg, ref: 14.0, unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.zinc, label: '锌', val: totals.zincMg, ref: DailyNutrientPanel.defaultZincRefMg, unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.potassium, label: '钾', val: totals.potassiumMg, ref: DailyNutrientPanel.defaultPotassiumRefMg, unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.magnesium, label: '镁', val: totals.magnesiumMg, ref: DailyNutrientPanel.defaultMagnesiumRefMg, unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.vitaminC, label: '维生素C', val: totals.vitaminCMg, ref: DailyNutrientPanel.defaultVitaminCRefMg, unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.vitaminD, label: '维生素D', val: totals.vitaminDMcg, ref: DailyNutrientPanel.defaultVitaminDRefUg, unit: 'µg', isLimit: false),
-      (key: NutrientPanelKeys.vitaminB12, label: '维生素B12', val: totals.vitaminB12Mcg, ref: DailyNutrientPanel.defaultVitaminB12RefUg, unit: 'µg', isLimit: false),
-    ];
+    final items = DailyDietSnapshot._buildCnMicroDefs(totals, user);
 
     final lines = <String>[];
     for (final item in items) {
       if (item.val <= 0) continue;
-      final refPrefix = item.isLimit ? '上限' : '参考';
+      final refPrefix = item.isLimit ? '上限' : '中国DRIs参考';
+      final covered = totals.coveredMealCountByKey[item.key] ?? 0;
+      final total = totals.totalMealCount;
+      final lowerPrefix = (total > 0 && covered < total) ? '≥' : '';
+      final covText = (total > 0 && covered < total)
+          ? ' [仅$covered/$total项有数据]'
+          : '';
+      final ulText = (item.ul != null && item.val > item.ul!)
+          ? ' 【已超UL上限 ${fmtVal(item.ul!, item.unit)}】'
+          : '';
       final sources = totals.contributorsByKey[item.key];
       final sourceText = (sources != null && sources.isNotEmpty)
           ? '（主要来源：${sources.map((c) => '${c.name} ${fmtVal(c.amount, item.unit)}').join('、')}）'
           : '';
       lines.add(
-        '- ${item.label}：${fmtVal(item.val, item.unit)} / $refPrefix ${fmtVal(item.ref, item.unit)}$sourceText',
+        '- ${item.label}：$lowerPrefix${fmtVal(item.val, item.unit)} / $refPrefix ${fmtVal(item.ref, item.unit)}$ulText$covText$sourceText',
       );
     }
 

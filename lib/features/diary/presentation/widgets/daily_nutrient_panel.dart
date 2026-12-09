@@ -92,11 +92,19 @@ class DailyNutrientPanel extends StatefulWidget {
   static double defaultReferenceFor(
     String nutrientKey,
     UserEntity? user,
-    double fallback,
-  ) {
+    double fallback, {
+    DriStandard standard = DriStandard.iom,
+  }) {
     if (user != null) {
-      final dri = getReferenceFor(nutrient: nutrientKey, user: user);
+      final dri = getReferenceFor(
+        nutrient: nutrientKey,
+        user: user,
+        standard: standard,
+      );
       if (dri != null) return dri.amount;
+    }
+    if (standard == DriStandard.cn2023) {
+      return getChinaAdultDefaultReference(nutrientKey) ?? fallback;
     }
     return fallback;
   }
@@ -188,6 +196,7 @@ class DailyNutrientPanel extends StatefulWidget {
 
 class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
   _NutrientView _view = _NutrientView.day;
+  DriStandard _standard = DriStandard.cn2023;
   // Collapsed by default — see the build method's note on visual weight.
   // Persists for the lifetime of the screen; revisiting the day view
   // resets it, which feels right given how secondary the detail is.
@@ -380,7 +389,12 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
       double fallback,
     ) {
       return trackedOverride() ??
-          DailyNutrientPanel.defaultReferenceFor(nutrientKey, user, fallback);
+          DailyNutrientPanel.defaultReferenceFor(
+            nutrientKey,
+            user,
+            fallback,
+            standard: _standard,
+          );
     }
 
     final fiberRefG = resolveWithDri(
@@ -431,11 +445,13 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
       NutrientPanelKeys.zinc,
       user,
       _zincRefForUser(user),
+      standard: _standard,
     );
     final vitaminCRefMg = DailyNutrientPanel.defaultReferenceFor(
       NutrientPanelKeys.vitaminC,
       user,
       _vitaminCRefForUser(user),
+      standard: _standard,
     );
 
     final s = S.of(context);
@@ -568,8 +584,11 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
               label: row.label,
               value: row.value,
               reference: row.reference,
+              upperLimit: getUpperLimitFor(row.key, standard: _standard),
               unit: row.unit,
               excessMatters: row.excessMatters,
+              coveredMeals: totals.coveredMealCountByKey[row.key] ?? 0,
+              totalMeals: totals.totalMealCount,
               contributors:
                   totals.contributorsByKey[row.key] ?? const <NutrientContributor>[],
             ),
@@ -680,20 +699,36 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
             children: [
               Row(
                 children: [
-                  Expanded(
-                    child: totals.totalMealCount > 0
-                        ? Text(
-                            '已匹配 ${totals.annotatedMealCount}/${totals.totalMealCount} 项餐食 · 未标注不计入',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.bodySmall?.copyWith(
-                              color: palette.textMuted,
-                              fontSize: 11.5,
-                            ),
-                          )
-                        : const SizedBox.shrink(),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () {
+                      setState(() {
+                        _standard = _standard == DriStandard.cn2023
+                            ? DriStandard.iom
+                            : DriStandard.cn2023;
+                      });
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.surfaceMuted,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        _standard == DriStandard.cn2023
+                            ? '中国 DRIs 2023 ▾'
+                            : '美国 IOM ▾',
+                        style: textTheme.labelSmall?.copyWith(
+                          color: palette.textStrong,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                   ),
-                  const SizedBox(width: Dimens.spacing8),
+                  const Spacer(),
                   SegmentedButton<_NutrientView>(
                     style: const ButtonStyle(
                       visualDensity: VisualDensity.compact,
@@ -917,6 +952,7 @@ class NutrientPanelTotals {
   final double magnesiumMg;
   final int annotatedMealCount;
   final int totalMealCount;
+  final Map<String, int> coveredMealCountByKey;
   final Map<String, List<NutrientContributor>> contributorsByKey;
   final List<SupplementActiveTotal> activeSupplements;
 
@@ -935,6 +971,7 @@ class NutrientPanelTotals {
     required this.magnesiumMg,
     this.annotatedMealCount = 0,
     this.totalMealCount = 0,
+    this.coveredMealCountByKey = const {},
     this.contributorsByKey = const {},
     this.activeSupplements = const [],
   });
@@ -1082,16 +1119,20 @@ class NutrientPanelTotals {
     }
 
     final contributorsByKey = <String, List<NutrientContributor>>{};
+    final coveredMealCountByKey = <String, int>{};
 
     double sumWithContributors(
       String key,
       double? Function(IntakeEntity intake, MealNutrimentsEntity? fb) pickPer100,
     ) {
       double total = 0;
+      int covered = 0;
       final byFood = <String, double>{};
       for (final intake in intakes) {
         final per100 = pickPer100(intake, resolveFallback(intake));
-        if (per100 == null || per100 <= 0) continue;
+        if (per100 == null) continue;
+        covered++;
+        if (per100 <= 0) continue;
         final contribution = intake.amount * per100 / 100.0;
         if (contribution <= 0) continue;
         total += contribution;
@@ -1100,11 +1141,12 @@ class NutrientPanelTotals {
             : '未知食物';
         byFood[foodName] = (byFood[foodName] ?? 0) + contribution;
       }
+      coveredMealCountByKey[key] = covered;
       if (byFood.isNotEmpty) {
         final sorted = byFood.entries.toList()
           ..sort((a, b) => b.value.compareTo(a.value));
         contributorsByKey[key] = sorted
-            .take(3)
+            .take(5)
             .map(
               (e) => NutrientContributor(
                 name: e.key,
@@ -1292,6 +1334,7 @@ class NutrientPanelTotals {
       ),
       annotatedMealCount: annotatedCount,
       totalMealCount: intakes.length,
+      coveredMealCountByKey: coveredMealCountByKey,
       contributorsByKey: contributorsByKey,
       activeSupplements: activeSupplements,
     );
@@ -1465,6 +1508,7 @@ class _NutrientRow extends StatelessWidget {
   final String label;
   final double value;
   final double reference;
+  final double? upperLimit;
   final String unit;
 
   /// Whether going over the reference is a problem (sodium, saturated fat,
@@ -1472,31 +1516,46 @@ class _NutrientRow extends StatelessWidget {
   /// potassium, vitamin D, vitamin B12, magnesium). Affects the colour the
   /// bar turns when the user goes over.
   final bool excessMatters;
+  final int coveredMeals;
+  final int totalMeals;
   final List<NutrientContributor> contributors;
 
   const _NutrientRow({
     required this.label,
     required this.value,
     required this.reference,
+    this.upperLimit,
     required this.unit,
     required this.excessMatters,
+    this.coveredMeals = 0,
+    this.totalMeals = 0,
     this.contributors = const [],
   });
 
-  String _formatContribution(double v) =>
-      '${v.toStringAsFixed(v >= 10 ? 0 : 1)}$unit';
+  String _formatNum(double v) => v.toStringAsFixed(v >= 10 ? 0 : 1);
+
+  String _formatContribution(double v) => '${_formatNum(v)}$unit';
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final palette = isDark ? AppPalette.dark : AppPalette.light;
+    final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final ratio = reference > 0 ? value / reference : 0.0;
     final clamped = ratio.clamp(0.0, 1.0).toDouble();
-    final color = _colorForRatio(context, ratio);
-    final valueLabel = '${value.toStringAsFixed(value >= 10 ? 0 : 1)}'
-        ' / ${reference.toStringAsFixed(reference >= 10 ? 0 : 1)}$unit';
+    final exceedsUl = upperLimit != null && upperLimit! > 0 && value > upperLimit!;
+    final color = exceedsUl ? scheme.error : _colorForRatio(context, ratio);
+    final isLowerBound =
+        totalMeals > 0 && coveredMeals < totalMeals && value > 0;
+    final valuePrefix = isLowerBound ? '≥ ' : '';
+    final valueLabel =
+        '$valuePrefix${_formatNum(value)} / ${_formatNum(reference)}$unit';
+
+    final coverageNote = (totalMeals > 0 && coveredMeals < totalMeals)
+        ? '仅 $coveredMeals/$totalMeals 项有数据'
+        : null;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: Dimens.spacing8),
@@ -1507,19 +1566,42 @@ class _NutrientRow extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Expanded(
-                child: Text(
-                  label,
-                  style: textTheme.bodyMedium?.copyWith(color: palette.textStrong),
-                  overflow: TextOverflow.ellipsis,
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        label,
+                        style: textTheme.bodyMedium?.copyWith(color: palette.textStrong),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (exceedsUl) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.error.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '超上限 ${_formatNum(upperLimit!)}$unit',
+                          style: textTheme.labelSmall?.copyWith(
+                            color: scheme.error,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 10.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  // For ceiling nutrients (sodium, saturated fat, sugar) the
-                  // reference is a limit to stay under, not a target to reach.
-                  // A small qualifier says so, since the bare "x / y" reads as
-                  // a goal otherwise.
                   if (excessMatters) ...[
                     Text(
                       s.nutrientPanelLimitLabel,
@@ -1533,7 +1615,7 @@ class _NutrientRow extends StatelessWidget {
                   Text(
                     valueLabel,
                     style: textTheme.bodySmall?.copyWith(
-                      color: palette.textStrong,
+                      color: exceedsUl ? scheme.error : palette.textStrong,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -1551,11 +1633,15 @@ class _NutrientRow extends StatelessWidget {
               valueColor: AlwaysStoppedAnimation<Color>(color),
             ),
           ),
-          if (contributors.isNotEmpty) ...[
+          if (contributors.isNotEmpty || coverageNote != null) ...[
             const SizedBox(height: 5),
             Text(
-              '来源：${contributors.map((c) => '${c.name} ${_formatContribution(c.amount)}').join(' · ')}',
-              maxLines: 1,
+              [
+                ?coverageNote,
+                if (contributors.isNotEmpty)
+                  '来源：${contributors.map((c) => '${c.name} ${_formatContribution(c.amount)}').join(' · ')}',
+              ].join(' · '),
+              maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: textTheme.bodySmall?.copyWith(
                 color: palette.textMuted,

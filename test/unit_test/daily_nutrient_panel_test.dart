@@ -3,6 +3,11 @@ import 'package:opennutritracker/core/domain/entity/config_entity.dart';
 import 'package:opennutritracker/core/domain/entity/intake_entity.dart';
 import 'package:opennutritracker/core/domain/entity/intake_type_entity.dart';
 import 'package:opennutritracker/core/domain/entity/app_theme_entity.dart';
+import 'package:opennutritracker/core/domain/entity/user_entity.dart';
+import 'package:opennutritracker/core/domain/entity/user_gender_entity.dart';
+import 'package:opennutritracker/core/domain/entity/user_pal_entity.dart';
+import 'package:opennutritracker/core/domain/entity/user_weight_goal_entity.dart';
+import 'package:opennutritracker/core/utils/calc/dri_reference.dart';
 import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_nutriments_entity.dart';
@@ -398,6 +403,63 @@ void main() {
       expect(activeNames, contains('维生素K2（来源于甲萘醌-7）'));
       expect(activeNames.any((n) => n.contains('胆钙化醇')), isFalse);
       expect(activeNames.any((n) => n.contains('柠檬酸钙')), isFalse);
+    });
+
+    test('computes per-nutrient coverage and China DRIs 2023 + UL red-lines', () {
+      final intakes = <IntakeEntity>[
+        _intake(amountGrams: 100, meal: _meal(sodium: 300, potassium: 200)),
+        _intake(amountGrams: 100, meal: _meal(sodium: 500)),
+      ];
+      final totals = NutrientPanelTotals.fromIntakes(intakes);
+      expect(totals.totalMealCount, 2);
+      expect(totals.coveredMealCountByKey[NutrientPanelKeys.sodium], 2);
+      expect(totals.coveredMealCountByKey[NutrientPanelKeys.potassium], 1);
+      expect(totals.coveredMealCountByKey[NutrientPanelKeys.calcium], 0);
+
+      final adultMale = UserEntity(
+        birthday: DateTime(1996, 1, 1),
+        heightCM: 175,
+        weightKG: 70,
+        gender: UserGenderEntity.male,
+        goal: UserWeightGoalEntity.maintainWeight,
+        pal: UserPALEntity.sedentary,
+      );
+      expect(
+        getReferenceFor(
+          nutrient: NutrientPanelKeys.potassium,
+          user: adultMale,
+          standard: DriStandard.cn2023,
+        )?.amount,
+        2000,
+      );
+      expect(
+        getReferenceFor(
+          nutrient: NutrientPanelKeys.calcium,
+          user: adultMale,
+          standard: DriStandard.cn2023,
+        )?.amount,
+        800,
+      );
+      expect(
+        getReferenceFor(
+          nutrient: NutrientPanelKeys.iron,
+          user: adultMale,
+          standard: DriStandard.cn2023,
+        )?.amount,
+        12,
+      );
+      expect(
+        getReferenceFor(
+          nutrient: NutrientPanelKeys.vitaminC,
+          user: adultMale,
+          standard: DriStandard.cn2023,
+        )?.amount,
+        100,
+      );
+      expect(
+        getUpperLimitFor(NutrientPanelKeys.vitaminD, standard: DriStandard.cn2023),
+        50.0,
+      );
     });
   });
 }

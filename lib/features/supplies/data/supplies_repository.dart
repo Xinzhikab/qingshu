@@ -2,6 +2,21 @@ import 'package:flutter/foundation.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:opennutritracker/features/supplies/domain/supply_item.dart';
 
+/// 单次自动打卡/回退的结果摘要（供食物库秒记等界面给出即时库存反馈）。
+class SupplyCheckInResult {
+  final String name;
+  final double delta;
+  final String unit;
+  final double remaining;
+
+  const SupplyCheckInResult({
+    required this.name,
+    required this.delta,
+    required this.unit,
+    required this.remaining,
+  });
+}
+
 /// 本地 Hive 持久化仓储：无需额外 TypeAdapter，直接以 JSON 字符串存储在 `SuppliesBox`。
 class SuppliesRepository {
   static const _boxName = 'SuppliesBox';
@@ -111,6 +126,29 @@ class SuppliesRepository {
     revision.value++;
   }
 
+  /// 合并同名自建食物时，将原绑定到 [fromFoodIds] 的日用品自动改绑到 [toFoodId]，避免联动失效。
+  Future<int> remapLinkedFoodId({
+    required Iterable<String> fromFoodIds,
+    required String toFoodId,
+  }) async {
+    final fromSet = {
+      for (final id in fromFoodIds)
+        if (id.trim().isNotEmpty && id.trim() != toFoodId.trim()) id.trim(),
+    };
+    final targetId = toFoodId.trim();
+    if (fromSet.isEmpty || targetId.isEmpty) return 0;
+    final items = await loadAll();
+    var updatedCount = 0;
+    for (final item in items) {
+      final linked = item.linkedFoodId?.trim();
+      if (linked != null && fromSet.contains(linked)) {
+        await upsert(item.copyWith(linkedFoodId: targetId));
+        updatedCount++;
+      }
+    }
+    return updatedCount;
+  }
+
   Future<void> saveOrder(List<SupplyItem> ordered) async {
     final box = await _openBox();
     for (var i = 0; i < ordered.length; i++) {
@@ -121,30 +159,103 @@ class SuppliesRepository {
     revision.value++;
   }
 
-  /// 记录食物或食谱时自动匹配同名/包含关系的日用品并打卡扣减库存。
-  static Future<void> autoCheckInForMeal({
+  /// 记录食物或食谱时自动匹配关联 ID 或同名日用品并打卡扣减库存，返回实际扣减明细。
+  static Future<List<SupplyCheckInResult>> autoCheckInForMeal({
+    String? mealCode,
     required String? mealName,
     required double amount,
     required String unit,
+    double? servingGrams,
   }) async {
+    final code = mealCode?.trim() ?? '';
     final raw = mealName?.trim() ?? '';
-    if (raw.length < 2) return;
+    if (code.isEmpty && raw.length < 2) return const [];
 
     final repo = SuppliesRepository();
     final items = await repo.loadAll();
-    if (items.isEmpty) return;
+    if (items.isEmpty) return const [];
 
-    final targets = SupplyItem.selectAutoCheckInTargets(items, raw);
-    if (targets.isEmpty) return;
+    final targets = SupplyItem.selectAutoCheckInTargets(
+      items,
+      raw,
+      mealCode: code,
+    );
+    if (targets.isEmpty) return const [];
 
     final todayKey = SupplyItem.todayDateKey();
+    final results = <SupplyCheckInResult>[];
     for (final item in targets) {
+      final calc = item.computeAutoDelta(
+        amount: amount,
+        unit: unit,
+        servingGrams: servingGrams,
+      );
       final updated = item.applyAutoCheckIn(
         amount: amount,
         unit: unit,
         todayKey: todayKey,
+        servingGrams: servingGrams,
       );
       await repo.upsert(updated);
+      results.add(
+        SupplyCheckInResult(
+          name: updated.name,
+          delta: calc.delta,
+          unit: updated.unit,
+          remaining: updated.remainingQuantity,
+        ),
+      );
     }
+    return results;
+  }
+
+  /// 删除今日误记餐食时，同步回退对应的日用库存与今日打卡次数。
+  static Future<List<SupplyCheckInResult>> rollbackCheckInForMeal({
+    String? mealCode,
+    required String? mealName,
+    required double amount,
+    required String unit,
+    double? servingGrams,
+  }) async {
+    final code = mealCode?.trim() ?? '';
+    final raw = mealName?.trim() ?? '';
+    if (code.isEmpty && raw.length < 2) return const [];
+
+    final repo = SuppliesRepository();
+    final items = await repo.loadAll();
+    if (items.isEmpty) return const [];
+
+    final targets = SupplyItem.selectAutoCheckInTargets(
+      items,
+      raw,
+      mealCode: code,
+    );
+    if (targets.isEmpty) return const [];
+
+    final todayKey = SupplyItem.todayDateKey();
+    final results = <SupplyCheckInResult>[];
+    for (final item in targets) {
+      final calc = item.computeAutoDelta(
+        amount: amount,
+        unit: unit,
+        servingGrams: servingGrams,
+      );
+      final updated = item.applyAutoRollback(
+        amount: amount,
+        unit: unit,
+        todayKey: todayKey,
+        servingGrams: servingGrams,
+      );
+      await repo.upsert(updated);
+      results.add(
+        SupplyCheckInResult(
+          name: updated.name,
+          delta: calc.delta,
+          unit: updated.unit,
+          remaining: updated.remainingQuantity,
+        ),
+      );
+    }
+    return results;
   }
 }

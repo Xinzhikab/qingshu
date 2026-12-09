@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:equatable/equatable.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -19,6 +21,7 @@ import 'package:opennutritracker/core/utils/calc/macro_calc.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/tracked_day_lock.dart';
 import 'package:opennutritracker/features/diary/presentation/bloc/diary_bloc.dart';
+import 'package:opennutritracker/features/meal_detail/presentation/bloc/meal_detail_bloc.dart';
 
 part 'calendar_day_event.dart';
 
@@ -200,6 +203,9 @@ class CalendarDayBloc extends Bloc<CalendarDayEvent, CalendarDayState> {
         proteinTracked: intakeEntity.totalProteinsGram,
       );
     });
+    unawaited(
+      MealDetailBloc.rollbackSuppliesForDeletedMeal(intakeEntity, day),
+    );
   }
 
   Future<void> updateIntakeItem(

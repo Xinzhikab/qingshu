@@ -263,6 +263,19 @@ void main() {
       expect(ds.getAllCustomMeals(), hasLength(1));
     });
 
+    test('deleteCustomMealAt removes only one of two same-name no-code meals',
+        () async {
+      await box.add(_meal(code: null, name: '钙片', kcal: 10));
+      await box.add(_meal(code: null, name: '钙片', kcal: 20));
+
+      await ds.deleteCustomMealAt(0, expectedMealKey: '钙片');
+
+      final remaining = ds.getAllCustomMeals();
+      expect(remaining, hasLength(1));
+      expect(remaining.single.nutriments.energyKcal100, equals(20));
+      expect(ds.hasCustomMealWithKey('钙片'), isTrue);
+    });
+
     test('getAllCustomMeals returns an empty list initially', () {
       expect(ds.getAllCustomMeals(), isEmpty);
     });

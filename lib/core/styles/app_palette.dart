@@ -100,6 +100,23 @@ class AppPalette {
     );
   }
 
+  /// Harmonizes [seed] for the active [brightness] before applying it via
+  /// [withAccent], so picked colours stay refined on light glass cards and
+  /// crisp/luminous on dark glass cards without washing out or looking muddy.
+  AppPalette withHarmonizedAccent(Color seed) {
+    final hsl = HSLColor.fromColor(seed);
+    final harmonized = brightness == Brightness.light
+        ? hsl
+              .withSaturation(hsl.saturation.clamp(0.36, 0.80))
+              .withLightness(hsl.lightness.clamp(0.30, 0.46))
+              .toColor()
+        : hsl
+              .withSaturation(hsl.saturation.clamp(0.42, 0.82))
+              .withLightness(hsl.lightness.clamp(0.60, 0.76))
+              .toColor();
+    return withAccent(harmonized);
+  }
+
   /// The text or icon colour for content drawn on [background]: whichever of
   /// white or the warm dark ink gives the higher WCAG contrast ratio. When
   /// neither reaches AA (4.5:1), as on red, teal, blue and pink, pure black

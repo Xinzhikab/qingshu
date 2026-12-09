@@ -8,6 +8,9 @@ import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/utils/id_generator.dart';
 import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
 import 'package:opennutritracker/features/food_library/data/nutrition_label_ai_service.dart';
+import 'package:opennutritracker/features/supplies/data/supplies_repository.dart';
+
+enum _DuplicateNameAction { overwriteExisting, saveWithSuggestedName, cancel }
 
 /// 详细自定义食物 / 运动补给品录入页（一次配置，永久复用）：
 /// - 支持「按每 100g/ml」与「按每份（如 1勺 30g）」双录入模式，自动折算
@@ -484,6 +487,118 @@ class _EditCustomFoodPageState extends State<EditCustomFoodPage> {
     }
   }
 
+  String _briefSummaryOf(FoodLibraryItem item) {
+    final parts = <String>[];
+    if (item.brand != null && item.brand!.trim().isNotEmpty) {
+      parts.add(item.brand!.trim());
+    }
+    final primary = item.primaryServing;
+    if (primary != null && primary.grams > 0) {
+      final kcal = (item.kcal100 * primary.grams / 100.0).round();
+      parts.add('$kcal千卡/${primary.label}(${_fmtNum(primary.grams)}${item.baseUnit})');
+    } else {
+      parts.add('${item.kcal100.round()}千卡/100${item.baseUnit}');
+    }
+    if (item.micronutrients.isNotEmpty) {
+      parts.add(
+        item.micronutrients.entries
+            .take(2)
+            .map((e) => '${e.key} ${e.value}')
+            .join(' · '),
+      );
+    }
+    return parts.join(' · ');
+  }
+
+  Future<_DuplicateNameAction?> _showDuplicateNameDialog({
+    required String name,
+    required List<FoodLibraryItem> duplicates,
+    required String suggestedName,
+  }) {
+    final primaryExisting = duplicates.first;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final palette = isDark ? AppPalette.dark : AppPalette.light;
+    return showDialog<_DuplicateNameAction>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('已有同名自建条目'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '你的自建食物库里已有${duplicates.length > 1 ? ' ${duplicates.length} 条' : ''}「$name」：',
+                style: theme.textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 8),
+              for (final dup in duplicates.take(3))
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: palette.surfaceMuted,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        dup.name,
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _briefSummaryOf(dup),
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: palette.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 4),
+              Text(
+                '为避免同名混淆，建议覆盖更新原条目（保留收藏与日用绑定），或加上品牌/规格区分：',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: palette.textMuted,
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () =>
+                Navigator.of(ctx).pop(_DuplicateNameAction.cancel),
+            child: const Text('返回改名'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx)
+                .pop(_DuplicateNameAction.saveWithSuggestedName),
+            child: Text('存为「$suggestedName」'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.of(ctx).pop(_DuplicateNameAction.overwriteExisting),
+            child: Text(
+              duplicates.length == 1
+                  ? '覆盖原条目'
+                  : '覆盖「${primaryExisting.brand?.trim().isNotEmpty == true ? primaryExisting.brand!.trim() : '最近那条'}」',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _save() async {
     final name = _nameCtrl.text.trim();
     if (name.isEmpty || _saving) return;
@@ -525,12 +640,55 @@ class _EditCustomFoodPageState extends State<EditCustomFoodPage> {
       }
     }
 
-    final id = widget.editing?.id ?? 'user_food_${IdGenerator.getUniqueID()}';
+    final brand =
+        _brandCtrl.text.trim().isNotEmpty ? _brandCtrl.text.trim() : null;
+    var finalName = name;
+    var id = widget.editing?.id ?? 'user_food_${IdGenerator.getUniqueID()}';
+    String? oldEditingIdToRemove;
+
+    // 入口防重：保存前检测是否存在同名自建食物，支持一键覆盖原条目或自动带品牌/规格区分另存
+    final duplicates = await CnFoodDataSource.instance.findCustomFoodsByName(
+      name,
+      excludeId: widget.editing?.id,
+    );
+    if (duplicates.isNotEmpty) {
+      if (!mounted) return;
+      final suggestedName =
+          await CnFoodDataSource.instance.suggestUniqueCustomName(
+        name,
+        brand: brand,
+        servingLabel:
+            finalServings.isNotEmpty ? finalServings.first.label : null,
+        excludeId: widget.editing?.id,
+      );
+      if (!mounted) return;
+      final action = await _showDuplicateNameDialog(
+        name: name,
+        duplicates: duplicates,
+        suggestedName: suggestedName,
+      );
+      if (!mounted) return;
+      if (action == null || action == _DuplicateNameAction.cancel) {
+        setState(() => _saving = false);
+        return;
+      }
+      if (action == _DuplicateNameAction.overwriteExisting) {
+        final target = duplicates.first;
+        if (widget.editing != null && widget.editing!.id != target.id) {
+          oldEditingIdToRemove = widget.editing!.id;
+        }
+        id = target.id;
+      } else if (action == _DuplicateNameAction.saveWithSuggestedName) {
+        finalName = suggestedName;
+        _nameCtrl.text = suggestedName;
+      }
+    }
+
     final item = FoodLibraryItem(
       id: id,
-      name: name,
+      name: finalName,
       category: _category,
-      brand: _brandCtrl.text.trim().isNotEmpty ? _brandCtrl.text.trim() : null,
+      brand: brand,
       barcode: _barcodeCtrl.text.trim().isNotEmpty ? _barcodeCtrl.text.trim() : null,
       baseUnit: _baseUnit,
       kcal100: double.parse(kcal100.toStringAsFixed(1)),
@@ -556,6 +714,16 @@ class _EditCustomFoodPageState extends State<EditCustomFoodPage> {
     );
 
     await CnFoodDataSource.instance.upsertCustomFood(item);
+    if (oldEditingIdToRemove != null) {
+      await SuppliesRepository().remapLinkedFoodId(
+        fromFoodIds: [oldEditingIdToRemove],
+        toFoodId: id,
+      );
+      await CnFoodDataSource.instance.mergeDuplicateCustomFood(
+        keepId: id,
+        removeIds: [oldEditingIdToRemove],
+      );
+    }
     if (_pinFavorite) {
       final favs = await CnFoodDataSource.instance.getFavoriteIds();
       if (!favs.contains(id)) {

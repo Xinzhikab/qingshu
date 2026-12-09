@@ -351,17 +351,23 @@ class _OpenNutriTrackerAppState extends State<OpenNutriTrackerApp>
     // builds), so the static palette always remains as a graceful fallback.
     final themeProvider = Provider.of<ThemeModeProvider>(context);
     final accentColor = themeProvider.accentColor;
+    final useMaterialYou = themeProvider.useMaterialYou;
     return DynamicColorBuilder(
       builder: (lightDynamic, darkDynamic) {
         // The friendly-flat canvas, surfaces and macro colours are fixed; only
-        // the single vivid accent follows the user. Material You (when enabled)
-        // or a picked accent drives that one role, otherwise the brand green.
+        // the single vivid accent follows the user. A picked accent wins; next
+        // comes Material You (when enabled on Android 12+); otherwise brand teal.
         AppPalette light = AppPalette.light;
         AppPalette dark = AppPalette.dark;
         if (accentColor != null) {
           final seed = Color(accentColor);
-          light = light.withAccent(seed);
-          dark = dark.withAccent(seed);
+          light = light.withHarmonizedAccent(seed);
+          dark = dark.withHarmonizedAccent(seed);
+        } else if (useMaterialYou &&
+            lightDynamic != null &&
+            darkDynamic != null) {
+          light = light.withHarmonizedAccent(lightDynamic.primary);
+          dark = dark.withHarmonizedAccent(darkDynamic.primary);
         }
         return _buildMaterialApp(context, light, dark);
       },

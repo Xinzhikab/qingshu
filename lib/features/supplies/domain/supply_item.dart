@@ -18,6 +18,12 @@ class SupplyItem {
   final String lastCheckDateKey;
   final int checkedCountToday;
 
+  /// 可选绑定的食物库条目 ID（如 `user_food_xxx` / `cn_sup_creatine`），优先于名称模糊匹配。
+  final String? linkedFoodId;
+
+  /// 当日用品按离散单位（片/粒/袋/瓶）记账时，1 单位对应的克数/毫升数，供跨单位自动扣减精确折算。
+  final double? gramsPerUnit;
+
   const SupplyItem({
     required this.id,
     required this.name,
@@ -33,6 +39,8 @@ class SupplyItem {
     required this.stockedAtMs,
     this.lastCheckDateKey = '',
     this.checkedCountToday = 0,
+    this.linkedFoodId,
+    this.gramsPerUnit,
   });
 
   double get remainingQuantity =>
@@ -62,18 +70,34 @@ class SupplyItem {
   static String normalizeName(String s) =>
       s.toLowerCase().replaceAll(_normPattern, '');
 
-  /// 纯函数：从日用品列表中选择与本次饮食记录 [mealName] 自动联动打卡的目标项。
+  static bool _isCompoundName(String norm) =>
+      norm.contains('+') ||
+      norm.contains('＋') ||
+      norm.contains('复合') ||
+      norm.contains('综合');
+
+  /// 纯函数：从日用品列表中选择与本次饮食记录自动联动打卡的目标项。
   /// 规则：
-  /// 1. 存在标准化后完全同名的项时，只返回精确匹配项（绝不误伤更长名称的复合产品，
-  ///    如吃「维生素D3」绝不误打卡「维生素D3钙片」）；
-  /// 2. 无精确匹配时，仅允许「食物名包含日用品名」（如「XX品牌乳清蛋白粉」匹配「乳清蛋白粉」），
-  ///    禁止反向子串匹配，且仅返回名称最长、最具体的一条。
+  /// 1. 优先匹配 [linkedFoodId] == [mealCode]（食物改名也不丢关联）；
+  /// 2. 存在标准化后完全同名的项时，只返回精确匹配项；
+  /// 3. 无精确匹配时，仅允许「食物名包含日用品名」，且复合产品名（含 `+` / `复合` / `综合`）
+  ///    禁止模糊误扣单方补剂（如吃「维生素D3+K2+钙片」绝不误扣单方「维生素D3」）。
   static List<SupplyItem> selectAutoCheckInTargets(
     List<SupplyItem> items,
-    String? mealName,
-  ) {
+    String? mealName, {
+    String? mealCode,
+  }) {
+    if (items.isEmpty) return const [];
+    final code = mealCode?.trim() ?? '';
+    if (code.isNotEmpty) {
+      final idMatches = items
+          .where((e) => (e.linkedFoodId?.trim() ?? '') == code)
+          .toList(growable: false);
+      if (idMatches.isNotEmpty) return idMatches;
+    }
+
     final raw = mealName?.trim() ?? '';
-    if (raw.length < 2 || items.isEmpty) return const [];
+    if (raw.length < 2) return const [];
     final mealNorm = normalizeName(raw);
     if (mealNorm.length < 2) return const [];
 
@@ -86,11 +110,13 @@ class SupplyItem {
     }
     if (exactMatches.isNotEmpty) return exactMatches;
 
+    final mealIsCompound = _isCompoundName(mealNorm);
     SupplyItem? best;
     var bestLen = 0;
     for (final item in items) {
       final supNorm = normalizeName(item.name);
       if (supNorm.length < 2) continue;
+      if (mealIsCompound && !_isCompoundName(supNorm)) continue;
       if (mealNorm.contains(supNorm) && supNorm.length > bestLen) {
         best = item;
         bestLen = supNorm.length;
@@ -99,24 +125,84 @@ class SupplyItem {
     return best != null ? [best] : const [];
   }
 
+  /// 计算本次记餐对应的日用扣减量与打卡次数增量（支持跨单位按 `gramsPerUnit` 或 `servingGrams` 精确折算）。
+  ({double delta, int checkIncrement}) computeAutoDelta({
+    required double amount,
+    required String unit,
+    double? servingGrams,
+  }) {
+    final uLower = unit.trim().toLowerCase();
+    final sameUnit = this.unit.trim().toLowerCase() == uLower && amount > 0;
+    double delta;
+    if (sameUnit) {
+      delta = amount;
+    } else if (amount > 0 &&
+        (uLower == 'g' || uLower == 'ml') &&
+        gramsPerUnit != null &&
+        gramsPerUnit! > 0) {
+      final rawUnits = amount / gramsPerUnit!;
+      final roundedHalf = (rawUnits * 2).round() / 2.0;
+      delta = (roundedHalf > 0 ? roundedHalf : rawUnits).clamp(0.1, 99.0);
+    } else if (amount > 0 &&
+        (uLower == 'g' || uLower == 'ml') &&
+        servingGrams != null &&
+        servingGrams > 0) {
+      final rawServings = amount / servingGrams;
+      final roundedHalf = (rawServings * 2).round() / 2.0;
+      final effServings =
+          (roundedHalf > 0 ? roundedHalf : rawServings).clamp(0.25, 99.0);
+      delta = effServings * consumePerUse;
+    } else {
+      delta = consumePerUse;
+    }
+    final checkIncrement = consumePerUse > 0
+        ? (delta / consumePerUse).round().clamp(1, 99)
+        : 1;
+    return (delta: delta, checkIncrement: checkIncrement);
+  }
+
   /// 纯函数：计算自动打卡后的新库存状态（按单次消耗换算本次打卡次数）。
   SupplyItem applyAutoCheckIn({
     required double amount,
     required String unit,
     required String todayKey,
+    double? servingGrams,
   }) {
-    final sameUnit =
-        this.unit.trim().toLowerCase() == unit.trim().toLowerCase() &&
-        amount > 0;
-    final delta = sameUnit ? amount : consumePerUse;
-    final checkIncrement = (sameUnit && consumePerUse > 0)
-        ? (amount / consumePerUse).round().clamp(1, 99)
-        : 1;
-    final nextChecked = checkedTodayFor(todayKey) + checkIncrement;
+    final calc = computeAutoDelta(
+      amount: amount,
+      unit: unit,
+      servingGrams: servingGrams,
+    );
+    final nextChecked = checkedTodayFor(todayKey) + calc.checkIncrement;
     return copyWith(
-      consumedQuantity: consumedQuantity + delta,
+      consumedQuantity: consumedQuantity + calc.delta,
       lastCheckDateKey: todayKey,
       checkedCountToday: nextChecked,
+    );
+  }
+
+  /// 纯函数：删除今日误记餐食时，同步回退对应的日用库存与今日打卡次数。
+  SupplyItem applyAutoRollback({
+    required double amount,
+    required String unit,
+    required String todayKey,
+    double? servingGrams,
+  }) {
+    final calc = computeAutoDelta(
+      amount: amount,
+      unit: unit,
+      servingGrams: servingGrams,
+    );
+    final nextConsumed =
+        (consumedQuantity - calc.delta).clamp(0.0, double.infinity);
+    final currentChecked = checkedTodayFor(todayKey);
+    final nextChecked =
+        (currentChecked - calc.checkIncrement).clamp(0, 999);
+    return copyWith(
+      consumedQuantity: nextConsumed,
+      lastCheckDateKey: lastCheckDateKey == todayKey ? todayKey : lastCheckDateKey,
+      checkedCountToday:
+          lastCheckDateKey == todayKey ? nextChecked : checkedCountToday,
     );
   }
 
@@ -135,6 +221,10 @@ class SupplyItem {
     int? stockedAtMs,
     String? lastCheckDateKey,
     int? checkedCountToday,
+    String? linkedFoodId,
+    bool clearLinkedFoodId = false,
+    double? gramsPerUnit,
+    bool clearGramsPerUnit = false,
   }) {
     return SupplyItem(
       id: id ?? this.id,
@@ -151,6 +241,10 @@ class SupplyItem {
       stockedAtMs: stockedAtMs ?? this.stockedAtMs,
       lastCheckDateKey: lastCheckDateKey ?? this.lastCheckDateKey,
       checkedCountToday: checkedCountToday ?? this.checkedCountToday,
+      linkedFoodId:
+          clearLinkedFoodId ? null : (linkedFoodId ?? this.linkedFoodId),
+      gramsPerUnit:
+          clearGramsPerUnit ? null : (gramsPerUnit ?? this.gramsPerUnit),
     );
   }
 
@@ -169,6 +263,10 @@ class SupplyItem {
         'stockedAtMs': stockedAtMs,
         'lastCheckDateKey': lastCheckDateKey,
         'checkedCountToday': checkedCountToday,
+        if (linkedFoodId != null && linkedFoodId!.isNotEmpty)
+          'linkedFoodId': linkedFoodId,
+        if (gramsPerUnit != null && gramsPerUnit! > 0)
+          'gramsPerUnit': gramsPerUnit,
       };
 
   factory SupplyItem.fromMap(Map<String, dynamic> map) => SupplyItem(
@@ -187,6 +285,8 @@ class SupplyItem {
             DateTime.now().millisecondsSinceEpoch,
         lastCheckDateKey: (map['lastCheckDateKey'] as String?) ?? '',
         checkedCountToday: (map['checkedCountToday'] as num?)?.toInt() ?? 0,
+        linkedFoodId: map['linkedFoodId']?.toString(),
+        gramsPerUnit: (map['gramsPerUnit'] as num?)?.toDouble(),
       );
 
   String toJson() => jsonEncode(toMap());

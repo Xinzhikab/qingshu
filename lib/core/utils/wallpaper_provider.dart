@@ -5,10 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// 内置氛围渐变壁纸预设（零网络依赖，开箱即享毛玻璃效果）。
+/// 内置氛围渐变壁纸与主题搭配预设（零网络依赖，开箱即享毛玻璃与协调配色）。
 class WallpaperPreset {
   final String id;
   final String name;
+  final String subtitle;
   final List<Color> lightColors;
   final List<Color> darkColors;
   final Color accentGlow;
@@ -16,39 +17,63 @@ class WallpaperPreset {
   const WallpaperPreset({
     required this.id,
     required this.name,
+    required this.subtitle,
     required this.lightColors,
     required this.darkColors,
     required this.accentGlow,
   });
 
+  /// 推荐搭配的主题强调色（与壁纸氛围色调协调）。
+  Color get recommendedAccent => accentGlow;
+
   static const List<WallpaperPreset> all = [
     WallpaperPreset(
       id: 'aurora_teal',
       name: '晨雾青岚',
+      subtitle: '清润青绿',
       lightColors: [Color(0xFFD9F3EA), Color(0xFFE7F0FD), Color(0xFFF6F2FA)],
       darkColors: [Color(0xFF0A2622), Color(0xFF0F202D), Color(0xFF141824)],
-      accentGlow: Color(0xFF2CC896),
+      accentGlow: Color(0xFF1F7A70),
     ),
     WallpaperPreset(
       id: 'sunset_peach',
       name: '暮光暖橘',
+      subtitle: '温润朝霞',
       lightColors: [Color(0xFFFFE4D6), Color(0xFFFFF0DB), Color(0xFFFCE3EC)],
       darkColors: [Color(0xFF2D1917), Color(0xFF2A1D24), Color(0xFF181622)],
-      accentGlow: Color(0xFFFF8F5A),
+      accentGlow: Color(0xFFE06B3E),
     ),
     WallpaperPreset(
       id: 'midnight_ocean',
       name: '深海极光',
+      subtitle: '澄澈靛蓝',
       lightColors: [Color(0xFFD6E6FF), Color(0xFFDCF6F3), Color(0xFFEAE3FF)],
       darkColors: [Color(0xFF0B1930), Color(0xFF0C2632), Color(0xFF1A1432)],
-      accentGlow: Color(0xFF4BA3FF),
+      accentGlow: Color(0xFF2B74DA),
     ),
     WallpaperPreset(
       id: 'sakura_mist',
       name: '樱落云霞',
+      subtitle: '柔粉星云',
       lightColors: [Color(0xFFFDE2EC), Color(0xFFF3E8FF), Color(0xFFE6F4FF)],
       darkColors: [Color(0xFF2A1624), Color(0xFF1E172E), Color(0xFF141C2B)],
-      accentGlow: Color(0xFFF48FB1),
+      accentGlow: Color(0xFFD14F82),
+    ),
+    WallpaperPreset(
+      id: 'forest_moss',
+      name: '森野松绿',
+      subtitle: '冷杉清风',
+      lightColors: [Color(0xFFDDF3DF), Color(0xFFEBF7E6), Color(0xFFF3F6E9)],
+      darkColors: [Color(0xFF0F2418), Color(0xFF132920), Color(0xFF141E1C)],
+      accentGlow: Color(0xFF2E8555),
+    ),
+    WallpaperPreset(
+      id: 'lavender_dusk',
+      name: '暮紫星河',
+      subtitle: '微薰紫雾',
+      lightColors: [Color(0xFFEAE2FF), Color(0xFFE6EEFF), Color(0xFFF9E8F6)],
+      darkColors: [Color(0xFF1C1532), Color(0xFF161D33), Color(0xFF24162A)],
+      accentGlow: Color(0xFF7357D6),
     ),
   ];
 

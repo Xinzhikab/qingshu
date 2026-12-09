@@ -4,7 +4,10 @@ import 'package:image_picker/image_picker.dart';
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/presentation/widgets/section_group.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
+import 'package:opennutritracker/core/utils/locator.dart';
+import 'package:opennutritracker/core/utils/theme_mode_provider.dart';
 import 'package:opennutritracker/core/utils/wallpaper_provider.dart';
+import 'package:opennutritracker/features/settings/presentation/bloc/settings_bloc.dart';
 import 'package:provider/provider.dart';
 
 /// 个性化壁纸与毛玻璃设置页：
@@ -19,6 +22,18 @@ class WallpaperSettingsScreen extends StatefulWidget {
 
 class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
   bool _picking = false;
+  bool _syncAccentWithPreset = true;
+
+  void _applyPresetAccent(Color accent) {
+    final argb = accent.toARGB32();
+    final settingsBloc = locator<SettingsBloc>();
+    settingsBloc.setAccentColor(argb);
+    settingsBloc.setUseMaterialYou(false);
+    final themeProvider = context.read<ThemeModeProvider>();
+    themeProvider.updateAccentColor(argb);
+    themeProvider.updateUseMaterialYou(false);
+    settingsBloc.add(LoadSettingsEvent());
+  }
 
   Future<void> _pickFromGallery() async {
     if (_picking) return;
@@ -50,22 +65,49 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
     final text = Theme.of(context).textTheme;
     final wp = context.watch<WallpaperProvider>();
     final cfg = wp.config;
+    final hasWallpaper = cfg.hasWallpaper;
+
+    final appBarBg = hasWallpaper
+        ? (isDark ? const Color(0xFF151A1A) : Colors.white)
+            .withValues(alpha: isDark ? 0.72 : 0.80)
+        : null;
+    final appBarBorderColor = isDark
+        ? Colors.white.withValues(alpha: 0.12)
+        : Colors.white.withValues(alpha: 0.65);
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('壁纸与毛玻璃'),
+        backgroundColor: appBarBg,
+        bottom: hasWallpaper
+            ? PreferredSize(
+                preferredSize: const Size.fromHeight(0.8),
+                child: Container(height: 0.8, color: appBarBorderColor),
+              )
+            : null,
         actions: [
-          if (cfg.hasWallpaper)
-            TextButton(
-              onPressed: () {
-                HapticFeedback.lightImpact();
-                wp.clearWallpaper();
-              },
-              child: Text(
-                '恢复默认',
-                style: TextStyle(
-                  color: scheme.error,
-                  fontWeight: FontWeight.w700,
+          if (hasWallpaper)
+            Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: TextButton(
+                onPressed: () {
+                  HapticFeedback.lightImpact();
+                  wp.clearWallpaper();
+                },
+                style: TextButton.styleFrom(
+                  backgroundColor: scheme.error.withValues(alpha: 0.12),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                ),
+                child: Text(
+                  '关闭壁纸',
+                  style: TextStyle(
+                    color: scheme.error,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
                 ),
               ),
             ),
@@ -189,34 +231,79 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                Text(
-                  '内置氛围渐变壁纸',
-                  style: text.labelMedium?.copyWith(
-                    color: palette.textMuted,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 10),
                 Row(
                   children: [
-                    for (var i = 0; i < WallpaperPreset.all.length; i++) ...[
-                      if (i > 0) const SizedBox(width: 8),
-                      Expanded(
-                        child: _PresetTile(
-                          preset: WallpaperPreset.all[i],
-                          isDark: isDark,
-                          selected: !cfg.hasCustomImage &&
-                              cfg.presetId == WallpaperPreset.all[i].id,
-                          scheme: scheme,
-                          palette: palette,
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            wp.setPreset(WallpaperPreset.all[i].id);
-                          },
-                        ),
+                    Text(
+                      '内置氛围渐变壁纸',
+                      style: text.labelMedium?.copyWith(
+                        color: palette.textMuted,
+                        fontWeight: FontWeight.w700,
                       ),
-                    ],
+                    ),
+                    const Spacer(),
+                    GestureDetector(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(
+                          () => _syncAccentWithPreset = !_syncAccentWithPreset,
+                        );
+                      },
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _syncAccentWithPreset
+                                ? Icons.check_circle_rounded
+                                : Icons.circle_outlined,
+                            size: 16,
+                            color: _syncAccentWithPreset
+                                ? scheme.primary
+                                : palette.textMuted,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            '联动推荐主题色',
+                            style: text.labelSmall?.copyWith(
+                              color: _syncAccentWithPreset
+                                  ? scheme.primary
+                                  : palette.textMuted,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
+                ),
+                const SizedBox(height: 10),
+                GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: WallpaperPreset.all.length,
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 3,
+                    crossAxisSpacing: 10,
+                    mainAxisSpacing: 10,
+                    childAspectRatio: 1.08,
+                  ),
+                  itemBuilder: (context, i) {
+                    final preset = WallpaperPreset.all[i];
+                    return _PresetTile(
+                      preset: preset,
+                      isDark: isDark,
+                      selected: !cfg.hasCustomImage &&
+                          cfg.presetId == preset.id,
+                      scheme: scheme,
+                      palette: palette,
+                      onTap: () async {
+                        HapticFeedback.selectionClick();
+                        await wp.setPreset(preset.id);
+                        if (_syncAccentWithPreset && mounted) {
+                          _applyPresetAccent(preset.recommendedAccent);
+                        }
+                      },
+                    );
+                  },
                 ),
               ],
             ),
@@ -499,40 +586,60 @@ class _PresetTile extends StatelessWidget {
       borderRadius: BorderRadius.circular(14),
       child: Column(
         children: [
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            height: 62,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: colors,
+          Expanded(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: colors,
+                ),
+                border: Border.all(
+                  color: selected
+                      ? scheme.primary
+                      : palette.border.withValues(alpha: 0.7),
+                  width: selected ? 2.2 : 1.0,
+                ),
               ),
-              border: Border.all(
-                color: selected
-                    ? scheme.primary
-                    : palette.border.withValues(alpha: 0.7),
-                width: selected ? 2.2 : 1.0,
-              ),
-            ),
-            child: selected
-                ? Center(
+              child: Stack(
+                children: [
+                  Positioned(
+                    right: 7,
+                    bottom: 7,
                     child: Container(
-                      width: 24,
-                      height: 24,
+                      width: 12,
+                      height: 12,
                       decoration: BoxDecoration(
-                        color: scheme.primary,
+                        color: preset.recommendedAccent,
                         shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        Icons.check_rounded,
-                        color: Colors.white,
-                        size: 15,
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.85),
+                          width: 1.3,
+                        ),
                       ),
                     ),
-                  )
-                : null,
+                  ),
+                  if (selected)
+                    Center(
+                      child: Container(
+                        width: 24,
+                        height: 24,
+                        decoration: BoxDecoration(
+                          color: scheme.primary,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.check_rounded,
+                          color: scheme.onPrimary,
+                          size: 15,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
           ),
           const SizedBox(height: 6),
           Text(

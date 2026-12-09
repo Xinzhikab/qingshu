@@ -53,27 +53,37 @@ class CustomMealsBloc extends Bloc<CustomMealsEvent, CustomMealsState> {
           await _favouriteMealRepository.keepLatestCustomMealSnapshot(
             event.mealKey,
           );
-          await _customMealDataSource.deleteCustomMeal(event.mealKey);
+          if (event.itemIndex != null) {
+            await _customMealDataSource.deleteCustomMealAt(
+              event.itemIndex!,
+              expectedMealKey: event.mealKey,
+            );
+          } else {
+            await _customMealDataSource.deleteCustomMeal(event.mealKey);
+          }
 
-          final allCustom = await _getIntakeUsecase.getCustomMealIntakes();
-          final toDelete = allCustom
-              .where(
-                (intake) =>
-                    (intake.meal.code ?? intake.meal.name) == event.mealKey,
-              )
-              .toList();
-          for (final intake in toDelete) {
-            await _deleteIntakeUsecase.deleteIntake(intake);
-            await _addTrackedDayUsecase.removeDayCaloriesTracked(
-              intake.dateTime,
-              intake.totalKcal,
-            );
-            await _addTrackedDayUsecase.removeDayMacrosTracked(
-              intake.dateTime,
-              carbsTracked: intake.totalCarbsGram,
-              fatTracked: intake.totalFatsGram,
-              proteinTracked: intake.totalProteinsGram,
-            );
+          // 若库中仍有同名条目留存，则不连带删除该名称的历史饮食记录
+          if (!_customMealDataSource.hasCustomMealWithKey(event.mealKey)) {
+            final allCustom = await _getIntakeUsecase.getCustomMealIntakes();
+            final toDelete = allCustom
+                .where(
+                  (intake) =>
+                      (intake.meal.code ?? intake.meal.name) == event.mealKey,
+                )
+                .toList();
+            for (final intake in toDelete) {
+              await _deleteIntakeUsecase.deleteIntake(intake);
+              await _addTrackedDayUsecase.removeDayCaloriesTracked(
+                intake.dateTime,
+                intake.totalKcal,
+              );
+              await _addTrackedDayUsecase.removeDayMacrosTracked(
+                intake.dateTime,
+                carbsTracked: intake.totalCarbsGram,
+                fatTracked: intake.totalFatsGram,
+                proteinTracked: intake.totalProteinsGram,
+              );
+            }
           }
           return true;
         });
