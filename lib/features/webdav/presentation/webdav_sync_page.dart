@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
+import 'package:opennutritracker/core/presentation/widgets/section_group.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
+import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/features/home/presentation/widgets/daily_diet_analysis_sheet.dart';
 import 'package:opennutritracker/features/webdav/data/webdav_config.dart';
 import 'package:opennutritracker/features/webdav/data/webdav_sync_service.dart';
@@ -181,6 +183,7 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(true),
+            style: FilledButton.styleFrom(minimumSize: const Size(88, 42)),
             child: const Text('开始恢复'),
           ),
         ],
@@ -242,28 +245,17 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
           labelText: label,
           hintText: hint,
           suffixIcon: suffix,
-          filled: true,
-          fillColor: palette.surfaceMuted,
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide.none,
-          ),
         );
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('WebDAV 备份与结伴'),
         actions: [
-          TextButton(
-            onPressed: _busy ? null : () => _saveConfig(),
-            child: Text(
-              '保存',
-              style: text.titleSmall?.copyWith(
-                color: scheme.primary,
-                fontWeight: FontWeight.w800,
-              ),
+          Padding(
+            padding: const EdgeInsets.only(right: Dimens.spacing8),
+            child: TextButton(
+              onPressed: _busy ? null : () => _saveConfig(),
+              child: const Text('保存'),
             ),
           ),
         ],
@@ -271,40 +263,53 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
+              padding: const EdgeInsets.fromLTRB(
+                Dimens.spacing16,
+                Dimens.spacing12,
+                Dimens.spacing16,
+                40,
+              ),
               children: [
                 // 顶部快捷操作卡
                 AppCard(
-                  borderRadius: 20,
-                  padding: const EdgeInsets.all(16),
+                  borderRadius: Dimens.radiusL,
+                  padding: const EdgeInsets.all(Dimens.spacing16),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
                         children: [
                           Container(
-                            width: 38,
-                            height: 38,
+                            width: 36,
+                            height: 36,
                             decoration: BoxDecoration(
                               color: scheme.primary.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(11),
                             ),
                             child: Icon(
                               Icons.cloud_sync_rounded,
                               color: scheme.primary,
+                              size: 19,
                             ),
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: Dimens.spacing12),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text('云端同步与结伴关心', style: text.titleSmall),
+                                Text(
+                                  '云端同步与结伴关心',
+                                  style: text.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
                                 const SizedBox(height: 2),
                                 Text(
                                   _formatLastSync(),
-                                  style: text.labelSmall
-                                      ?.copyWith(color: palette.textMuted),
+                                  style: text.bodySmall?.copyWith(
+                                    color: palette.textMuted,
+                                    fontSize: 12,
+                                  ),
                                 ),
                               ],
                             ),
@@ -321,68 +326,72 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                         ],
                       ),
                       if (_statusMsg != null) ...[
-                        const SizedBox(height: 10),
+                        const SizedBox(height: Dimens.spacing12),
                         Container(
                           width: double.infinity,
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 9,
+                            horizontal: Dimens.spacing12,
+                            vertical: 10,
                           ),
                           decoration: BoxDecoration(
                             color: (_statusIsError
                                     ? scheme.error
                                     : scheme.primary)
                                 .withValues(alpha: 0.10),
-                            borderRadius: BorderRadius.circular(12),
+                            borderRadius: Dimens.borderRadiusS,
+                            border: Border.all(
+                              color: (_statusIsError
+                                      ? scheme.error
+                                      : scheme.primary)
+                                  .withValues(alpha: 0.28),
+                              width: Dimens.hairline,
+                            ),
                           ),
                           child: Text(
                             _statusMsg!,
                             style: text.bodySmall?.copyWith(
                               color: _statusIsError
                                   ? scheme.error
-                                  : scheme.primary,
+                                  : palette.textStrong,
                             ),
                           ),
                         ),
                       ],
-                      const SizedBox(height: 14),
+                      const SizedBox(height: Dimens.spacing16),
                       Row(
                         children: [
                           Expanded(
                             child: FilledButton.icon(
                               onPressed: _busy ? null : _backupNow,
-                              icon: const Icon(Icons.cloud_upload_rounded,
-                                  size: 18),
+                              icon: const Icon(
+                                Icons.cloud_upload_rounded,
+                                size: 18,
+                              ),
                               label: const Text('立即备份'),
                               style: FilledButton.styleFrom(
-                                minimumSize: const Size(0, 44),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
+                                minimumSize: const Size.fromHeight(46),
                               ),
                             ),
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: Dimens.spacing8),
                           Expanded(
-                            child: FilledButton.tonalIcon(
+                            child: OutlinedButton.icon(
                               onPressed: _busy ? null : _restoreNow,
-                              icon: const Icon(Icons.cloud_download_rounded,
-                                  size: 18),
+                              icon: const Icon(
+                                Icons.cloud_download_rounded,
+                                size: 18,
+                              ),
                               label: const Text('云端恢复'),
-                              style: FilledButton.styleFrom(
-                                minimumSize: const Size(0, 44),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size.fromHeight(46),
                               ),
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: Dimens.spacing8),
                       SizedBox(
                         width: double.infinity,
-                        height: 44,
                         child: OutlinedButton.icon(
                           onPressed: _busy ? null : _openPartnerAnalysis,
                           icon: Icon(
@@ -392,50 +401,45 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                           ),
                           label: Text(
                             '拉取并 AI 分析「${_partnerNameCtrl.text.trim().isEmpty ? '对象' : _partnerNameCtrl.text.trim()}」的今日饮食',
-                            style: TextStyle(
-                              color: scheme.primary,
-                              fontWeight: FontWeight.w700,
-                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                           style: OutlinedButton.styleFrom(
-                            side: BorderSide(
-                              color: scheme.primary.withValues(alpha: 0.45),
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
+                            foregroundColor: scheme.primary,
+                            minimumSize: const Size.fromHeight(46),
                           ),
                         ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: Dimens.spacing20),
 
                 // 1. WebDAV 服务器与本人账户配置
+                SectionHeader(label: 'WebDAV 服务器与我的账户', palette: palette),
+                const SizedBox(height: Dimens.spacing8),
                 AppCard(
-                  borderRadius: 20,
-                  padding: const EdgeInsets.all(16),
+                  borderRadius: Dimens.radiusL,
+                  padding: const EdgeInsets.all(Dimens.spacing16),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
                         children: [
-                          Text('WebDAV 服务器与我的账户', style: text.titleSmall),
-                          const Spacer(),
+                          Expanded(
+                            child: Text(
+                              '支持坚果云、Nextcloud、Alist 与家庭 NAS。',
+                              style: text.bodySmall
+                                  ?.copyWith(color: palette.textMuted),
+                            ),
+                          ),
                           TextButton(
                             onPressed: _busy ? null : _testConnection,
                             child: const Text('测试连接'),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '支持坚果云（https://dav.jianguoyun.com/dav/）、Nextcloud、Alist 与家庭 NAS。',
-                        style:
-                            text.bodySmall?.copyWith(color: palette.textMuted),
-                      ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: Dimens.spacing8),
                       TextField(
                         controller: _urlCtrl,
                         keyboardType: TextInputType.url,
@@ -444,7 +448,7 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                           hint: 'https://dav.jianguoyun.com/dav/',
                         ),
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: Dimens.spacing12),
                       TextField(
                         controller: _userCtrl,
                         decoration: dec(
@@ -452,7 +456,7 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                           hint: '邮箱或用户名',
                         ),
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: Dimens.spacing12),
                       TextField(
                         controller: _passCtrl,
                         obscureText: _obscurePass,
@@ -471,7 +475,7 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                           ),
                         ),
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: Dimens.spacing12),
                       Row(
                         children: [
                           Expanded(
@@ -480,7 +484,7 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                               decoration: dec('同步根目录', hint: 'QingShu'),
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: Dimens.spacing8),
                           Expanded(
                             child: TextField(
                               controller: _myAccountCtrl,
@@ -495,33 +499,23 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: Dimens.spacing20),
 
                 // 2. 结伴对象配置
+                SectionHeader(label: '结伴共享方案', palette: palette),
+                const SizedBox(height: Dimens.spacing8),
                 AppCard(
-                  borderRadius: 20,
-                  padding: const EdgeInsets.all(16),
+                  borderRadius: Dimens.radiusL,
+                  padding: const EdgeInsets.all(Dimens.spacing16),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.favorite_rounded,
-                            size: 18,
-                            color: scheme.primary,
-                          ),
-                          const SizedBox(width: 6),
-                          Text('结伴方案（了解 TA 的饮食健康）', style: text.titleSmall),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
                       Text(
                         '两台手机配置同一个 WebDAV 与同步目录，但「我的账户名」各自填不同名字（如 lin 与 girl），互相填对方的账户名即可随时查看并 AI 分析对方的今日饮食，且完整备份互不覆盖。',
                         style:
                             text.bodySmall?.copyWith(color: palette.textMuted),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: Dimens.spacing12),
                       Row(
                         children: [
                           Expanded(
@@ -532,7 +526,7 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                               decoration: dec('对象昵称', hint: '如 对象 / 宝宝'),
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: Dimens.spacing8),
                           Expanded(
                             flex: 6,
                             child: TextField(
@@ -545,22 +539,26 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: Dimens.spacing8),
                       InkWell(
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: Dimens.borderRadiusS,
                         onTap: () => setState(
                           () => _showPartnerAuth = !_showPartnerAuth,
                         ),
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 6,
+                            horizontal: 4,
+                          ),
                           child: Row(
                             children: [
-                              Text(
-                                '对方使用独立 WebDAV 账号/密码（同网盘留空即可）',
-                                style: text.labelSmall
-                                    ?.copyWith(color: scheme.primary),
+                              Expanded(
+                                child: Text(
+                                  '对方使用独立 WebDAV 账号/密码（同网盘留空即可）',
+                                  style: text.labelSmall
+                                      ?.copyWith(color: scheme.primary),
+                                ),
                               ),
-                              const Spacer(),
                               Icon(
                                 _showPartnerAuth
                                     ? Icons.keyboard_arrow_up_rounded
@@ -573,12 +571,12 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                         ),
                       ),
                       if (_showPartnerAuth) ...[
-                        const SizedBox(height: 6),
+                        const SizedBox(height: Dimens.spacing8),
                         TextField(
                           controller: _partnerUserCtrl,
                           decoration: dec('对方 WebDAV 账号（选填）'),
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: Dimens.spacing12),
                         TextField(
                           controller: _partnerPassCtrl,
                           obscureText: true,

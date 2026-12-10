@@ -1097,7 +1097,6 @@ class _AiAssistDialogState extends State<AiAssistDialog> {
                             // the chat route the runtimes actually answer on.
                             hintText: 'http://192.168.1.5:11434',
                             errorText: _endpointError,
-                            border: const OutlineInputBorder(),
                           ),
                           // The disclosure below names this host and derives
                           // its encryption clause from the scheme, so it has
@@ -1173,7 +1172,6 @@ class _AiAssistDialogState extends State<AiAssistDialog> {
                             labelText: s.aiAssistKeyFieldLabel(
                               _providerName(context, _provider),
                             ),
-                            border: const OutlineInputBorder(),
                           ),
                         ),
                       ),
@@ -1196,6 +1194,9 @@ class _AiAssistDialogState extends State<AiAssistDialog> {
                         identifier: 'ai-assist-remove-key',
                         child: TextButton.icon(
                           onPressed: _remove,
+                          style: TextButton.styleFrom(
+                            foregroundColor: theme.colorScheme.error,
+                          ),
                           icon: const Icon(Icons.delete_outline_rounded),
                           label: Text(s.aiAssistRemoveKeyLabel),
                         ),
@@ -1288,7 +1289,11 @@ class _AiAssistDialogState extends State<AiAssistDialog> {
             (!_hasKey || _provider == AiProvider.ownServer || _changed))
           Semantics(
             identifier: 'ai-assist-save-key',
-            child: TextButton(onPressed: _save, child: Text(s.dialogOKLabel)),
+            child: FilledButton(
+              onPressed: _save,
+              style: FilledButton.styleFrom(minimumSize: const Size(84, 42)),
+              child: Text(s.dialogOKLabel),
+            ),
           ),
       ],
     );
@@ -1583,7 +1588,6 @@ class _AiAssistDialogState extends State<AiAssistDialog> {
                 labelText: s.aiAssistModelFieldLabel,
                 hintText: 'gemma3:4b',
                 errorText: _modelError,
-                border: const OutlineInputBorder(),
               ),
               onChanged: (_) => setState(() {
                 _modelError = null;

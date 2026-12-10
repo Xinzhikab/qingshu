@@ -63,7 +63,18 @@ class _DiaryPageState extends State<DiaryPage> with WidgetsBindingObserver {
     _calendarDayBloc = locator<CalendarDayBloc>();
     _mealDetailBloc = locator<MealDetailBloc>();
     _activityDetailBloc = locator<ActivityDetailBloc>();
-    if (_diaryBloc.state is DiaryLoadedState) _loadedToday = _currentDate;
+    if (_diaryBloc.state is DiaryInitial) {
+      _diaryBloc.add(const LoadDiaryYearEvent());
+    } else if (_diaryBloc.state is DiaryLoadedState) {
+      _loadedToday = _currentDate;
+      final dayState = _calendarDayBloc.state;
+      if (dayState is CalendarDayInitial ||
+          (dayState is CalendarDayLoaded &&
+              dayState.day != null &&
+              !DateUtils.isSameDay(dayState.day, _selectedDate))) {
+        _calendarDayBloc.add(LoadCalendarDayEvent(_selectedDate));
+      }
+    }
     super.initState();
   }
 
@@ -78,12 +89,15 @@ class _DiaryPageState extends State<DiaryPage> with WidgetsBindingObserver {
     return BlocConsumer<DiaryBloc, DiaryState>(
       bloc: _diaryBloc,
       listener: (context, state) {
-        if (state is DiaryLoadedState) _followToday();
+        if (state is DiaryLoadedState) {
+          _followToday();
+          if (_calendarDayBloc.state is CalendarDayInitial) {
+            _calendarDayBloc.add(LoadCalendarDayEvent(_selectedDate));
+          }
+        }
       },
       builder: (context, state) {
-        if (state is DiaryInitial) {
-          _diaryBloc.add(const LoadDiaryYearEvent());
-        } else if (state is DiaryLoadingState) {
+        if (state is DiaryInitial || state is DiaryLoadingState) {
           return _getLoadingContent();
         } else if (state is DiaryLoadedState) {
           return _getLoadedContent(
@@ -140,40 +154,43 @@ class _DiaryPageState extends State<DiaryPage> with WidgetsBindingObserver {
           child: BlocBuilder<CalendarDayBloc, CalendarDayState>(
             bloc: _calendarDayBloc,
             builder: (context, state) {
-              if (state is CalendarDayInitial) {
-                _calendarDayBloc.add(LoadCalendarDayEvent(_selectedDate));
-              } else if (state is CalendarDayLoading) {
-                return _getLoadingContent();
+              if (state is CalendarDayInitial || state is CalendarDayLoading) {
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 40),
+                  child: _getLoadingContent(),
+                );
               } else if (state is CalendarDayLoaded) {
-                return DayInfoWidget(
-                trackedDayEntity: state.trackedDayEntity,
-                selectedDay: _selectedDate,
-                currentDay: _currentDate,
-                userActivities: state.userActivityList,
-                breakfastIntake: state.breakfastIntakeList,
-                lunchIntake: state.lunchIntakeList,
-                dinnerIntake: state.dinnerIntakeList,
-                snackIntake: state.snackIntakeList,
-                onDeleteIntake: _onDeleteIntakeItem,
-                onDeleteActivity: _onDeleteActivityItem,
-                onCopyIntake: _onCopyIntakeItem,
-                onCopyActivity: _onCopyActivityItem,
-                onEditIntake: _onEditIntakeItem,
-                onEditActivity: _onEditActivityItem,
-                usesImperialUnits: usesImperialUnits,
-                showMealMacros: showMealMacros,
-                showActivityTracking: showActivityTracking,
-                breakfastKcalTarget: state.breakfastKcalTarget,
-                lunchKcalTarget: state.lunchKcalTarget,
-                dinnerKcalTarget: state.dinnerKcalTarget,
-                snackKcalTarget: state.snackKcalTarget,
-                breakfastSharePct: state.breakfastSharePct,
-                lunchSharePct: state.lunchSharePct,
-                dinnerSharePct: state.dinnerSharePct,
-                snackSharePct: state.snackSharePct,
-                diarySortPreferences: state.diarySortPreferences,
-              );
-            }
+                return RepaintBoundary(
+                  child: DayInfoWidget(
+                    trackedDayEntity: state.trackedDayEntity,
+                    selectedDay: _selectedDate,
+                    currentDay: _currentDate,
+                    userActivities: state.userActivityList,
+                    breakfastIntake: state.breakfastIntakeList,
+                    lunchIntake: state.lunchIntakeList,
+                    dinnerIntake: state.dinnerIntakeList,
+                    snackIntake: state.snackIntakeList,
+                    onDeleteIntake: _onDeleteIntakeItem,
+                    onDeleteActivity: _onDeleteActivityItem,
+                    onCopyIntake: _onCopyIntakeItem,
+                    onCopyActivity: _onCopyActivityItem,
+                    onEditIntake: _onEditIntakeItem,
+                    onEditActivity: _onEditActivityItem,
+                    usesImperialUnits: usesImperialUnits,
+                    showMealMacros: showMealMacros,
+                    showActivityTracking: showActivityTracking,
+                    breakfastKcalTarget: state.breakfastKcalTarget,
+                    lunchKcalTarget: state.lunchKcalTarget,
+                    dinnerKcalTarget: state.dinnerKcalTarget,
+                    snackKcalTarget: state.snackKcalTarget,
+                    breakfastSharePct: state.breakfastSharePct,
+                    lunchSharePct: state.lunchSharePct,
+                    dinnerSharePct: state.dinnerSharePct,
+                    snackSharePct: state.snackSharePct,
+                    diarySortPreferences: state.diarySortPreferences,
+                  ),
+                );
+              }
             return const SizedBox();
           },
           ),

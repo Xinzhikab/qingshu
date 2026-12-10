@@ -37,6 +37,31 @@ class AddItemBottomSheet extends StatelessWidget {
     this.suggestedType,
   });
 
+  Future<void> _openFoodLibrary(
+    BuildContext context,
+    IntakeTypeEntity targetMealType,
+  ) async {
+    HapticFeedback.lightImpact();
+    final nav = Navigator.of(context);
+    final sheetRoute = ModalRoute.of(context);
+    if (sheetRoute != null && !sheetRoute.isCurrent) return;
+    if (nav.canPop()) {
+      nav.pop();
+      if (sheetRoute != null) {
+        await sheetRoute.completed;
+      }
+    }
+    if (!nav.mounted) return;
+    nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => FoodLibraryPage(
+          targetDay: day,
+          initialMealType: targetMealType,
+        ),
+      ),
+    );
+  }
+
   Future<void> _openWeightDialog(BuildContext parentContext) async {
     final user = await locator<GetUserUsecase>().getUserData();
     final config = await locator<GetConfigUsecase>().getConfig();
@@ -218,18 +243,7 @@ class AddItemBottomSheet extends StatelessWidget {
                             color: const Color(0xFF66B34E),
                             palette: palette,
                             isDark: isDark,
-                            onTap: () {
-                              HapticFeedback.lightImpact();
-                              Navigator.of(context).pop();
-                              Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) => FoodLibraryPage(
-                                    targetDay: day,
-                                    initialMealType: targetMealType,
-                                  ),
-                                ),
-                              );
-                            },
+                            onTap: () => _openFoodLibrary(context, targetMealType),
                           ),
                         ),
                         const SizedBox(width: 10),

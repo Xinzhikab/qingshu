@@ -2,11 +2,15 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:opennutritracker/core/presentation/main_screen.dart';
 import 'package:opennutritracker/core/utils/navigation_options.dart';
+import 'package:opennutritracker/core/utils/wallpaper_provider.dart';
+import 'package:opennutritracker/features/onboarding/onboarding_screen.dart';
+import 'package:provider/provider.dart';
 
 /// 「轻数」品牌启动页：
-/// 视觉完全呼应应用图标（翡翠青渐变底 + 270° 进度光环 + 水滴绿叶核心图标），
-/// 开屏光环顺滑扫过 270° 同时图标轻弹浮现，1.15 秒后无缝进入主界面。
+/// 若用户已设置壁纸则直接透明透出全局固定壁纸（首帧即见壁纸，进主界面无缝衔接），
+/// 未设壁纸时呈现翡翠青渐变底；760ms 利落完成光环扫掠后迅速切入主界面。
 class SplashScreen extends StatefulWidget {
   final bool userInitialized;
 
@@ -18,7 +22,7 @@ class SplashScreen extends StatefulWidget {
 
 class _SplashScreenState extends State<SplashScreen>
     with SingleTickerProviderStateMixin {
-  static const _totalDuration = Duration(milliseconds: 1150);
+  static const _totalDuration = Duration(milliseconds: 760);
 
   late final AnimationController _controller;
   late final Animation<double> _iconScale;
@@ -34,37 +38,38 @@ class _SplashScreenState extends State<SplashScreen>
     super.initState();
     _controller = AnimationController(vsync: this, duration: _totalDuration);
 
-    _iconScale = Tween<double>(begin: 0.84, end: 1.0).animate(
+    const snappy = Cubic(0.16, 1.0, 0.3, 1.0);
+    _iconScale = Tween<double>(begin: 0.90, end: 1.0).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.0, 0.55, curve: Curves.easeOutBack),
+        curve: const Interval(0.0, 0.45, curve: snappy),
       ),
     );
     _iconFade = Tween<double>(begin: 0.0, end: 1.0).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.0, 0.35, curve: Curves.easeOut),
+        curve: const Interval(0.0, 0.28, curve: Curves.easeOut),
       ),
     );
     _ringSweep = Tween<double>(begin: 0.0, end: 1.0).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.08, 0.82, curve: Cubic(0.22, 1.0, 0.36, 1.0)),
+        curve: const Interval(0.05, 0.78, curve: snappy),
       ),
     );
     _textFade = Tween<double>(begin: 0.0, end: 1.0).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.28, 0.72, curve: Curves.easeOut),
+        curve: const Interval(0.20, 0.58, curve: Curves.easeOut),
       ),
     );
     _textSlide = Tween<Offset>(
-      begin: const Offset(0, 0.18),
+      begin: const Offset(0, 0.12),
       end: Offset.zero,
     ).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.28, 0.76, curve: Curves.easeOutCubic),
+        curve: const Interval(0.20, 0.62, curve: snappy),
       ),
     );
 
@@ -76,7 +81,7 @@ class _SplashScreenState extends State<SplashScreen>
         .accessibilityFeatures.disableAnimations;
     if (reduceMotion) {
       _controller.value = 1.0;
-      _reduceMotionTimer = Timer(const Duration(milliseconds: 500), _goNext);
+      _reduceMotionTimer = Timer(const Duration(milliseconds: 350), _goNext);
     } else {
       _controller.forward();
     }
@@ -85,10 +90,18 @@ class _SplashScreenState extends State<SplashScreen>
   void _goNext() {
     if (_navigated || !mounted) return;
     _navigated = true;
-    Navigator.of(context).pushReplacementNamed(
-      widget.userInitialized
-          ? NavigationOptions.mainRoute
-          : NavigationOptions.onboardingRoute,
+    final targetRoute = widget.userInitialized
+        ? NavigationOptions.mainRoute
+        : NavigationOptions.onboardingRoute;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    Navigator.of(context).pushReplacement(
+      _SplashToHomeRoute<void>(
+        settings: RouteSettings(name: targetRoute),
+        reduceMotion: reduceMotion,
+        builder: (_) => widget.userInitialized
+            ? const MainScreen()
+            : const OnboardingScreen(),
+      ),
     );
   }
 
@@ -102,6 +115,8 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final wallpaper = context.watch<WallpaperProvider?>();
+    final hasWallpaper = wallpaper != null && wallpaper.hasWallpaper;
     const brandTeal = Color(0xFF159A89);
     const brandMint = Color(0xFF56DFC9);
 
@@ -114,37 +129,44 @@ class _SplashScreenState extends State<SplashScreen>
         : const Color(0xFF547974);
 
     return Scaffold(
-      backgroundColor: bgColors.last,
+      backgroundColor: hasWallpaper ? Colors.transparent : bgColors.last,
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // 呼应图标左上柔光与翡翠青色调的背景渐变
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: bgColors,
+          // 开启壁纸时保持背景透明，让底层 GlobalWallpaperLayer 从首帧起直接可见
+          if (!hasWallpaper)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: bgColors,
+                ),
               ),
             ),
-          ),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: RadialGradient(
-                center: const Alignment(-0.45, -0.55),
-                radius: 1.05,
-                colors: [
-                  brandMint.withValues(alpha: isDark ? 0.18 : 0.28),
-                  Colors.transparent,
-                ],
+          if (!hasWallpaper)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: const Alignment(-0.45, -0.55),
+                  radius: 1.05,
+                  colors: [
+                    brandMint.withValues(alpha: isDark ? 0.18 : 0.26),
+                    Colors.transparent,
+                  ],
+                ),
               ),
+            )
+          else
+            ColoredBox(
+              color: (isDark ? Colors.black : Colors.white)
+                  .withValues(alpha: isDark ? 0.16 : 0.18),
             ),
-          ),
           SafeArea(
             child: Column(
               children: [
                 const Spacer(flex: 5),
-                // 核心图标 + 呼应图标内环的 270° 动态翡翠进度光环
+                // 核心图标 + 呼应图标内环的 270° 动态翡翠进度光环与光点扫尾
                 AnimatedBuilder(
                   animation: _controller,
                   builder: (context, child) {
@@ -163,6 +185,9 @@ class _SplashScreenState extends State<SplashScreen>
                               ),
                               startColor: brandMint,
                               endColor: brandTeal,
+                              sparkColor: isDark
+                                  ? const Color(0xFFA8FFF0)
+                                  : Colors.white,
                             ),
                           ),
                           FadeTransition(
@@ -272,18 +297,20 @@ class _SplashScreenState extends State<SplashScreen>
   }
 }
 
-/// 呼应「轻数」图标核心视觉元素的 270° 翡翠进度光环画笔。
+/// 呼应「轻数」图标核心视觉元素的 270° 翡翠进度光环画笔（含头部微光拖尾光点）。
 class _SplashHaloRingPainter extends CustomPainter {
   final double progress;
   final Color trackColor;
   final Color startColor;
   final Color endColor;
+  final Color sparkColor;
 
   const _SplashHaloRingPainter({
     required this.progress,
     required this.trackColor,
     required this.startColor,
     required this.endColor,
+    required this.sparkColor,
   });
 
   @override
@@ -300,10 +327,11 @@ class _SplashHaloRingPainter extends CustomPainter {
 
     if (progress <= 0.001) return;
 
+    final p = progress.clamp(0.0, 1.0);
     final rect = Rect.fromCircle(center: center, radius: radius);
     // 从右侧 3 点钟方向顺时针扫过 270° 至顶部 12 点钟方向，与图标白色进度环缺口位置完全呼应
     const startAngle = 0.0;
-    final sweepAngle = math.pi * 1.5 * progress.clamp(0.0, 1.0);
+    final sweepAngle = math.pi * 1.5 * p;
 
     final ringPaint = Paint()
       ..shader = SweepGradient(
@@ -316,10 +344,65 @@ class _SplashHaloRingPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round;
 
     canvas.drawArc(rect, startAngle, sweepAngle, false, ringPaint);
+
+    // 进度前端的晶莹微光点，收尾时柔和收敛
+    final tipAngle = startAngle + sweepAngle;
+    final tip = Offset(
+      center.dx + radius * math.cos(tipAngle),
+      center.dy + radius * math.sin(tipAngle),
+    );
+    final sparkIntensity = p < 0.85 ? 1.0 : (1.0 - (p - 0.85) / 0.15) * 0.55 + 0.45;
+    final haloPaint = Paint()
+      ..color = startColor.withValues(alpha: 0.45 * sparkIntensity)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5.0);
+    canvas.drawCircle(tip, 5.5, haloPaint);
+
+    final corePaint = Paint()
+      ..color = sparkColor.withValues(alpha: 0.92 * sparkIntensity);
+    canvas.drawCircle(tip, 2.3, corePaint);
   }
 
   @override
   bool shouldRepaint(covariant _SplashHaloRingPainter oldDelegate) =>
       oldDelegate.progress != progress ||
       oldDelegate.trackColor != trackColor;
+}
+
+/// 开屏页进主界面专用路由：
+/// - 入场（`animation`）使用 180ms 极速纯淡入无缝承接开屏；
+/// - 退场/被二级页覆盖（`secondaryAnimation`）完整委托给全局 [PageTransitionsTheme]，
+///   确保从首页推入食物库/打卡日历/设置等透明底色页面时，底层首页立刻干净退隐，彻底杜绝两页重影叠加。
+class _SplashToHomeRoute<T> extends MaterialPageRoute<T> {
+  final bool reduceMotion;
+
+  _SplashToHomeRoute({
+    required super.builder,
+    required super.settings,
+    required this.reduceMotion,
+  });
+
+  @override
+  Duration get transitionDuration =>
+      reduceMotion ? Duration.zero : const Duration(milliseconds: 180);
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (reduceMotion) return child;
+    final entered = FadeTransition(
+      opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
+      child: child,
+    );
+    return Theme.of(context).pageTransitionsTheme.buildTransitions<T>(
+      this,
+      context,
+      kAlwaysCompleteAnimation,
+      secondaryAnimation,
+      entered,
+    );
+  }
 }

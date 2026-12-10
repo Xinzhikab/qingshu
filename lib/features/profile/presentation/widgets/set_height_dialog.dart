@@ -91,8 +91,9 @@ class _SetHeightDialogState extends State<SetHeightDialog> {
           },
           child: Text(S.of(context).dialogCancelLabel),
         ),
-        TextButton(
+        FilledButton(
           onPressed: _submit,
+          style: FilledButton.styleFrom(minimumSize: const Size(84, 42)),
           child: Text(S.of(context).dialogOKLabel),
         ),
       ],

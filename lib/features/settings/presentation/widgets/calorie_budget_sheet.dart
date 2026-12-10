@@ -6,7 +6,10 @@ import 'package:opennutritracker/core/domain/entity/user_pal_entity.dart';
 import 'package:opennutritracker/core/domain/entity/user_weight_goal_entity.dart';
 import 'package:opennutritracker/core/domain/usecase/add_user_usecase.dart';
 import 'package:opennutritracker/core/domain/usecase/get_user_usecase.dart';
+import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
+import 'package:opennutritracker/core/presentation/widgets/section_group.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
+import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/calc/calorie_goal_calc.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/reload_diary_and_trends.dart';
@@ -14,17 +17,10 @@ import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart'
 import 'package:opennutritracker/features/profile/presentation/bloc/profile_bloc.dart';
 import 'package:opennutritracker/features/settings/presentation/bloc/settings_bloc.dart';
 
-/// MD3 × iOS 风格「科学 TDEE 与每日热量预算」面板：
-/// - 采用金标准 Mifflin-St Jeor 公式计算 BMR，乘以 4 档日常活动系数（1.2 / 1.375 / 1.55 / 1.725）得出真实 TDEE
-/// - 提供科学缺口/盈余方案（温和减脂 -300 / 标准减脂 -500 / 健康维持 / 干净增肌 +250）并实时换算预计每周体重变化
-/// - 支持随时手动输入/滑动自定义任意预算，同时对低于 BMR 或安全底线（女1200 / 男1500）给出科学预警
+/// 打开「每日热量预算与目标」全屏二级页（与「工具与记录」保持统一页面规范与转场）。
 Future<void> showCalorieBudgetSheet(BuildContext context) {
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    showDragHandle: true,
-    builder: (_) => const _CalorieBudgetSheet(),
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute<void>(builder: (_) => const CalorieBudgetPage()),
   );
 }
 
@@ -42,14 +38,17 @@ class _PalTier {
   });
 }
 
-class _CalorieBudgetSheet extends StatefulWidget {
-  const _CalorieBudgetSheet();
+/// 科学 TDEE 与每日热量预算全屏二级页：
+/// - 顶部汇总大卡（BMR × 活动系数 = TDEE + 当前目标预算）
+/// - 分组卡片：日常活动水平 / 基于 TDEE 的科学方案 / 自定义每日预算与安全预警
+class CalorieBudgetPage extends StatefulWidget {
+  const CalorieBudgetPage({super.key});
 
   @override
-  State<_CalorieBudgetSheet> createState() => _CalorieBudgetSheetState();
+  State<CalorieBudgetPage> createState() => _CalorieBudgetPageState();
 }
 
-class _CalorieBudgetSheetState extends State<_CalorieBudgetSheet> {
+class _CalorieBudgetPageState extends State<CalorieBudgetPage> {
   static const _palTiers = [
     _PalTier(
       pal: UserPALEntity.sedentary,
@@ -184,17 +183,49 @@ class _CalorieBudgetSheetState extends State<_CalorieBudgetSheet> {
     final palette = isDark ? AppPalette.dark : AppPalette.light;
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+    final mutedFill =
+        Theme.of(context).inputDecorationTheme.fillColor ?? palette.surfaceMuted;
+    final dividerColor = Theme.of(context).dividerColor;
 
-    if (!_loaded) {
-      return const SizedBox(
-        height: 240,
-        child: Center(child: CircularProgressIndicator()),
-      );
-    }
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('每日热量预算与目标'),
+        actions: [
+          if (_loaded)
+            Padding(
+              padding: const EdgeInsets.only(right: Dimens.spacing8),
+              child: TextButton(
+                onPressed: _save,
+                child: const Text('保存'),
+              ),
+            ),
+        ],
+      ),
+      body: !_loaded
+          ? const Center(child: CircularProgressIndicator())
+          : _buildBody(
+              context,
+              palette: palette,
+              scheme: scheme,
+              text: text,
+              isDark: isDark,
+              mutedFill: mutedFill,
+              dividerColor: dividerColor,
+            ),
+    );
+  }
 
+  Widget _buildBody(
+    BuildContext context, {
+    required AppPalette palette,
+    required ColorScheme scheme,
+    required TextTheme text,
+    required bool isDark,
+    required Color mutedFill,
+    required Color dividerColor,
+  }) {
     final tdee = _tdee;
-    final delta = _targetBudget - tdee; // 负数=热量缺口，正数=热量盈余
-    // 1 kg 体脂 ≈ 7700 kcal → 每周预计变化 kg = delta * 7 / 7700
+    final delta = _targetBudget - tdee;
     final weeklyKg = (delta * 7.0) / 7700.0;
     final deltaLabel = delta.abs() < 40
         ? '与 TDEE 基本持平 · 体重维持'
@@ -228,248 +259,354 @@ class _CalorieBudgetSheetState extends State<_CalorieBudgetSheet> {
       ),
     ];
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        20,
-        4,
-        20,
-        MediaQuery.of(context).viewInsets.bottom + 24,
-      ),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('TDEE 与每日热量预算', style: text.titleMedium),
-            const SizedBox(height: 10),
+    final warnTint = belowFloor ? scheme.error : palette.fatColor;
+    final warnText = belowFloor
+        ? scheme.error
+        : (isDark
+            ? palette.fatColor
+            : (Color.lerp(palette.fatColor, palette.textStrong, 0.35) ??
+                palette.textStrong));
 
-            // 1. 顶部透明 TDEE 测算卡（BMR × 活动系数 = TDEE）
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: palette.surfaceMuted,
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Row(
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(
+        Dimens.spacing16,
+        Dimens.spacing12,
+        Dimens.spacing16,
+        40,
+      ),
+      children: [
+        // 1. 顶部汇总大卡（与工具与记录页顶部 Hero 卡片同构）
+        AppCard(
+          borderRadius: Dimens.radiusL,
+          padding: const EdgeInsets.all(Dimens.spacing16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Icon(
+                      Icons.flag_rounded,
+                      color: scheme.primary,
+                      size: 19,
+                    ),
+                  ),
+                  const SizedBox(width: Dimens.spacing12),
                   Expanded(
-                    child: _FormulaBox(
-                      label: '基础代谢 BMR',
-                      value: '${_bmr.round()}',
-                      unit: '千卡',
-                      palette: palette,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'TDEE 与每日热量预算',
+                          style: text.titleMedium?.copyWith(
+                            color: palette.textStrong,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Mifflin-St Jeor 公式测算 · 同步首页可吃额度',
+                          style: text.bodySmall?.copyWith(
+                            color: palette.textMuted,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  Text(
-                    '×',
-                    style: text.titleMedium?.copyWith(
-                      color: palette.textMuted,
-                      fontWeight: FontWeight.w700,
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
                     ),
-                  ),
-                  Expanded(
-                    child: _FormulaBox(
-                      label: '活动系数',
-                      value: '${_currentTier.multiplier}',
-                      unit: '',
-                      palette: palette,
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(99),
                     ),
-                  ),
-                  Text(
-                    '=',
-                    style: text.titleMedium?.copyWith(
-                      color: palette.textMuted,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  Expanded(
-                    child: _FormulaBox(
-                      label: '每日总消耗 TDEE',
-                      value: '${tdee.round()}',
-                      unit: '千卡',
-                      valueColor: scheme.primary,
-                      palette: palette,
+                    child: Text(
+                      '${_targetBudget.round()} 千卡',
+                      style: text.labelSmall?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
                 ],
               ),
-            ),
-            const SizedBox(height: 12),
-
-            // 2. 日常活动系数选择（4 档 Mifflin-St Jeor PAL）
-            Text(
-              '日常活动水平（决定你的 TDEE）',
-              style: text.labelMedium?.copyWith(color: palette.textMuted),
-            ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: _palTiers.map((tier) {
-                final selected = _pal == tier.pal;
-                return ChoiceChip(
-                  label: Text(tier.label),
-                  selected: selected,
-                  selectedColor: scheme.primary.withValues(alpha: 0.2),
-                  onSelected: (_) {
-                    HapticFeedback.selectionClick();
-                    final oldOffset = _targetBudget - _tdee;
-                    setState(() {
-                      _pal = tier.pal;
-                      final nextTdee = (_bmr * tier.multiplier).roundToDouble();
-                      final nextBudget =
-                          (nextTdee + oldOffset).clamp(800.0, 4500.0).roundToDouble();
-                      _targetBudget = nextBudget;
-                      _budgetCtrl.text = nextBudget.round().toString();
-                    });
-                  },
-                );
-              }).toList(),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              _currentTier.desc,
-              style: text.labelSmall?.copyWith(color: palette.textMuted),
-            ),
-            const SizedBox(height: 12),
-
-            // 3. 科学缺口/盈余方案一键套用
-            Text(
-              '基于 TDEE 的科学方案',
-              style: text.labelMedium?.copyWith(color: palette.textMuted),
-            ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: strategyPresets.map((p) {
-                final selected = (_targetBudget - p.kcal).abs() < 25;
-                return ChoiceChip(
-                  label: Text('${p.label} · ${p.kcal.round()}'),
-                  selected: selected,
-                  selectedColor: scheme.primary.withValues(alpha: 0.2),
-                  onSelected: (_) {
-                    HapticFeedback.selectionClick();
-                    _setBudget(p.kcal, goal: p.goal);
-                  },
-                );
-              }).toList(),
-            ),
-            const SizedBox(height: 12),
-
-            // 4. 每日预算大数字直输 + 滑块微调 + 缺口/速度实时反馈
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-              decoration: BoxDecoration(
-                color: palette.surfaceMuted,
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Column(
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
-                    children: [
-                      SizedBox(
-                        width: 136,
-                        child: TextField(
-                          controller: _budgetCtrl,
-                          textAlign: TextAlign.center,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
-                          ],
-                          style: text.displaySmall?.copyWith(
-                            color: scheme.primary,
-                            fontWeight: FontWeight.w800,
-                          ),
-                          decoration: const InputDecoration(
-                            border: InputBorder.none,
-                            isDense: true,
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                          onChanged: (v) {
-                            final n = double.tryParse(v);
-                            if (n != null && n >= 800 && n <= 4500) {
-                              setState(() => _targetBudget = n);
-                            }
-                          },
-                        ),
+              const SizedBox(height: Dimens.spacing12),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Dimens.spacing12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: mutedFill,
+                  borderRadius: Dimens.borderRadiusS,
+                  border: Border.all(
+                    color: dividerColor,
+                    width: Dimens.hairline,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _FormulaBox(
+                        label: '基础代谢 BMR',
+                        value: '${_bmr.round()}',
+                        unit: '千卡',
+                        palette: palette,
                       ),
-                      Text(
-                        '千卡 / 天',
-                        style: text.bodyMedium?.copyWith(
-                          color: palette.textMuted,
+                    ),
+                    Text(
+                      '×',
+                      style: text.titleMedium?.copyWith(
+                        color: palette.textMuted,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Expanded(
+                      child: _FormulaBox(
+                        label: '活动系数',
+                        value: '${_currentTier.multiplier}',
+                        unit: '',
+                        palette: palette,
+                      ),
+                    ),
+                    Text(
+                      '=',
+                      style: text.titleMedium?.copyWith(
+                        color: palette.textMuted,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Expanded(
+                      child: _FormulaBox(
+                        label: '每日总消耗 TDEE',
+                        value: '${tdee.round()}',
+                        unit: '千卡',
+                        valueColor: scheme.primary,
+                        palette: palette,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: Dimens.spacing16),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: _save,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(46),
+                  ),
+                  child: Text('应用每日预算（${_targetBudget.round()} 千卡）'),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: Dimens.spacing20),
+
+        // 2. 日常活动系数选择
+        SectionHeader(label: '日常活动水平', palette: palette),
+        const SizedBox(height: Dimens.spacing8),
+        AppCard(
+          borderRadius: Dimens.radiusL,
+          padding: const EdgeInsets.all(Dimens.spacing16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: Dimens.spacing8,
+                runSpacing: Dimens.spacing8,
+                children: _palTiers.map((tier) {
+                  final selected = _pal == tier.pal;
+                  return ChoiceChip(
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    label: Text(tier.label),
+                    selected: selected,
+                    onSelected: (_) {
+                      HapticFeedback.selectionClick();
+                      final oldOffset = _targetBudget - _tdee;
+                      setState(() {
+                        _pal = tier.pal;
+                        final nextTdee =
+                            (_bmr * tier.multiplier).roundToDouble();
+                        final nextBudget = (nextTdee + oldOffset)
+                            .clamp(800.0, 4500.0)
+                            .roundToDouble();
+                        _targetBudget = nextBudget;
+                        _budgetCtrl.text = nextBudget.round().toString();
+                      });
+                    },
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: Dimens.spacing12),
+              Text(
+                _currentTier.desc,
+                style: text.bodySmall?.copyWith(
+                  color: palette.textMuted,
+                  height: 1.4,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: Dimens.spacing20),
+
+        // 3. 科学缺口/盈余方案一键套用
+        SectionHeader(label: '基于 TDEE 的科学方案', palette: palette),
+        const SizedBox(height: Dimens.spacing8),
+        AppCard(
+          borderRadius: Dimens.radiusL,
+          padding: const EdgeInsets.all(Dimens.spacing16),
+          child: Wrap(
+            spacing: Dimens.spacing8,
+            runSpacing: Dimens.spacing8,
+            children: strategyPresets.map((p) {
+              final selected = (_targetBudget - p.kcal).abs() < 25;
+              return ChoiceChip(
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                label: Text('${p.label} · ${p.kcal.round()}'),
+                selected: selected,
+                onSelected: (_) {
+                  HapticFeedback.selectionClick();
+                  _setBudget(p.kcal, goal: p.goal);
+                },
+              );
+            }).toList(),
+          ),
+        ),
+        const SizedBox(height: Dimens.spacing20),
+
+        // 4. 每日预算直输 + 滑块微调 + 安全提醒
+        SectionHeader(label: '自定义每日预算', palette: palette),
+        const SizedBox(height: Dimens.spacing8),
+        AppCard(
+          borderRadius: Dimens.radiusL,
+          padding: const EdgeInsets.fromLTRB(
+            Dimens.spacing16,
+            Dimens.spacing16,
+            Dimens.spacing16,
+            Dimens.spacing12,
+          ),
+          child: Column(
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  SizedBox(
+                    width: 136,
+                    child: TextField(
+                      controller: _budgetCtrl,
+                      textAlign: TextAlign.center,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                      ],
+                      style: text.displaySmall?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w800,
+                      ),
+                      decoration: InputDecoration(
+                        filled: false,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: UnderlineInputBorder(
+                          borderSide: BorderSide(
+                            color: scheme.primary,
+                            width: 1.6,
+                          ),
+                        ),
+                        isDense: true,
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                      onChanged: (v) {
+                        final n = double.tryParse(v);
+                        if (n != null && n >= 800 && n <= 4500) {
+                          setState(() => _targetBudget = n);
+                        }
+                      },
+                    ),
+                  ),
+                  Text(
+                    '千卡 / 天',
+                    style: text.bodyMedium?.copyWith(
+                      color: palette.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: Dimens.spacing4),
+              Text(
+                deltaLabel,
+                textAlign: TextAlign.center,
+                style: text.labelSmall?.copyWith(
+                  color: scheme.primary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: Dimens.spacing4),
+              Slider(
+                value: _targetBudget.clamp(1000.0, 3200.0),
+                min: 1000,
+                max: 3200,
+                divisions: 44,
+                onChanged: (v) => _setBudget((v / 50).round() * 50.0),
+              ),
+              if (belowBmr || belowFloor) ...[
+                const SizedBox(height: Dimens.spacing8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Dimens.spacing12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: warnTint.withValues(alpha: 0.12),
+                    borderRadius: Dimens.borderRadiusS,
+                    border: Border.all(
+                      color: warnTint.withValues(alpha: 0.32),
+                      width: Dimens.hairline,
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.warning_amber_rounded,
+                        size: 18,
+                        color: warnText,
+                      ),
+                      const SizedBox(width: Dimens.spacing8),
+                      Expanded(
+                        child: Text(
+                          belowFloor
+                              ? '当前预算低于建议安全底线（${_safetyFloor.round()} 千卡）与基础代谢（${_bmr.round()} 千卡），长期过低易导致掉肌肉与代谢适应。'
+                              : '当前预算低于你的基础代谢 BMR（${_bmr.round()} 千卡），减脂期建议尽量维持在 BMR 以上并配合高蛋白饮食。',
+                          style: text.labelSmall?.copyWith(
+                            color: warnText,
+                            height: 1.4,
+                          ),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    deltaLabel,
-                    textAlign: TextAlign.center,
-                    style: text.labelSmall?.copyWith(
-                      color: scheme.primary,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Slider(
-                    value: _targetBudget.clamp(1000.0, 3200.0),
-                    min: 1000,
-                    max: 3200,
-                    divisions: 44,
-                    onChanged: (v) => _setBudget((v / 50).round() * 50.0),
-                  ),
-                ],
-              ),
-            ),
-
-            // 安全底线科学提醒
-            if (belowBmr || belowFloor) ...[
-              const SizedBox(height: 10),
-              Container(
-                width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFE58B2E).withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(12),
                 ),
-                child: Text(
-                  belowFloor
-                      ? '提醒：当前预算低于建议安全底线（${_safetyFloor.round()} 千卡）与基础代谢（${_bmr.round()} 千卡），长期过低易导致掉肌肉与代谢适应。'
-                      : '提醒：当前预算低于你的基础代谢 BMR（${_bmr.round()} 千卡），减脂期建议尽量维持在 BMR 以上并配合高蛋白饮食。',
-                  style: text.labelSmall?.copyWith(
-                    color: const Color(0xFFC86D14),
-                    height: 1.4,
-                  ),
-                ),
-              ),
+              ],
             ],
-            const SizedBox(height: 16),
-
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: FilledButton(
-                onPressed: _save,
-                style: FilledButton.styleFrom(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-                child: Text(
-                  '应用每日预算（${_targetBudget.round()} 千卡）',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-              ),
-            ),
-          ],
+          ),
         ),
-      ),
+      ],
     );
   }
 }

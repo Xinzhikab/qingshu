@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 class HighlightButton extends StatefulWidget {
   final String buttonLabel;
@@ -35,9 +36,11 @@ class _HighlightButtonState extends State<HighlightButton> {
   ButtonStyle _inactiveStyle(ColorScheme colors) => ElevatedButton.styleFrom(
     foregroundColor: colors.onSurface.withValues(alpha: 0.38),
     backgroundColor: colors.onSurface.withValues(alpha: 0.12),
+    animationDuration: const Duration(milliseconds: 150),
   ).copyWith(elevation: ButtonStyleButton.allOrNull(0.0));
 
   void _onBlockedPressed() {
+    HapticFeedback.lightImpact();
     widget.onBlockedPressed?.call();
     final message = widget.inactiveMessage;
     if (message == null) return;
@@ -58,7 +61,7 @@ class _HighlightButtonState extends State<HighlightButton> {
         ? widget.onButtonPressed
         : (hasBlockedBehaviour ? _onBlockedPressed : null);
     // A blocked button reads as an ordinary one to a screen reader: the grey
-    // is the only cue that the step can't be completed, and that cue is
+    // is the only cue that the step is incomplete, and that cue is
     // visual. Publish the reason as the button's hint so it is announced
     // along with the label.
     //
@@ -91,6 +94,7 @@ class _HighlightButtonState extends State<HighlightButton> {
                 ? ElevatedButton.styleFrom(
                     foregroundColor: colors.onPrimaryContainer,
                     backgroundColor: colors.primaryContainer,
+                    animationDuration: const Duration(milliseconds: 150),
                   ).copyWith(elevation: ButtonStyleButton.allOrNull(0.0))
                 : _inactiveStyle(colors),
             icon: const Icon(Icons.navigate_next_outlined),

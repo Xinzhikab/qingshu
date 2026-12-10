@@ -41,6 +41,10 @@ class CalendarDayLoaded extends CalendarDayState {
   // falls back to DiarySortType.timeAdded.
   final Map<String, int>? diarySortPreferences;
 
+  /// The calendar day this state was loaded for, so switching between days
+  /// without emitting an intermediate loading state always triggers a rebuild.
+  final DateTime? day;
+
   const CalendarDayLoaded(
     this.trackedDayEntity,
     this.userActivityList,
@@ -57,11 +61,18 @@ class CalendarDayLoaded extends CalendarDayState {
     this.dinnerSharePct,
     this.snackSharePct, {
     this.diarySortPreferences,
+    this.day,
   });
 
   @override
   List<Object?> get props => [
+        day,
         trackedDayEntity,
+        userActivityList,
+        breakfastIntakeList,
+        lunchIntakeList,
+        dinnerIntakeList,
+        snackIntakeList,
         breakfastKcalTarget,
         lunchKcalTarget,
         dinnerKcalTarget,

@@ -8,10 +8,13 @@ import 'package:opennutritracker/core/data/data_source/intake_data_source.dart';
 import 'package:opennutritracker/core/domain/entity/intake_type_entity.dart';
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
+import 'package:opennutritracker/core/styles/dimens.dart';
+import 'package:opennutritracker/core/utils/hive_db_provider.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/meal_type_suggester.dart';
 import 'package:opennutritracker/core/utils/navigation_options.dart';
 import 'package:opennutritracker/core/utils/reload_diary_and_trends.dart';
+import 'package:opennutritracker/core/utils/wallpaper_provider.dart';
 import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
 import 'package:opennutritracker/features/food_library/data/last_portion_store.dart';
 import 'package:opennutritracker/features/food_library/data/nutrition_label_ai_service.dart';
@@ -21,6 +24,7 @@ import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart'
 import 'package:opennutritracker/features/meal_detail/presentation/bloc/meal_detail_bloc.dart';
 import 'package:opennutritracker/features/supplies/data/supplies_repository.dart';
 import 'package:opennutritracker/features/supplies/domain/supply_item.dart';
+import 'package:provider/provider.dart';
 
 /// MD3 × iOS 风格「食物库」主页面：
 /// - 第一层「常用」：顶部收藏横滑速记条 + 去重后的最近用过 & 高频常吃，支持列表右侧「+」按上次份量一键秒记
@@ -42,7 +46,137 @@ class FoodLibraryPage extends StatefulWidget {
 
 enum _CustomSubFilter { all, food, supplement }
 
+/// 进程级轻量内存快照：二次进入食物库时首帧直接同步呈现「常用」层内容，消除空白等待与闪跳。
+class _FoodLibrarySnapshot {
+  final String profileId;
+  final bool customSortByInitial;
+  final List<FoodLibraryItem> fallbackCommonItems;
+  final List<FoodLibraryItem> recentItems;
+  final List<FoodLibraryItem> frequentItems;
+  final List<FoodLibraryItem> favoriteItems;
+  final Map<String, int> useCounts;
+  final Map<String, LastPortionRecord> lastPortions;
+  final List<SupplyItem> supplies;
+  final Set<String> favIds;
+  final Map<String, List<FoodLibraryItem>> duplicateCustomGroups;
+  final List<({String? code, String name, DateTime at})> historyCache;
+
+  const _FoodLibrarySnapshot({
+    required this.profileId,
+    required this.customSortByInitial,
+    required this.fallbackCommonItems,
+    required this.recentItems,
+    required this.frequentItems,
+    required this.favoriteItems,
+    required this.useCounts,
+    required this.lastPortions,
+    required this.supplies,
+    required this.favIds,
+    required this.duplicateCustomGroups,
+    required this.historyCache,
+  });
+
+  _FoodLibrarySnapshot copyWith({
+    bool? customSortByInitial,
+    List<FoodLibraryItem>? fallbackCommonItems,
+    List<FoodLibraryItem>? recentItems,
+    List<FoodLibraryItem>? frequentItems,
+    List<FoodLibraryItem>? favoriteItems,
+    Map<String, int>? useCounts,
+    Map<String, LastPortionRecord>? lastPortions,
+    List<SupplyItem>? supplies,
+    Set<String>? favIds,
+    Map<String, List<FoodLibraryItem>>? duplicateCustomGroups,
+    List<({String? code, String name, DateTime at})>? historyCache,
+  }) {
+    return _FoodLibrarySnapshot(
+      profileId: profileId,
+      customSortByInitial: customSortByInitial ?? this.customSortByInitial,
+      fallbackCommonItems: fallbackCommonItems ?? this.fallbackCommonItems,
+      recentItems: recentItems ?? this.recentItems,
+      frequentItems: frequentItems ?? this.frequentItems,
+      favoriteItems: favoriteItems ?? this.favoriteItems,
+      useCounts: useCounts ?? this.useCounts,
+      lastPortions: lastPortions ?? this.lastPortions,
+      supplies: supplies ?? this.supplies,
+      favIds: favIds ?? this.favIds,
+      duplicateCustomGroups:
+          duplicateCustomGroups ?? this.duplicateCustomGroups,
+      historyCache: historyCache ?? this.historyCache,
+    );
+  }
+}
+
+/// 与 [AppCard]、[SectionHeader] 及全局 `app_theme.dart` 保持一致的壁纸感知静态半透视觉令牌。
+class _GlassTokens {
+  final bool hasWallpaper;
+  final bool isDark;
+  final double fillAlpha;
+  final Color glassFill;
+  final Color glassBorder;
+  final Color pillFill;
+  final Color pillBorder;
+  final Color mutedFill;
+
+  const _GlassTokens({
+    required this.hasWallpaper,
+    required this.isDark,
+    required this.fillAlpha,
+    required this.glassFill,
+    required this.glassBorder,
+    required this.pillFill,
+    required this.pillBorder,
+    required this.mutedFill,
+  });
+
+  factory _GlassTokens.of(BuildContext context, AppPalette palette) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final wallpaper = context.watch<WallpaperProvider?>();
+    final hasWallpaper = wallpaper != null && wallpaper.hasWallpaper;
+    final wpConfig = wallpaper?.config;
+    final frostFactor =
+        hasWallpaper ? (wpConfig!.glassBlur / 24.0).clamp(0.0, 1.0) : 0.0;
+    final fillAlpha = hasWallpaper
+        ? (wpConfig!.cardOpacity + frostFactor * 0.04).clamp(0.25, 0.96)
+        : 1.0;
+
+    final glassFill = hasWallpaper
+        ? (isDark ? const Color(0xFF1A2020) : Colors.white)
+            .withValues(alpha: fillAlpha)
+        : palette.surface;
+    final glassBorder = isDark
+        ? Colors.white.withValues(
+            alpha: hasWallpaper ? (0.14 + frostFactor * 0.14) : 0.08,
+          )
+        : (hasWallpaper
+            ? Colors.white.withValues(alpha: 0.55 + frostFactor * 0.30)
+            : palette.border.withValues(alpha: 0.65));
+    final pillFill = (isDark ? const Color(0xFF151B1B) : Colors.white)
+        .withValues(alpha: isDark ? 0.72 : 0.80);
+    final pillBorder = isDark
+        ? Colors.white.withValues(alpha: 0.16)
+        : Colors.white.withValues(alpha: 0.72);
+    final mutedFill = hasWallpaper
+        ? (isDark ? Colors.white : const Color(0xFF153432))
+            .withValues(alpha: isDark ? 0.08 : 0.06)
+        : palette.surfaceMuted;
+
+    return _GlassTokens(
+      hasWallpaper: hasWallpaper,
+      isDark: isDark,
+      fillAlpha: fillAlpha,
+      glassFill: glassFill,
+      glassBorder: glassBorder,
+      pillFill: pillFill,
+      pillBorder: pillBorder,
+      mutedFill: mutedFill,
+    );
+  }
+}
+
 class _FoodLibraryPageState extends State<FoodLibraryPage> {
+  static _FoodLibrarySnapshot? _memoryCache;
+
   static const _filters = [
     ('common', '常用'),
     ('custom', '我的自建'),
@@ -78,14 +212,37 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
 
   List<({String? code, String name, DateTime at})>? _historyCache;
   bool _loading = true;
+  int _reloadSeq = 0;
 
   DateTime get _day => widget.targetDay ?? DateTime.now();
+
+  static String _activeProfileId() {
+    if (locator.isRegistered<HiveDBProvider>()) {
+      return locator<HiveDBProvider>().activeProfileId;
+    }
+    return '';
+  }
 
   @override
   void initState() {
     super.initState();
     _selectedMealType = widget.initialMealType ??
         MealTypeSuggester.suggestFromTime(DateTime.now());
+    final cached = _memoryCache;
+    if (cached != null && cached.profileId == _activeProfileId()) {
+      _customSortByInitial = cached.customSortByInitial;
+      _items = cached.fallbackCommonItems;
+      _recentItems = cached.recentItems;
+      _frequentItems = cached.frequentItems;
+      _favoriteItems = cached.favoriteItems;
+      _useCounts = cached.useCounts;
+      _lastPortions = cached.lastPortions;
+      _supplies = cached.supplies;
+      _favIds = cached.favIds;
+      _duplicateCustomGroups = cached.duplicateCustomGroups;
+      _historyCache = cached.historyCache;
+      _loading = false;
+    }
     SuppliesRepository.revision.addListener(_onSuppliesChanged);
     _initLoad();
   }
@@ -101,7 +258,12 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
   void _onSuppliesChanged() {
     if (!mounted) return;
     SuppliesRepository().loadAll().then((list) {
-      if (mounted) setState(() => _supplies = list);
+      if (!mounted) return;
+      final cached = _memoryCache;
+      if (cached != null && cached.profileId == _activeProfileId()) {
+        _memoryCache = cached.copyWith(supplies: list);
+      }
+      setState(() => _supplies = list);
     });
   }
 
@@ -118,10 +280,8 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
   }
 
   Future<void> _initLoad() async {
-    final savedSort = await CnFoodDataSource.instance.getCustomSortByInitial();
-    if (!mounted) return;
-    _customSortByInitial = savedSort;
-    await _reload(refreshHistory: true);
+    final sortFuture = CnFoodDataSource.instance.getCustomSortByInitial();
+    await _reload(refreshHistory: true, pendingSortFuture: sortFuture);
   }
 
   Future<List<({String? code, String name, DateTime at})>>
@@ -145,10 +305,41 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     }
   }
 
+  void _saveMemoryCache({
+    required Set<String> favs,
+    required Map<String, List<FoodLibraryItem>> duplicateGroups,
+    List<FoodLibraryItem>? fallbackCommonItems,
+  }) {
+    final profileId = _activeProfileId();
+    final existing = _memoryCache;
+    final fallback = fallbackCommonItems ??
+        (existing != null && existing.profileId == profileId
+            ? existing.fallbackCommonItems
+            : const <FoodLibraryItem>[]);
+    _memoryCache = _FoodLibrarySnapshot(
+      profileId: profileId,
+      customSortByInitial: _customSortByInitial,
+      fallbackCommonItems: fallback,
+      recentItems: _recentItems,
+      frequentItems: _frequentItems,
+      favoriteItems: _favoriteItems,
+      useCounts: _useCounts,
+      lastPortions: _lastPortions,
+      supplies: _supplies,
+      favIds: favs,
+      duplicateCustomGroups: duplicateGroups,
+      historyCache: _historyCache ?? const [],
+    );
+  }
+
   /// 刷新列表：输入搜索词时 [refreshHistory] 为 false，直接走内存倒排索引避免卡顿。
-  Future<void> _reload({bool refreshHistory = false}) async {
-    final favs = await CnFoodDataSource.instance.getFavoriteIds();
-    final trimmedQuery = _searchCtrl.text.trim();
+  Future<void> _reload({
+    bool refreshHistory = false,
+    Future<bool>? pendingSortFuture,
+  }) async {
+    final seq = ++_reloadSeq;
+    final favsFuture = CnFoodDataSource.instance.getFavoriteIds();
+    final dupFuture = CnFoodDataSource.instance.findDuplicateCustomNameGroups();
 
     if (refreshHistory || _historyCache == null) {
       final results = await Future.wait([
@@ -156,21 +347,32 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
         LastPortionStore.loadAll(),
         SuppliesRepository().loadAll(),
       ]);
+      if (!mounted) return;
       final history =
           results[0] as List<({String? code, String name, DateTime at})>;
       _lastPortions = results[1] as Map<String, LastPortionRecord>;
       _supplies = results[2] as List<SupplyItem>;
       final common = await CnFoodDataSource.instance.buildCommonLayer(history);
+      if (!mounted) return;
       _recentItems = common.recent;
       _frequentItems = common.frequent;
       _favoriteItems = common.favorites;
       _useCounts = common.useCounts;
     }
 
-    final duplicateGroups =
-        await CnFoodDataSource.instance.findDuplicateCustomNameGroups();
+    final favs = await favsFuture;
+    final duplicateGroups = await dupFuture;
+    final savedSort = pendingSortFuture != null ? await pendingSortFuture : null;
+    if (!mounted) return;
+    if (savedSort != null) {
+      _customSortByInitial = savedSort;
+    }
+    if (seq != _reloadSeq) return;
 
-    if (trimmedQuery.isEmpty && _filterKey == 'common') {
+    final trimmedQuery = _searchCtrl.text.trim();
+    final currentFilter = _filterKey;
+
+    if (trimmedQuery.isEmpty && currentFilter == 'common') {
       final hasCommon = _recentItems.isNotEmpty ||
           _frequentItems.isNotEmpty ||
           _favoriteItems.isNotEmpty;
@@ -180,7 +382,12 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
               filterKey: 'curated',
               limit: 40,
             );
-      if (!mounted) return;
+      if (!mounted || seq != _reloadSeq) return;
+      _saveMemoryCache(
+        favs: favs,
+        duplicateGroups: duplicateGroups,
+        fallbackCommonItems: fallbackList,
+      );
       setState(() {
         _favIds = favs;
         _duplicateCustomGroups = duplicateGroups;
@@ -191,15 +398,19 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     }
 
     final effectiveFilter = (trimmedQuery.isNotEmpty &&
-            (_filterKey == 'common' || _filterKey == 'custom'))
+            (currentFilter == 'common' || currentFilter == 'custom'))
         ? 'all'
-        : _filterKey;
+        : currentFilter;
     final list = await CnFoodDataSource.instance.browse(
       query: trimmedQuery,
       filterKey: effectiveFilter,
       limit: effectiveFilter == 'custom' ? 500 : 100,
     );
-    if (!mounted) return;
+    if (!mounted || seq != _reloadSeq) return;
+    _saveMemoryCache(
+      favs: favs,
+      duplicateGroups: duplicateGroups,
+    );
     setState(() {
       _favIds = favs;
       _duplicateCustomGroups = duplicateGroups;
@@ -525,6 +736,7 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     AppPalette palette,
     ColorScheme scheme,
     TextTheme text,
+    _GlassTokens glass,
   ) {
     final groupCount = _duplicateCustomGroups.length;
     final extraCount = _duplicateCustomGroups.values
@@ -532,14 +744,14 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       child: Material(
-        color: palette.surface.withValues(alpha: 0.94),
-        borderRadius: BorderRadius.circular(13),
+        color: Colors.transparent,
         child: InkWell(
           borderRadius: BorderRadius.circular(13),
           onTap: _openDuplicateCleanupSheet,
-          child: Container(
+          child: Ink(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             decoration: BoxDecoration(
+              color: glass.glassFill,
               borderRadius: BorderRadius.circular(13),
               border: Border.all(
                 color: palette.fatColor.withValues(alpha: 0.45),
@@ -587,23 +799,67 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     String title,
     String? subtitle,
     AppPalette palette,
-    TextTheme text, {
+    ColorScheme scheme,
+    TextTheme text,
+    _GlassTokens glass, {
     Key? sectionKey,
   }) {
+    if (!glass.hasWallpaper) {
+      return Padding(
+        key: sectionKey,
+        padding: const EdgeInsets.fromLTRB(2, 10, 0, 6),
+        child: Row(
+          children: [
+            Text(
+              title,
+              style: text.labelMedium?.copyWith(
+                color: palette.textStrong,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            if (subtitle != null) ...[
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: text.labelSmall?.copyWith(
+                    color: palette.textMuted,
+                    fontSize: 10.5,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
     return Padding(
       key: sectionKey,
       padding: const EdgeInsets.fromLTRB(0, 10, 0, 6),
       child: Align(
         alignment: Alignment.centerLeft,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
           decoration: BoxDecoration(
-            color: palette.surface.withValues(alpha: 0.88),
-            borderRadius: BorderRadius.circular(10),
+            color: glass.pillFill,
+            borderRadius: BorderRadius.circular(99),
+            border: Border.all(color: glass.pillBorder, width: 0.85),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              Container(
+                width: 5,
+                height: 5,
+                decoration: BoxDecoration(
+                  color: scheme.primary,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
               Text(
                 title,
                 style: text.labelMedium?.copyWith(
@@ -613,11 +869,15 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
               ),
               if (subtitle != null) ...[
                 const SizedBox(width: 6),
-                Text(
-                  subtitle,
-                  style: text.labelSmall?.copyWith(
-                    color: palette.textMuted,
-                    fontSize: 10.5,
+                Flexible(
+                  child: Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.labelSmall?.copyWith(
+                      color: palette.textMuted,
+                      fontSize: 10.5,
+                    ),
                   ),
                 ),
               ],
@@ -668,7 +928,10 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
       badgeBg = scheme.tertiary.withValues(alpha: 0.14);
       badgeFg = scheme.tertiary;
     } else {
-      badgeBg = palette.surfaceMuted;
+      badgeBg = (palette.brightness == Brightness.dark
+              ? Colors.white
+              : const Color(0xFF153432))
+          .withValues(alpha: palette.brightness == Brightness.dark ? 0.10 : 0.07);
       badgeFg = palette.textMuted;
     }
 
@@ -894,6 +1157,7 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     AppPalette palette,
     ColorScheme scheme,
     TextTheme text,
+    _GlassTokens glass,
   ) {
     final hasAnyCommon = _recentItems.isNotEmpty ||
         _frequentItems.isNotEmpty ||
@@ -906,7 +1170,9 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
             '常用食物推荐',
             '记过几餐后这里会自动出现你的最近与高频食物',
             palette,
+            scheme,
             text,
+            glass,
           ),
           for (final item in _items) _buildFoodCard(item, palette, scheme, text),
         ],
@@ -923,7 +1189,14 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
       children: [
         if (_favoriteItems.isNotEmpty) ...[
-          _buildSectionTitle('⭐ 收藏速记', '点名调量 · 点+秒记', palette, text),
+          _buildSectionTitle(
+            '⭐ 收藏速记',
+            '点名调量 · 点+秒记',
+            palette,
+            scheme,
+            text,
+            glass,
+          ),
           SizedBox(
             height: 38,
             child: ListView.separated(
@@ -935,55 +1208,64 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
                 final portion = _quickPortionOf(item);
                 final justLogged = _justLoggedIds.contains(item.id);
                 return Material(
-                  color: palette.surface.withValues(alpha: 0.94),
-                  borderRadius: BorderRadius.circular(12),
+                  color: Colors.transparent,
                   child: InkWell(
                     borderRadius: BorderRadius.circular(12),
                     onTap: () => _openLogFoodSheet(item),
                     onLongPress: () => _toggleFav(item),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(10, 0, 4, 0),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 120),
-                            child: Text(
-                              item.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: text.labelMedium?.copyWith(
-                                color: palette.textStrong,
-                                fontWeight: FontWeight.w700,
+                    child: Ink(
+                      decoration: BoxDecoration(
+                        color: glass.glassFill,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: glass.glassBorder,
+                          width: Dimens.hairline,
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 0, 4, 0),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 120),
+                              child: Text(
+                                item.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: text.labelMedium?.copyWith(
+                                  color: palette.textStrong,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            portion.label,
-                            style: text.labelSmall?.copyWith(
-                              color: palette.textMuted,
-                              fontSize: 10.5,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          InkWell(
-                            borderRadius: BorderRadius.circular(99),
-                            onTap: () => _quickLogItem(item),
-                            child: Padding(
-                              padding: const EdgeInsets.all(5),
-                              child: Icon(
-                                justLogged
-                                    ? Icons.check_circle_rounded
-                                    : Icons.add_circle_rounded,
-                                size: 18,
-                                color: justLogged
-                                    ? Colors.green.shade600
-                                    : scheme.primary,
+                            const SizedBox(width: 4),
+                            Text(
+                              portion.label,
+                              style: text.labelSmall?.copyWith(
+                                color: palette.textMuted,
+                                fontSize: 10.5,
                               ),
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 4),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(99),
+                              onTap: () => _quickLogItem(item),
+                              child: Padding(
+                                padding: const EdgeInsets.all(5),
+                                child: Icon(
+                                  justLogged
+                                      ? Icons.check_circle_rounded
+                                      : Icons.add_circle_rounded,
+                                  size: 18,
+                                  color: justLogged
+                                      ? Colors.green.shade600
+                                      : scheme.primary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -998,13 +1280,22 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
             '最近用过',
             '点右侧 + 秒记入${_mealLabel(_selectedMealType)}',
             palette,
+            scheme,
             text,
+            glass,
           ),
           for (final item in dedupRecent)
             _buildFoodCard(item, palette, scheme, text),
         ],
         if (dedupFrequent.isNotEmpty) ...[
-          _buildSectionTitle('其余高频常吃', '近 30 天反复吃过', palette, text),
+          _buildSectionTitle(
+            '其余高频常吃',
+            '近 30 天反复吃过',
+            palette,
+            scheme,
+            text,
+            glass,
+          ),
           for (final item in dedupFrequent)
             _buildFoodCard(item, palette, scheme, text),
         ],
@@ -1017,6 +1308,7 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     AppPalette palette,
     ColorScheme scheme,
     TextTheme text,
+    _GlassTokens glass,
   ) {
     final filtered = _items.where((item) {
       return switch (_customSubFilter) {
@@ -1088,6 +1380,10 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
                 HapticFeedback.selectionClick();
                 final next = sel.first;
                 setState(() => _customSortByInitial = next);
+                final cached = _memoryCache;
+                if (cached != null && cached.profileId == _activeProfileId()) {
+                  _memoryCache = cached.copyWith(customSortByInitial: next);
+                }
                 unawaited(CnFoodDataSource.instance.setCustomSortByInitial(next));
               },
             ),
@@ -1101,7 +1397,7 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
         children: [
           controlBar,
           if (_duplicateCustomGroups.isNotEmpty)
-            _buildDuplicateBanner(palette, scheme, text),
+            _buildDuplicateBanner(palette, scheme, text, glass),
           Expanded(
             child: Center(
               child: Text(
@@ -1119,7 +1415,7 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
         children: [
           controlBar,
           if (_duplicateCustomGroups.isNotEmpty)
-            _buildDuplicateBanner(palette, scheme, text),
+            _buildDuplicateBanner(palette, scheme, text, glass),
           Expanded(
             child: ListView.builder(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
@@ -1160,7 +1456,7 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
       children: [
         controlBar,
         if (_duplicateCustomGroups.isNotEmpty)
-          _buildDuplicateBanner(palette, scheme, text),
+          _buildDuplicateBanner(palette, scheme, text, glass),
         if (letters.length >= 3)
           SizedBox(
             height: 30,
@@ -1171,32 +1467,40 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
               separatorBuilder: (_, _) => const SizedBox(width: 6),
               itemBuilder: (context, i) {
                 final l = letters[i];
-                return InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    final ctx = _letterKeys[l]?.currentContext;
-                    if (ctx != null) {
-                      Scrollable.ensureVisible(
-                        ctx,
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOutCubic,
-                        alignment: 0.02,
-                      );
-                    }
-                  },
-                  child: Container(
-                    width: 26,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: palette.surface.withValues(alpha: 0.94),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      l,
-                      style: text.labelSmall?.copyWith(
-                        color: scheme.primary,
-                        fontWeight: FontWeight.w800,
+                return Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      final ctx = _letterKeys[l]?.currentContext;
+                      if (ctx != null) {
+                        Scrollable.ensureVisible(
+                          ctx,
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOutCubic,
+                          alignment: 0.02,
+                        );
+                      }
+                    },
+                    child: Ink(
+                      width: 26,
+                      decoration: BoxDecoration(
+                        color: glass.glassFill,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: glass.glassBorder,
+                          width: Dimens.hairline,
+                        ),
+                      ),
+                      child: Center(
+                        child: Text(
+                          l,
+                          style: text.labelSmall?.copyWith(
+                            color: scheme.primary,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -1215,7 +1519,9 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
                     letter,
                     '${grouped[letter]!.length} 项',
                     palette,
+                    scheme,
                     text,
+                    glass,
                     sectionKey: _letterKeys[letter],
                   ),
                   for (final item in grouped[letter]!)
@@ -1229,47 +1535,329 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     );
   }
 
+  Widget _buildTopGlassIconAction({
+    required String tooltip,
+    required IconData icon,
+    required VoidCallback onTap,
+    required AppPalette palette,
+    required _GlassTokens glass,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(99),
+          onTap: onTap,
+          child: Ink(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: glass.glassFill,
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: glass.glassBorder,
+                width: Dimens.hairline,
+              ),
+            ),
+            child: Icon(icon, size: 19, color: palette.textStrong),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopAddAction(
+    ColorScheme scheme,
+    TextTheme text,
+    AppPalette palette,
+    _GlassTokens glass,
+  ) {
+    final baseSurface = glass.hasWallpaper
+        ? (glass.isDark ? const Color(0xFF1A2020) : Colors.white)
+        : palette.surface;
+    final tintedFill = Color.lerp(
+      baseSurface,
+      scheme.primary,
+      glass.isDark ? 0.22 : 0.12,
+    )!
+        .withValues(alpha: glass.fillAlpha);
+    final tintedBorder = scheme.primary.withValues(
+      alpha: glass.isDark ? 0.40 : 0.28,
+    );
+
+    return Tooltip(
+      message: '新增自建食物',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(99),
+          onTap: () => _openAddOrEditFood(),
+          child: Ink(
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color: tintedFill,
+              borderRadius: BorderRadius.circular(99),
+              border: Border.all(
+                color: tintedBorder,
+                width: Dimens.hairline,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.add_rounded, size: 17, color: scheme.primary),
+                const SizedBox(width: 4),
+                Text(
+                  '新增',
+                  style: text.labelMedium?.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 首次冷启动数据尚未就绪时的轻量柔和骨架（零 BackdropFilter、零重型 Shader），
+  /// 与真实卡片保持一致的圆角、间距与静态毛玻璃质感，待数据就绪后平滑过渡。
+  Widget _buildLoadingSkeleton(
+    ColorScheme scheme,
+    _GlassTokens glass,
+  ) {
+    final barColor = (glass.isDark ? Colors.white : const Color(0xFF153432))
+        .withValues(alpha: glass.isDark ? 0.10 : 0.08);
+    final accentTint = scheme.primary.withValues(
+      alpha: glass.isDark ? 0.16 : 0.11,
+    );
+    const titleWidths = [112.0, 142.0, 96.0, 128.0, 118.0, 136.0];
+    const subWidths = [156.0, 134.0, 168.0, 140.0, 150.0, 126.0];
+
+    Widget bar(double width, double height, {double radius = 6, Color? color}) {
+      return Container(
+        width: width,
+        height: height,
+        decoration: BoxDecoration(
+          color: color ?? barColor,
+          borderRadius: BorderRadius.circular(radius),
+        ),
+      );
+    }
+
+    Widget sectionPill(double width) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(0, 10, 0, 8),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: glass.hasWallpaper
+              ? Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: glass.pillFill,
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(color: glass.pillBorder, width: 0.85),
+                  ),
+                  child: bar(width, 11, radius: 5),
+                )
+              : bar(width, 13, radius: 6),
+        ),
+      );
+    }
+
+    return ListView(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+      children: [
+        sectionPill(86),
+        SizedBox(
+          height: 38,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            physics: const NeverScrollableScrollPhysics(),
+            children: [
+              for (final w in const [88.0, 104.0, 92.0]) ...[
+                Container(
+                  width: w,
+                  height: 38,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: glass.glassFill,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: glass.glassBorder,
+                      width: Dimens.hairline,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(child: bar(w - 44, 11, radius: 5)),
+                      const SizedBox(width: 6),
+                      Container(
+                        width: 16,
+                        height: 16,
+                        decoration: BoxDecoration(
+                          color: accentTint,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 2),
+        sectionPill(74),
+        for (var i = 0; i < titleWidths.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: AppCard(
+              borderRadius: 15,
+              padding: const EdgeInsets.fromLTRB(12, 11, 10, 11),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            bar(titleWidths[i], 14, radius: 6),
+                            const SizedBox(width: 6),
+                            bar(34, 14, radius: 5, color: accentTint),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        bar(subWidths[i], 11, radius: 5),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    width: 18,
+                    height: 18,
+                    decoration: BoxDecoration(
+                      color: barColor,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: accentTint,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildLoadedBody(
+    AppPalette palette,
+    ColorScheme scheme,
+    TextTheme text,
+    _GlassTokens glass,
+  ) {
+    if (_filterKey == 'common' && _searchCtrl.text.trim().isEmpty) {
+      return _buildCommonLayerBody(palette, scheme, text, glass);
+    }
+    if (_items.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.restaurant_menu_rounded,
+                size: 42,
+                color: palette.textMuted.withValues(alpha: 0.5),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '没有找到匹配的条目，点下方按钮直接新增到你的食物库',
+                textAlign: TextAlign.center,
+                style: text.bodyMedium?.copyWith(color: palette.textMuted),
+              ),
+              const SizedBox(height: 14),
+              FilledButton.icon(
+                onPressed: () => _openAddOrEditFood(),
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('添加到食物库'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_filterKey == 'custom' && _searchCtrl.text.trim().isEmpty) {
+      return _buildCustomListBody(palette, scheme, text, glass);
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+      itemCount: _items.length,
+      itemBuilder: (context, index) => _buildFoodCard(
+        _items[index],
+        palette,
+        scheme,
+        text,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final palette = isDark ? AppPalette.dark : AppPalette.light;
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+    final glass = _GlassTokens.of(context, palette);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('食物库'),
         actions: [
-          IconButton(
+          _buildTopGlassIconAction(
             tooltip: '拍营养成分表 AI 填表',
-            onPressed: _scanNutritionLabelWithAi,
-            icon: const Icon(Icons.document_scanner_outlined, size: 21),
+            icon: Icons.document_scanner_outlined,
+            onTap: _scanNutritionLabelWithAi,
+            palette: palette,
+            glass: glass,
           ),
-          IconButton(
+          const SizedBox(width: 8),
+          _buildTopGlassIconAction(
             tooltip: '组合套餐 / 食谱',
-            onPressed: () {
+            icon: Icons.menu_book_rounded,
+            onTap: () {
               HapticFeedback.lightImpact();
               Navigator.of(context).pushNamed(NavigationOptions.recipesRoute);
             },
-            icon: const Icon(Icons.menu_book_rounded, size: 21),
+            palette: palette,
+            glass: glass,
           ),
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: FilledButton.tonalIcon(
-              onPressed: () => _openAddOrEditFood(),
-              icon: const Icon(Icons.add_rounded, size: 17),
-              label: const Text('新增'),
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(0, 34),
-                padding: const EdgeInsets.symmetric(horizontal: 11),
-              ),
-            ),
-          ),
+          const SizedBox(width: 8),
+          _buildTopAddAction(scheme, text, palette, glass),
+          const SizedBox(width: 16),
         ],
       ),
       body: Column(
         children: [
-          // 搜索框
+          // 搜索框：直接继承全局 app_theme.dart 的壁纸半透毛玻璃 inputDecorationTheme
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: TextField(
@@ -1292,14 +1880,6 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
                         },
                       )
                     : null,
-                filled: true,
-                fillColor: palette.surfaceMuted,
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide.none,
-                ),
               ),
             ),
           ),
@@ -1364,7 +1944,7 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
             ),
           ),
 
-          // 分类胶囊横向筛选条（实底高对比，兼容自定义壁纸）
+          // 分类胶囊横向筛选条（壁纸感知半透毛玻璃质感，零不透明白块）
           SizedBox(
             height: 36,
             child: ListView.separated(
@@ -1375,84 +1955,69 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
               itemBuilder: (context, i) {
                 final (key, label) = _filters[i];
                 final selected = _filterKey == key;
-                return ChoiceChip(
-                  label: Text(label),
-                  selected: selected,
-                  showCheckmark: false,
-                  visualDensity: VisualDensity.compact,
-                  onSelected: (_) {
-                    HapticFeedback.selectionClick();
-                    setState(() => _filterKey = key);
-                    _reload(refreshHistory: false);
-                  },
-                  backgroundColor: palette.surface.withValues(alpha: 0.94),
-                  selectedColor: scheme.primary,
-                  labelStyle: text.labelMedium?.copyWith(
-                    color: selected ? scheme.onPrimary : palette.textStrong,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                return Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _filterKey = key);
+                      _reload(refreshHistory: false);
+                    },
+                    child: AnimatedContainer(
+                      duration: reduceMotion
+                          ? Duration.zero
+                          : const Duration(milliseconds: 160),
+                      curve: Curves.easeOut,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: selected ? scheme.primary : glass.glassFill,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: selected ? scheme.primary : glass.glassBorder,
+                          width: Dimens.hairline,
+                        ),
+                      ),
+                      child: Text(
+                        label,
+                        style: text.labelMedium?.copyWith(
+                          color:
+                              selected ? scheme.onPrimary : palette.textStrong,
+                          fontWeight:
+                              selected ? FontWeight.w700 : FontWeight.w600,
+                        ),
+                      ),
+                    ),
                   ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(11),
-                  ),
-                  side: BorderSide.none,
                 );
               },
             ),
           ),
           const SizedBox(height: 8),
 
-          // 食物列表
+          // 食物列表（仅在加载态与就绪态切换时平滑交叉淡入，其余检索/切分类保持瞬时跟手）
           Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : (_filterKey == 'common' && _searchCtrl.text.trim().isEmpty)
-                    ? _buildCommonLayerBody(palette, scheme, text)
-                    : _items.isEmpty
-                        ? Center(
-                            child: Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 32),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.restaurant_menu_rounded,
-                                    size: 42,
-                                    color: palette.textMuted
-                                        .withValues(alpha: 0.5),
-                                  ),
-                                  const SizedBox(height: 10),
-                                  Text(
-                                    '没有找到匹配的条目，点下方按钮直接新增到你的食物库',
-                                    textAlign: TextAlign.center,
-                                    style: text.bodyMedium
-                                        ?.copyWith(color: palette.textMuted),
-                                  ),
-                                  const SizedBox(height: 14),
-                                  FilledButton.icon(
-                                    onPressed: () => _openAddOrEditFood(),
-                                    icon: const Icon(Icons.add_rounded,
-                                        size: 18),
-                                    label: const Text('添加到食物库'),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          )
-                        : (_filterKey == 'custom' &&
-                                _searchCtrl.text.trim().isEmpty)
-                            ? _buildCustomListBody(palette, scheme, text)
-                            : ListView.builder(
-                                padding:
-                                    const EdgeInsets.fromLTRB(16, 0, 16, 28),
-                                itemCount: _items.length,
-                                itemBuilder: (context, index) => _buildFoodCard(
-                                  _items[index],
-                                  palette,
-                                  scheme,
-                                  text,
-                                ),
-                              ),
+            child: AnimatedSwitcher(
+              duration: reduceMotion
+                  ? Duration.zero
+                  : const Duration(milliseconds: 200),
+              switchInCurve: Curves.easeOut,
+              switchOutCurve: Curves.easeIn,
+              layoutBuilder: (currentChild, previousChildren) => Stack(
+                fit: StackFit.expand,
+                children: [
+                  ...previousChildren,
+                  ?currentChild,
+                ],
+              ),
+              child: KeyedSubtree(
+                key: ValueKey<bool>(_loading),
+                child: _loading
+                    ? _buildLoadingSkeleton(scheme, glass)
+                    : _buildLoadedBody(palette, scheme, text, glass),
+              ),
+            ),
           ),
         ],
       ),
@@ -1579,6 +2144,7 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
     final palette = isDark ? AppPalette.dark : AppPalette.light;
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+    final glass = _GlassTokens.of(context, palette);
     final unit = widget.item.baseUnit;
 
     final ratio = _grams / 100.0;
@@ -1659,7 +2225,7 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                     child: Material(
                       color: selected
                           ? scheme.primary.withValues(alpha: 0.20)
-                          : palette.surfaceMuted,
+                          : glass.mutedFill,
                       borderRadius: BorderRadius.circular(12),
                       child: InkWell(
                         borderRadius: BorderRadius.circular(12),
@@ -1780,12 +2346,6 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                     decoration: InputDecoration(
                       labelText: '食用量',
                       suffixText: unit,
-                      filled: true,
-                      fillColor: palette.surfaceMuted,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(14),
-                        borderSide: BorderSide.none,
-                      ),
                     ),
                   ),
                 ),
@@ -1834,7 +2394,7 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                 decoration: BoxDecoration(
-                  color: palette.surfaceMuted,
+                  color: glass.mutedFill,
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Wrap(
@@ -2099,6 +2659,7 @@ class _DuplicateCustomFoodsSheetState
     final palette = isDark ? AppPalette.dark : AppPalette.light;
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+    final glass = _GlassTokens.of(context, palette);
 
     return ConstrainedBox(
       constraints: BoxConstraints(
@@ -2184,7 +2745,7 @@ class _DuplicateCustomFoodsSheetState
                           margin: const EdgeInsets.only(bottom: 8),
                           padding: const EdgeInsets.all(11),
                           decoration: BoxDecoration(
-                            color: palette.surfaceMuted,
+                            color: glass.mutedFill,
                             borderRadius: BorderRadius.circular(13),
                           ),
                           child: Column(

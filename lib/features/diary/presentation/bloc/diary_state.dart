@@ -24,12 +24,17 @@ class DiaryLoadedState extends DiaryState {
   /// days the calendar marks.
   final Set<String> daysWithEntries;
 
+  /// Logical "today" for this load so day-boundary or midnight shifts always
+  /// emit a new state even when [trackedDayMap] and [daysWithEntries] match.
+  final DateTime? currentDay;
+
   const DiaryLoadedState(
     this.trackedDayMap,
     this.usesImperialUnits, {
     this.showMealMacros = true,
     this.showActivityTracking = true,
     this.daysWithEntries = const {},
+    this.currentDay,
   });
 
   @override
@@ -39,5 +44,6 @@ class DiaryLoadedState extends DiaryState {
         showMealMacros,
         showActivityTracking,
         daysWithEntries,
+        currentDay,
       ];
 }

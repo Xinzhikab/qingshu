@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:opennutritracker/core/presentation/ai_assist_summary.dart';
+import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
+import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/ai_credential_storage.dart';
 import 'package:opennutritracker/generated/l10n.dart';
 
@@ -64,62 +66,57 @@ class AiConsentScreen extends StatelessWidget {
       appBar: AppBar(title: Text(s.aiConsentTitle)),
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+          padding: const EdgeInsets.fromLTRB(
+            Dimens.spacing16,
+            Dimens.spacing12,
+            Dimens.spacing16,
+            Dimens.spacing32,
+          ),
           children: [
-            // The destination first, because it is the fact that changes
-            // between one user's decision and another's.
-            Text(
-              aiDisclosureFor(
-                s,
-                provider: provider,
-                typedEndpoint: typedEndpoint,
-              ),
-              style: body,
-            ),
-            const SizedBox(height: 20),
-            // What holds whichever provider is chosen — the diary, the
-            // nutrition numbers, the key. Already written, already translated,
-            // and the same sentences the settings dialog shows.
-            Text(s.aiAssistDisclosureCommon, style: body),
-            const SizedBox(height: 20),
-            // One agreement covers the feature, not one provider (#835), so
-            // the screen has to say that plainly rather than let a user infer
-            // they agreed only to the company in front of them.
-            Text(
-              s.aiConsentChangeProviderNote,
-              style: body?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-            ),
-            // Only a server the user runs is contacted before the feature is
-            // used: saving its address asks it for its model list and runs the
-            // setup check. The three hosted providers have a curated catalogue
-            // and no probe, so they are sent nothing until a meal is read, and
-            // a note about checks would be false for them rather than merely
-            // redundant.
-            //
-            // The note above stays true for every provider because of its
-            // qualifier — nothing *you type or photograph* — which the probe
-            // does not breach: it sends a fixed line and a bundled photograph.
-            // This paragraph is what makes that qualifier legible instead of
-            // lawyerly, on the one screen whose job is to be accurate before
-            // someone agrees. #985.
-            if (provider == AiProvider.ownServer) ...[
-              const SizedBox(height: 12),
-              Text(
-                s.aiConsentOwnServerCheckNote,
-                style: body?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-            const SizedBox(height: 20),
-            Text(
-              s.aiAssistExperimentalNote,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                fontStyle: FontStyle.italic,
-                color: theme.colorScheme.onSurfaceVariant,
+            AppCard(
+              borderRadius: Dimens.radiusL,
+              padding: const EdgeInsets.all(Dimens.spacing20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    aiDisclosureFor(
+                      s,
+                      provider: provider,
+                      typedEndpoint: typedEndpoint,
+                    ),
+                    style: body,
+                  ),
+                  const SizedBox(height: Dimens.spacing16),
+                  Text(s.aiAssistDisclosureCommon, style: body),
+                  const SizedBox(height: Dimens.spacing16),
+                  Text(
+                    s.aiConsentChangeProviderNote,
+                    style: body?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  if (provider == AiProvider.ownServer) ...[
+                    const SizedBox(height: Dimens.spacing12),
+                    Text(
+                      s.aiConsentOwnServerCheckNote,
+                      style: body?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: Dimens.spacing16),
+                  Text(
+                    s.aiAssistExperimentalNote,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontStyle: FontStyle.italic,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 28),
+            const SizedBox(height: Dimens.spacing24),
             Semantics(
               identifier: 'ai-consent-agree',
               child: FilledButton(
@@ -127,7 +124,7 @@ class AiConsentScreen extends StatelessWidget {
                 child: Text(s.aiConsentAgreeLabel),
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: Dimens.spacing8),
             Semantics(
               identifier: 'ai-consent-decline',
               child: TextButton(

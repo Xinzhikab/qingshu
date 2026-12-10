@@ -4,8 +4,9 @@ import 'package:opennutritracker/core/domain/entity/tracked_day_entity.dart';
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/styles/dimens.dart';
-import 'package:opennutritracker/core/utils/extensions.dart';
+import 'package:opennutritracker/core/utils/wallpaper_provider.dart';
 import 'package:opennutritracker/generated/l10n.dart';
+import 'package:provider/provider.dart';
 import 'package:table_calendar/table_calendar.dart';
 
 /// 现代 MD3 × iOS 风格「打卡日历」卡片：
@@ -35,17 +36,42 @@ class DiaryTableCalendar extends StatefulWidget {
   State<DiaryTableCalendar> createState() => _DiaryTableCalendarState();
 }
 
-double _weekdayRowHeight(BuildContext context, TextStyle style) =>
+/// 零 DateFormat 开销的 yyyy-MM-dd 键格式化（避免日历单帧 42 个格重复构造 DateFormat）。
+String _formatDayKey(DateTime day) {
+  final y = day.year;
+  final m = day.month;
+  final d = day.day;
+  final yy = y < 1000 ? y.toString().padLeft(4, '0') : '$y';
+  final mm = m < 10 ? '0$m' : '$m';
+  final dd = d < 10 ? '0$d' : '$d';
+  return '$yy-$mm-$dd';
+}
+
+double _measureWeekdayRowHeight(
+  TextStyle style,
+  TextDirection textDirection,
+  TextScaler textScaler,
+) =>
     (TextPainter(
       text: TextSpan(text: '周一', style: style),
-      textDirection: Directionality.of(context),
-      textScaler: MediaQuery.textScalerOf(context),
+      textDirection: textDirection,
+      textScaler: textScaler,
     )..layout())
         .height +
     6;
 
 class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
   late DateTime _visibleMonth;
+
+  // 缓存周标题行高与当月统计，避免每次重绘做 TextPainter.layout 或全量遍历 daysWithEntries
+  double? _cachedWeekdayHeight;
+  Object? _cachedWeekdayKey;
+
+  ({int loggedDays, int onTargetDays})? _cachedMonthStats;
+  int? _cachedStatsYear;
+  int? _cachedStatsMonth;
+  Set<String>? _cachedStatsDays;
+  Map<String, TrackedDayEntity>? _cachedStatsMap;
 
   @override
   void initState() {
@@ -61,7 +87,34 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
     }
   }
 
+  double _resolveWeekdayRowHeight(BuildContext context, TextStyle style) {
+    final dir = Directionality.of(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    final key = Object.hash(
+      style.fontSize,
+      style.height,
+      style.fontWeight,
+      style.fontFamily,
+      dir,
+      scaler,
+    );
+    if (_cachedWeekdayHeight != null && _cachedWeekdayKey == key) {
+      return _cachedWeekdayHeight!;
+    }
+    final h = _measureWeekdayRowHeight(style, dir, scaler);
+    _cachedWeekdayKey = key;
+    _cachedWeekdayHeight = h;
+    return h;
+  }
+
   ({int loggedDays, int onTargetDays}) _monthStats() {
+    if (_cachedMonthStats != null &&
+        _cachedStatsYear == _visibleMonth.year &&
+        _cachedStatsMonth == _visibleMonth.month &&
+        identical(_cachedStatsDays, widget.daysWithEntries) &&
+        identical(_cachedStatsMap, widget.trackedDaysMap)) {
+      return _cachedMonthStats!;
+    }
     int logged = 0;
     int onTarget = 0;
     final prefix =
@@ -74,7 +127,13 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
         onTarget++;
       }
     }
-    return (loggedDays: logged, onTargetDays: onTarget);
+    final result = (loggedDays: logged, onTargetDays: onTarget);
+    _cachedMonthStats = result;
+    _cachedStatsYear = _visibleMonth.year;
+    _cachedStatsMonth = _visibleMonth.month;
+    _cachedStatsDays = widget.daysWithEntries;
+    _cachedStatsMap = widget.trackedDaysMap;
+    return result;
   }
 
   Widget _buildDayCell(
@@ -82,12 +141,12 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
     DateTime day, {
     required AppPalette palette,
     required ColorScheme scheme,
+    required TextTheme textTheme,
     required bool isSelected,
     required bool isToday,
     required bool isOutside,
   }) {
-    final textTheme = Theme.of(context).textTheme;
-    final key = day.toParsedDay();
+    final key = _formatDayKey(day);
     final trackedDay = widget.trackedDaysMap[key];
     final hasEntry = trackedDay != null && widget.daysWithEntries.contains(key);
     final isOver =
@@ -119,24 +178,13 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
         : 0.0;
 
     return Center(
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOutCubic,
+      child: Container(
         width: 40,
         height: 40,
         decoration: BoxDecoration(
           color: bgColor,
           border: border,
           borderRadius: BorderRadius.circular(13),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: scheme.primary.withValues(alpha: 0.28),
-                    blurRadius: 8,
-                    offset: const Offset(0, 3),
-                  ),
-                ]
-              : null,
         ),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -187,6 +235,12 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
     final palette = isDark ? AppPalette.dark : AppPalette.light;
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final wallpaper = context.watch<WallpaperProvider?>();
+    final hasWallpaper = wallpaper != null && wallpaper.hasWallpaper;
+    final mutedFill = hasWallpaper
+        ? (isDark ? Colors.white : scheme.onSurface)
+            .withValues(alpha: isDark ? 0.08 : 0.06)
+        : scheme.surfaceContainer;
     final weekdayStyle =
         textTheme.labelSmall?.copyWith(
               color: palette.textMuted,
@@ -199,14 +253,15 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
         : 0;
     final viewingOtherDay = !isSameDay(widget.selectedDate, widget.currentDate);
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        Dimens.spacing16,
-        Dimens.spacing8,
-        Dimens.spacing16,
-        Dimens.spacing4,
-      ),
-      child: AppCard(
+    return RepaintBoundary(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          Dimens.spacing16,
+          Dimens.spacing8,
+          Dimens.spacing16,
+          Dimens.spacing4,
+        ),
+        child: AppCard(
         borderRadius: 24,
         padding: const EdgeInsets.fromLTRB(12, 14, 12, 10),
         child: Column(
@@ -216,7 +271,7 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
               margin: const EdgeInsets.fromLTRB(2, 0, 2, 10),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               decoration: BoxDecoration(
-                color: palette.surfaceMuted.withValues(alpha: 0.7),
+                color: mutedFill,
                 borderRadius: BorderRadius.circular(16),
               ),
               child: Row(
@@ -232,7 +287,7 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
                   Container(
                     width: 1,
                     height: 24,
-                    color: palette.border.withValues(alpha: 0.6),
+                    color: scheme.outline.withValues(alpha: 0.5),
                   ),
                   Expanded(
                     child: _MonthStatTile(
@@ -245,7 +300,7 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
                   Container(
                     width: 1,
                     height: 24,
-                    color: palette.border.withValues(alpha: 0.6),
+                    color: scheme.outline.withValues(alpha: 0.5),
                   ),
                   Expanded(
                     child: _MonthStatTile(
@@ -321,7 +376,7 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
                   width: 30,
                   height: 30,
                   decoration: BoxDecoration(
-                    color: palette.surfaceMuted,
+                    color: mutedFill,
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Icon(
@@ -335,7 +390,7 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
                   width: 30,
                   height: 30,
                   decoration: BoxDecoration(
-                    color: palette.surfaceMuted,
+                    color: mutedFill,
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Icon(
@@ -351,7 +406,9 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
                 weekdayStyle: weekdayStyle,
                 weekendStyle: weekdayStyle,
               ),
-              daysOfWeekHeight: _weekdayRowHeight(context, weekdayStyle),
+              daysOfWeekHeight: _resolveWeekdayRowHeight(context, weekdayStyle),
+              pageAnimationDuration: const Duration(milliseconds: 220),
+              pageAnimationCurve: Curves.easeOutCubic,
               focusedDay: _visibleMonth,
               currentDay: widget.currentDate,
               firstDay:
@@ -363,7 +420,10 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
               },
               onDaySelected: (selectedDay, focusedDay) {
                 HapticFeedback.selectionClick();
-                setState(() => _visibleMonth = focusedDay);
+                if (_visibleMonth.year != focusedDay.year ||
+                    _visibleMonth.month != focusedDay.month) {
+                  setState(() => _visibleMonth = focusedDay);
+                }
                 widget.onDateSelected(selectedDay, widget.trackedDaysMap);
               },
               selectedDayPredicate: (day) =>
@@ -374,6 +434,7 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
                   day,
                   palette: palette,
                   scheme: scheme,
+                  textTheme: textTheme,
                   isSelected: false,
                   isToday: false,
                   isOutside: false,
@@ -383,6 +444,7 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
                   day,
                   palette: palette,
                   scheme: scheme,
+                  textTheme: textTheme,
                   isSelected: false,
                   isToday: false,
                   isOutside: true,
@@ -392,6 +454,7 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
                   day,
                   palette: palette,
                   scheme: scheme,
+                  textTheme: textTheme,
                   isSelected: false,
                   isToday: true,
                   isOutside: false,
@@ -401,6 +464,7 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
                   day,
                   palette: palette,
                   scheme: scheme,
+                  textTheme: textTheme,
                   isSelected: true,
                   isToday: isSameDay(day, widget.currentDate),
                   isOutside: false,
@@ -411,6 +475,7 @@ class _DiaryTableCalendarState extends State<DiaryTableCalendar> {
           ],
         ),
       ),
+    ),
     );
   }
 }

@@ -125,6 +125,9 @@ class _GlobalWallpaperLayerState extends State<GlobalWallpaperLayer> {
     if (config.hasCustomImage) {
       if (config.wallpaperBlur > 0.1 && _bakedBlurredImage != null) {
         baseLayer = RawImage(
+          key: ValueKey(
+            'baked_${config.imagePath}_${config.imageVersion}_${config.wallpaperBlur.toStringAsFixed(1)}',
+          ),
           image: _bakedBlurredImage,
           fit: BoxFit.cover,
           width: double.infinity,
@@ -149,6 +152,7 @@ class _GlobalWallpaperLayerState extends State<GlobalWallpaperLayer> {
       final colors = isDark ? preset.darkColors : preset.lightColors;
       // 渐变壁纸本身已极其柔和，直接单层线性渐变绘制（零模糊着色器、零多层叠加）
       baseLayer = DecoratedBox(
+        key: ValueKey('preset_${config.presetId}_$isDark'),
         decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topLeft,
@@ -159,16 +163,38 @@ class _GlobalWallpaperLayerState extends State<GlobalWallpaperLayer> {
       );
     }
 
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final overlayColor = config.overlayOpacity > 0.005
+        ? (isDark ? Colors.black : Colors.white)
+            .withValues(alpha: config.overlayOpacity)
+        : Colors.transparent;
+
     return RepaintBoundary(
       child: Stack(
         fit: StackFit.expand,
         children: [
-          baseLayer,
-          if (config.overlayOpacity > 0.005)
-            ColoredBox(
-              color: (isDark ? Colors.black : Colors.white)
-                  .withValues(alpha: config.overlayOpacity),
+          AnimatedSwitcher(
+            duration: reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 220),
+            switchInCurve: Curves.easeOut,
+            switchOutCurve: Curves.easeIn,
+            layoutBuilder: (currentChild, previousChildren) => Stack(
+              fit: StackFit.expand,
+              children: [
+                ...previousChildren,
+                ?currentChild,
+              ],
             ),
+            child: baseLayer,
+          ),
+          AnimatedContainer(
+            duration: reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 160),
+            curve: Curves.easeOut,
+            color: overlayColor,
+          ),
         ],
       ),
     );

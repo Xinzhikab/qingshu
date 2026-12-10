@@ -3,24 +3,20 @@ import 'package:flutter/services.dart';
 import 'package:opennutritracker/core/domain/entity/user_weight_goal_entity.dart';
 import 'package:opennutritracker/core/domain/usecase/get_kcal_goal_usecase.dart';
 import 'package:opennutritracker/core/domain/usecase/get_user_usecase.dart';
+import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
+import 'package:opennutritracker/core/presentation/widgets/section_group.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
+import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/calc/macro_calc.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/reload_diary_and_trends.dart';
 import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 import 'package:opennutritracker/features/settings/presentation/bloc/settings_bloc.dart';
 
-/// MD3 × iOS 风格「营养素分配方案」底部面板（基于《中国居民膳食指南 DRIs 2023》与 ISSN 运动营养共识）：
-/// - 支持「按体重与目标一键智能推荐」（根据当前体重 g/kg 与减脂/维持/增肌目标换算精准比例）
-/// - 5 套科学预设（均衡膳食 / 减脂高蛋白 / 运动增肌 / 温和低碳 / 严格生酮）
-/// - 蛋白 / 碳水 / 脂肪三滑块自由联动（始终精确平衡至 100%），实时展示克数与 g/kg，并提供健康边界提醒
+/// 打开「营养素分配方案」全屏二级页（与「工具与记录」保持统一页面规范与转场）。
 Future<void> showMacroPlanSheet(BuildContext context) {
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    showDragHandle: true,
-    builder: (_) => const _MacroPlanSheet(),
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute<void>(builder: (_) => const MacroPlanPage()),
   );
 }
 
@@ -40,14 +36,17 @@ class _MacroPreset {
   });
 }
 
-class _MacroPlanSheet extends StatefulWidget {
-  const _MacroPlanSheet();
+/// 营养素分配方案全屏二级页：
+/// - 顶部汇总大卡（三色比例条、克数、g/kg 体重系数 + 主保存按钮）
+/// - 分组卡片：科学方案预设（含按体重智能推荐）/ 自定义滑块微调
+class MacroPlanPage extends StatefulWidget {
+  const MacroPlanPage({super.key});
 
   @override
-  State<_MacroPlanSheet> createState() => _MacroPlanSheetState();
+  State<MacroPlanPage> createState() => _MacroPlanPageState();
 }
 
-class _MacroPlanSheetState extends State<_MacroPlanSheet> {
+class _MacroPlanPageState extends State<MacroPlanPage> {
   static const _presets = [
     _MacroPreset(
       name: '标准均衡',
@@ -144,10 +143,7 @@ class _MacroPlanSheetState extends State<_MacroPlanSheet> {
     });
   }
 
-  /// 按当前体重（g/kg）与减脂/维持/增肌目标计算科学推荐比例：
-  /// - 减脂：蛋白 1.8 g/kg，脂肪 0.8 g/kg，剩余全给碳水
-  /// - 增肌：蛋白 1.8 g/kg，脂肪 0.9 g/kg，剩余全给碳水
-  /// - 维持：蛋白 1.4 g/kg，脂肪 0.9 g/kg，剩余全给碳水
+  /// 按当前体重（g/kg）与减脂/维持/增肌目标计算科学推荐比例。
   ({int p, int c, int f, String note}) _computeSmartRecommendation() {
     final (targetProteinPerKg, targetFatPerKg, goalLabel) = switch (_goal) {
       UserWeightGoalEntity.loseWeight => (1.8, 0.8, '减脂护肌'),
@@ -236,6 +232,9 @@ class _MacroPlanSheetState extends State<_MacroPlanSheet> {
     final palette = isDark ? AppPalette.dark : AppPalette.light;
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+    final mutedFill =
+        Theme.of(context).inputDecorationTheme.fillColor ?? palette.surfaceMuted;
+    final dividerColor = Theme.of(context).dividerColor;
 
     final proteinG = (_dailyKcal * (_proteinPct / 100.0) / 4.0).round();
     final carbsG = (_dailyKcal * (_carbsPct / 100.0) / 4.0).round();
@@ -259,312 +258,394 @@ class _MacroPlanSheetState extends State<_MacroPlanSheet> {
       warnings.add('蛋白质超过 2.5 g/kg，日常无需如此高比例，可适当分配给复合碳水');
     }
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        20,
-        4,
-        20,
-        MediaQuery.of(context).viewInsets.bottom + 24,
+    final warnText = isDark
+        ? palette.fatColor
+        : (Color.lerp(palette.fatColor, palette.textStrong, 0.35) ??
+            palette.textStrong);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('营养素分配方案'),
+        actions: [
+          if (_loaded)
+            Padding(
+              padding: const EdgeInsets.only(right: Dimens.spacing8),
+              child: TextButton(
+                onPressed: _save,
+                child: const Text('保存'),
+              ),
+            ),
+        ],
       ),
-      child: !_loaded
-          ? const SizedBox(
-              height: 220,
-              child: Center(child: CircularProgressIndicator()),
-            )
-          : SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Column(
+      body: !_loaded
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(
+                Dimens.spacing16,
+                Dimens.spacing12,
+                Dimens.spacing16,
+                40,
+              ),
+              children: [
+                // 1. 顶部汇总大卡（与工具与记录页顶部 Hero 卡片同构）
+                AppCard(
+                  borderRadius: Dimens.radiusL,
+                  padding: const EdgeInsets.all(Dimens.spacing16),
+                  child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('营养素分配方案', style: text.titleMedium),
-                      Text(
-                        '按当前每日预算 ${_dailyKcal.round()} 千卡换算',
-                        style: text.labelSmall
-                            ?.copyWith(color: palette.textMuted),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-
-                  // 顶部三色比例 + 实时克数 + g/kg 体重系数卡
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: palette.surfaceMuted,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Column(
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(99),
-                          child: SizedBox(
-                            height: 10,
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  flex: _proteinPct,
-                                  child: Container(color: palette.proteinColor),
-                                ),
-                                const SizedBox(width: 2),
-                                Expanded(
-                                  flex: _carbsPct,
-                                  child: Container(color: palette.carbsColor),
-                                ),
-                                const SizedBox(width: 2),
-                                Expanded(
-                                  flex: _fatPct,
-                                  child: Container(color: palette.fatColor),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _MacroMetricCol(
-                                label: '蛋白质',
-                                pct: _proteinPct,
-                                grams: proteinG,
-                                perKg: proteinPerKg,
-                                color: palette.proteinColor,
-                                palette: palette,
-                              ),
-                            ),
-                            Expanded(
-                              child: _MacroMetricCol(
-                                label: '碳水',
-                                pct: _carbsPct,
-                                grams: carbsG,
-                                perKg: carbsPerKg,
-                                color: palette.carbsColor,
-                                palette: palette,
-                              ),
-                            ),
-                            Expanded(
-                              child: _MacroMetricCol(
-                                label: '脂肪',
-                                pct: _fatPct,
-                                grams: fatG,
-                                perKg: fatPerKg,
-                                color: palette.fatColor,
-                                palette: palette,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // 一键按体重与目标科学推荐条
-                  InkWell(
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      setState(() {
-                        _proteinPct = smart.p;
-                        _carbsPct = smart.c;
-                        _fatPct = smart.f;
-                      });
-                    },
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.primary.withValues(alpha: 0.10),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: scheme.primary.withValues(alpha: 0.28),
-                        ),
-                      ),
-                      child: Row(
+                      Row(
                         children: [
-                          Icon(
-                            Icons.auto_awesome_rounded,
-                            size: 18,
-                            color: scheme.primary,
+                          Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: palette.carbsColor.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(11),
+                            ),
+                            child: Icon(
+                              Icons.pie_chart_outline_rounded,
+                              color: palette.carbsColor,
+                              size: 19,
+                            ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: Dimens.spacing12),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  '按体重智能推荐：蛋白 ${smart.p}% · 碳水 ${smart.c}% · 脂肪 ${smart.f}%',
-                                  style: text.labelMedium?.copyWith(
-                                    color: scheme.primary,
+                                  '三大营养素比例',
+                                  style: text.titleMedium?.copyWith(
+                                    color: palette.textStrong,
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  smart.note,
-                                  style: text.labelSmall?.copyWith(
+                                  '按当前每日预算 ${_dailyKcal.round()} 千卡换算',
+                                  style: text.bodySmall?.copyWith(
                                     color: palette.textMuted,
+                                    fontSize: 12,
                                   ),
                                 ),
                               ],
                             ),
                           ),
-                          const SizedBox(width: 6),
-                          Text(
-                            '套用',
-                            style: text.labelMedium?.copyWith(
-                              color: scheme.primary,
-                              fontWeight: FontWeight.w800,
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: palette.carbsColor.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(99),
+                            ),
+                            child: Text(
+                              '$_proteinPct/$_carbsPct/$_fatPct',
+                              style: text.labelSmall?.copyWith(
+                                color: palette.carbsColor,
+                                fontWeight: FontWeight.w800,
+                              ),
                             ),
                           ),
                         ],
                       ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // 方案预设胶囊
-                  Text(
-                    '科学方案预设',
-                    style: text.labelMedium?.copyWith(color: palette.textMuted),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (int i = 0; i < _presets.length; i++)
-                        ChoiceChip(
-                          label: Text(_presets[i].name),
-                          selected: matchedIdx == i,
-                          onSelected: (_) {
-                            HapticFeedback.selectionClick();
-                            setState(() {
-                              _proteinPct = _presets[i].protein;
-                              _carbsPct = _presets[i].carbs;
-                              _fatPct = _presets[i].fat;
-                            });
-                          },
-                          selectedColor: scheme.primary.withValues(alpha: 0.22),
-                          labelStyle: text.labelLarge?.copyWith(
-                            color: matchedIdx == i
-                                ? scheme.primary
-                                : palette.textStrong,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          side: BorderSide(
-                            color: matchedIdx == i
-                                ? scheme.primary.withValues(alpha: 0.65)
-                                : Colors.transparent,
+                      const SizedBox(height: Dimens.spacing12),
+                      Container(
+                        padding: const EdgeInsets.all(Dimens.spacing12),
+                        decoration: BoxDecoration(
+                          color: mutedFill,
+                          borderRadius: Dimens.borderRadiusS,
+                          border: Border.all(
+                            color: dividerColor,
+                            width: Dimens.hairline,
                           ),
                         ),
-                      ChoiceChip(
-                        label: const Text('自定义'),
-                        selected: matchedIdx == null,
-                        onSelected: (_) => HapticFeedback.selectionClick(),
-                        selectedColor: scheme.primary.withValues(alpha: 0.22),
-                        labelStyle: text.labelLarge?.copyWith(
-                          color: matchedIdx == null
-                              ? scheme.primary
-                              : palette.textStrong,
-                          fontWeight: FontWeight.w600,
+                        child: Column(
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(99),
+                              child: SizedBox(
+                                height: 10,
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      flex: _proteinPct,
+                                      child: Container(
+                                        color: palette.proteinColor,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 2),
+                                    Expanded(
+                                      flex: _carbsPct,
+                                      child: Container(
+                                        color: palette.carbsColor,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 2),
+                                    Expanded(
+                                      flex: _fatPct,
+                                      child: Container(color: palette.fatColor),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: Dimens.spacing12),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _MacroMetricCol(
+                                    label: '蛋白质',
+                                    pct: _proteinPct,
+                                    grams: proteinG,
+                                    perKg: proteinPerKg,
+                                    color: palette.proteinColor,
+                                    palette: palette,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: _MacroMetricCol(
+                                    label: '碳水',
+                                    pct: _carbsPct,
+                                    grams: carbsG,
+                                    perKg: carbsPerKg,
+                                    color: palette.carbsColor,
+                                    palette: palette,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: _MacroMetricCol(
+                                    label: '脂肪',
+                                    pct: _fatPct,
+                                    grams: fatG,
+                                    perKg: fatPerKg,
+                                    color: palette.fatColor,
+                                    palette: palette,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                      ),
+                      const SizedBox(height: Dimens.spacing16),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton(
+                          onPressed: _save,
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size.fromHeight(46),
+                          ),
+                          child: Text(
+                            '应用方案（蛋白 $_proteinPct% · 碳水 $_carbsPct% · 脂肪 $_fatPct%）',
+                          ),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    matchedIdx != null
-                        ? _presets[matchedIdx].desc
-                        : '拖动下方任意滑块，三项比例自动联动保持总和 100%',
-                    style: text.bodySmall?.copyWith(color: palette.textMuted),
-                  ),
+                ),
+                const SizedBox(height: Dimens.spacing20),
 
-                  if (warnings.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 9,
+                // 2. 智能推荐与科学预设
+                SectionHeader(label: '科学方案预设', palette: palette),
+                const SizedBox(height: Dimens.spacing8),
+                AppCard(
+                  borderRadius: Dimens.radiusL,
+                  padding: const EdgeInsets.all(Dimens.spacing16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      InkWell(
+                        borderRadius: Dimens.borderRadiusS,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() {
+                            _proteinPct = smart.p;
+                            _carbsPct = smart.c;
+                            _fatPct = smart.f;
+                          });
+                        },
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: Dimens.spacing12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.primary.withValues(alpha: 0.10),
+                            borderRadius: Dimens.borderRadiusS,
+                            border: Border.all(
+                              color: scheme.primary.withValues(alpha: 0.28),
+                              width: Dimens.hairline,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.auto_awesome_rounded,
+                                size: 18,
+                                color: scheme.primary,
+                              ),
+                              const SizedBox(width: Dimens.spacing8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '按体重智能推荐：蛋白 ${smart.p}% · 碳水 ${smart.c}% · 脂肪 ${smart.f}%',
+                                      style: text.labelMedium?.copyWith(
+                                        color: scheme.primary,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      smart.note,
+                                      style: text.labelSmall?.copyWith(
+                                        color: palette.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '套用',
+                                style: text.labelMedium?.copyWith(
+                                  color: scheme.primary,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFE58B2E).withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(12),
+                      const SizedBox(height: Dimens.spacing12),
+                      Wrap(
+                        spacing: Dimens.spacing8,
+                        runSpacing: Dimens.spacing8,
+                        children: [
+                          for (int i = 0; i < _presets.length; i++)
+                            ChoiceChip(
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              label: Text(_presets[i].name),
+                              selected: matchedIdx == i,
+                              onSelected: (_) {
+                                HapticFeedback.selectionClick();
+                                setState(() {
+                                  _proteinPct = _presets[i].protein;
+                                  _carbsPct = _presets[i].carbs;
+                                  _fatPct = _presets[i].fat;
+                                });
+                              },
+                            ),
+                          ChoiceChip(
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            label: const Text('自定义'),
+                            selected: matchedIdx == null,
+                            onSelected: (_) => HapticFeedback.selectionClick(),
+                          ),
+                        ],
                       ),
-                      child: Text(
-                        warnings.join('\n'),
-                        style: text.labelSmall?.copyWith(
-                          color: const Color(0xFFC86D14),
+                      const SizedBox(height: Dimens.spacing12),
+                      Text(
+                        matchedIdx != null
+                            ? _presets[matchedIdx].desc
+                            : '拖动下方任意滑块，三项比例自动联动保持总和 100%',
+                        style: text.bodySmall?.copyWith(
+                          color: palette.textMuted,
                           height: 1.4,
                         ),
                       ),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: Dimens.spacing20),
 
-                  // 三滑块联动微调（蛋白 / 碳水 / 脂肪均支持直接拖动）
-                  _RatioSlider(
-                    label: '蛋白质比例（推荐 15–35%）',
-                    value: _proteinPct,
-                    min: 10,
-                    max: 50,
-                    color: palette.proteinColor,
-                    palette: palette,
-                    onChanged: _updateProtein,
-                  ),
-                  const SizedBox(height: 4),
-                  _RatioSlider(
-                    label: '碳水比例（推荐 35–55%）',
-                    value: _carbsPct,
-                    min: 5,
-                    max: (90 - _proteinPct).clamp(10, 75),
-                    color: palette.carbsColor,
-                    palette: palette,
-                    onChanged: _updateCarbs,
-                  ),
-                  const SizedBox(height: 4),
-                  _RatioSlider(
-                    label: '脂肪比例（推荐 20–35%）',
-                    value: _fatPct,
-                    min: 10,
-                    max: 75,
-                    color: palette.fatColor,
-                    palette: palette,
-                    onChanged: _updateFat,
-                  ),
-                  const SizedBox(height: 14),
-
-                  SizedBox(
-                    width: double.infinity,
-                    height: 48,
-                    child: FilledButton(
-                      onPressed: _save,
-                      style: FilledButton.styleFrom(
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
+                // 3. 三滑块联动微调
+                SectionHeader(label: '自定义比例微调', palette: palette),
+                const SizedBox(height: Dimens.spacing8),
+                AppCard(
+                  borderRadius: Dimens.radiusL,
+                  padding: const EdgeInsets.all(Dimens.spacing16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _RatioSlider(
+                        label: '蛋白质比例（推荐 15–35%）',
+                        value: _proteinPct,
+                        min: 10,
+                        max: 50,
+                        color: palette.proteinColor,
+                        palette: palette,
+                        onChanged: _updateProtein,
+                      ),
+                      const SizedBox(height: Dimens.spacing4),
+                      _RatioSlider(
+                        label: '碳水比例（推荐 35–55%）',
+                        value: _carbsPct,
+                        min: 5,
+                        max: (90 - _proteinPct).clamp(10, 75),
+                        color: palette.carbsColor,
+                        palette: palette,
+                        onChanged: _updateCarbs,
+                      ),
+                      const SizedBox(height: Dimens.spacing4),
+                      _RatioSlider(
+                        label: '脂肪比例（推荐 20–35%）',
+                        value: _fatPct,
+                        min: 10,
+                        max: 75,
+                        color: palette.fatColor,
+                        palette: palette,
+                        onChanged: _updateFat,
+                      ),
+                      if (warnings.isNotEmpty) ...[
+                        const SizedBox(height: Dimens.spacing8),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: Dimens.spacing12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.fatColor.withValues(alpha: 0.12),
+                            borderRadius: Dimens.borderRadiusS,
+                            border: Border.all(
+                              color: palette.fatColor.withValues(alpha: 0.32),
+                              width: Dimens.hairline,
+                            ),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.warning_amber_rounded,
+                                size: 18,
+                                color: warnText,
+                              ),
+                              const SizedBox(width: Dimens.spacing8),
+                              Expanded(
+                                child: Text(
+                                  warnings.join('\n'),
+                                  style: text.labelSmall?.copyWith(
+                                    color: warnText,
+                                    height: 1.4,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      child: Text(
-                        '应用方案（蛋白 $_proteinPct% · 碳水 $_carbsPct% · 脂肪 $_fatPct%）',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                    ),
+                      ],
+                    ],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
     );
   }
@@ -601,7 +682,10 @@ class _MacroMetricCol extends StatelessWidget {
               decoration: BoxDecoration(color: color, shape: BoxShape.circle),
             ),
             const SizedBox(width: 5),
-            Text(label, style: text.labelSmall?.copyWith(color: palette.textMuted)),
+            Text(
+              label,
+              style: text.labelSmall?.copyWith(color: palette.textMuted),
+            ),
           ],
         ),
         const SizedBox(height: 4),
@@ -614,7 +698,10 @@ class _MacroMetricCol extends StatelessWidget {
         ),
         Text(
           '约 $grams g',
-          style: text.labelSmall?.copyWith(color: color, fontWeight: FontWeight.w700),
+          style: text.labelSmall?.copyWith(
+            color: color,
+            fontWeight: FontWeight.w700,
+          ),
         ),
         if (perKg > 0)
           Text(

@@ -54,7 +54,9 @@ class CalendarDayBloc extends Bloc<CalendarDayEvent, CalendarDayState> {
     this._addConfigUsecase,
   ) : super(CalendarDayInitial()) {
     on<LoadCalendarDayEvent>((event, emit) async {
-      emit(CalendarDayLoading());
+      if (state is! CalendarDayLoaded) {
+        emit(CalendarDayLoading());
+      }
       final day = _dateLabel(event.day);
       _currentDay = day;
       await _loadCalendarDay(day, emit);
@@ -62,7 +64,9 @@ class CalendarDayBloc extends Bloc<CalendarDayEvent, CalendarDayState> {
 
     on<RefreshCalendarDayEvent>((event, emit) async {
       if (_currentDay != null) {
-        emit(CalendarDayLoading());
+        if (state is! CalendarDayLoaded) {
+          emit(CalendarDayLoading());
+        }
         await _loadCalendarDay(_currentDay!, emit);
       }
     });
@@ -93,58 +97,70 @@ class CalendarDayBloc extends Bloc<CalendarDayEvent, CalendarDayState> {
     final dayStartOffsetHours = config.dayStartOffsetHours;
     final dayStartOffsetMinutes = config.dayStartOffsetMinutes;
 
-    final userActivities = await _getUserActivityUsecase.getUserActivityByDay(
+    final userActivitiesFuture = _getUserActivityUsecase.getUserActivityByDay(
       day,
       dayStartOffsetHours: dayStartOffsetHours,
       dayStartOffsetMinutes: dayStartOffsetMinutes,
     );
+    final breakfastFuture = _getIntakeUsecase.getBreakfastIntakeByDay(
+      day,
+      dayStartOffsetHours: dayStartOffsetHours,
+      dayStartOffsetMinutes: dayStartOffsetMinutes,
+    );
+    final lunchFuture = _getIntakeUsecase.getLunchIntakeByDay(
+      day,
+      dayStartOffsetHours: dayStartOffsetHours,
+      dayStartOffsetMinutes: dayStartOffsetMinutes,
+    );
+    final dinnerFuture = _getIntakeUsecase.getDinnerIntakeByDay(
+      day,
+      dayStartOffsetHours: dayStartOffsetHours,
+      dayStartOffsetMinutes: dayStartOffsetMinutes,
+    );
+    final snackFuture = _getIntakeUsecase.getSnackIntakeByDay(
+      day,
+      dayStartOffsetHours: dayStartOffsetHours,
+      dayStartOffsetMinutes: dayStartOffsetMinutes,
+    );
+    final trackedDayFuture = _getTrackedDayUsecase.getTrackedDay(day);
 
-    final breakfastIntakeList = await _getIntakeUsecase.getBreakfastIntakeByDay(
-      day,
-      dayStartOffsetHours: dayStartOffsetHours,
-      dayStartOffsetMinutes: dayStartOffsetMinutes,
-    );
+    await Future.wait<void>([
+      userActivitiesFuture,
+      breakfastFuture,
+      lunchFuture,
+      dinnerFuture,
+      snackFuture,
+      trackedDayFuture,
+    ]);
 
-    final lunchIntakeList = await _getIntakeUsecase.getLunchIntakeByDay(
-      day,
-      dayStartOffsetHours: dayStartOffsetHours,
-      dayStartOffsetMinutes: dayStartOffsetMinutes,
-    );
-    final dinnerIntakeList = await _getIntakeUsecase.getDinnerIntakeByDay(
-      day,
-      dayStartOffsetHours: dayStartOffsetHours,
-      dayStartOffsetMinutes: dayStartOffsetMinutes,
-    );
-    final snackIntakeList = await _getIntakeUsecase.getSnackIntakeByDay(
-      day,
-      dayStartOffsetHours: dayStartOffsetHours,
-      dayStartOffsetMinutes: dayStartOffsetMinutes,
-    );
-
-    final trackedDayEntity = await _getTrackedDayUsecase.getTrackedDay(day);
-    final configData = await _getConfigUsecase.getConfig();
+    final userActivities = await userActivitiesFuture;
+    final breakfastIntakeList = await breakfastFuture;
+    final lunchIntakeList = await lunchFuture;
+    final dinnerIntakeList = await dinnerFuture;
+    final snackIntakeList = await snackFuture;
+    final trackedDayEntity = await trackedDayFuture;
 
     // #150: only surface per-meal targets when this calendar day has a
     // tracked daily kcal goal — otherwise the share has nothing to divide
     // and "0 / 0 kcal" reads as broken rather than helpful.
     final dailyKcalGoal = trackedDayEntity?.calorieGoal ?? 0;
     final breakfastKcalTarget = dailyKcalGoal > 0
-        ? configData.targetKcalForMeal(
+        ? config.targetKcalForMeal(
             ConfigEntity.mealKeyBreakfast,
             dailyKcalGoal,
           )
         : 0.0;
     final lunchKcalTarget = dailyKcalGoal > 0
-        ? configData.targetKcalForMeal(ConfigEntity.mealKeyLunch, dailyKcalGoal)
+        ? config.targetKcalForMeal(ConfigEntity.mealKeyLunch, dailyKcalGoal)
         : 0.0;
     final dinnerKcalTarget = dailyKcalGoal > 0
-        ? configData.targetKcalForMeal(
+        ? config.targetKcalForMeal(
             ConfigEntity.mealKeyDinner,
             dailyKcalGoal,
           )
         : 0.0;
     final snackKcalTarget = dailyKcalGoal > 0
-        ? configData.targetKcalForMeal(ConfigEntity.mealKeySnack, dailyKcalGoal)
+        ? config.targetKcalForMeal(ConfigEntity.mealKeySnack, dailyKcalGoal)
         : 0.0;
 
     // Events run concurrently, so a load for a day the Diary has since
@@ -165,11 +181,12 @@ class CalendarDayBloc extends Bloc<CalendarDayEvent, CalendarDayState> {
         lunchKcalTarget,
         dinnerKcalTarget,
         snackKcalTarget,
-        configData.mealKcalSharesPct[ConfigEntity.mealKeyBreakfast] ?? 0,
-        configData.mealKcalSharesPct[ConfigEntity.mealKeyLunch] ?? 0,
-        configData.mealKcalSharesPct[ConfigEntity.mealKeyDinner] ?? 0,
-        configData.mealKcalSharesPct[ConfigEntity.mealKeySnack] ?? 0,
+        config.mealKcalSharesPct[ConfigEntity.mealKeyBreakfast] ?? 0,
+        config.mealKcalSharesPct[ConfigEntity.mealKeyLunch] ?? 0,
+        config.mealKcalSharesPct[ConfigEntity.mealKeyDinner] ?? 0,
+        config.mealKcalSharesPct[ConfigEntity.mealKeySnack] ?? 0,
         diarySortPreferences: config.diarySortPreferences,
+        day: day,
       ),
     );
   }

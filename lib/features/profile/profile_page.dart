@@ -124,6 +124,9 @@ class _ProfilePageState extends State<ProfilePage> {
                       ),
                       FilledButton(
                         onPressed: () => Navigator.of(dCtx).pop(ctrl.text),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(88, 42),
+                        ),
                         child: const Text('保存'),
                       ),
                     ],
@@ -190,6 +193,7 @@ class _ProfilePageState extends State<ProfilePage> {
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final palette = isDark ? AppPalette.dark : AppPalette.light;
+    final scheme = Theme.of(context).colorScheme;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(
@@ -243,14 +247,15 @@ class _ProfilePageState extends State<ProfilePage> {
 
         // 3. 目标与计划（零重复，4 行）
         SectionHeader(label: '目标与计划', palette: palette),
-        const SizedBox(height: 10),
+        const SizedBox(height: Dimens.spacing8),
         SectionGroup(
           palette: palette,
+          borderRadius: Dimens.radiusL,
           tiles: [
             _CleanTile(
               palette: palette,
               icon: Icons.flag_rounded,
-              iconColor: const Color(0xFF45B889),
+              iconColor: scheme.primary,
               title: '每日热量预算与目标',
               subtitle: '${user.goal.getName(context)} · 自定义每日可吃千卡',
               onTap: () {
@@ -261,7 +266,7 @@ class _ProfilePageState extends State<ProfilePage> {
             _CleanTile(
               palette: palette,
               icon: Icons.pie_chart_outline_rounded,
-              iconColor: const Color(0xFF4D8DF6),
+              iconColor: palette.carbsColor,
               title: '营养素分配方案',
               subtitle: '均衡 · 高蛋白 · 低碳 · 生酮 · 自定义',
               onTap: () {
@@ -272,7 +277,7 @@ class _ProfilePageState extends State<ProfilePage> {
             _CleanTile(
               palette: palette,
               icon: Icons.local_fire_department_rounded,
-              iconColor: const Color(0xFFE5A93B),
+              iconColor: palette.fatColor,
               title: '运动消耗补偿设置',
               subtitle: '自定义运动消耗加回每日目标的比例',
               onTap: () {
@@ -283,7 +288,7 @@ class _ProfilePageState extends State<ProfilePage> {
             _CleanTile(
               palette: palette,
               icon: Icons.water_drop_rounded,
-              iconColor: const Color(0xFF39B9EB),
+              iconColor: palette.carbsColor,
               title: '饮水目标设置',
               subtitle: '当前每日目标 $effectiveWaterGoalMl ml',
               onTap: () {
@@ -295,26 +300,30 @@ class _ProfilePageState extends State<ProfilePage> {
         ),
         const SizedBox(height: Dimens.spacing20),
 
-        // 4. 工具与记录（3 行）
+        // 4. 工具与记录
         SectionHeader(label: '工具与记录', palette: palette),
-        const SizedBox(height: 10),
+        const SizedBox(height: Dimens.spacing8),
         SectionGroup(
           palette: palette,
+          borderRadius: Dimens.radiusL,
           tiles: [
             _CleanTile(
               palette: palette,
               icon: Icons.bedtime_outlined,
-              iconColor: const Color(0xFF68CFC8),
+              iconColor: scheme.primary,
               title: '轻断食计划',
               subtitle: '16:8 断食计时与记录',
-              onTap: () => Navigator.of(context).pushNamed(
-                NavigationOptions.fastingRoute,
-              ),
+              onTap: () {
+                HapticFeedback.lightImpact();
+                Navigator.of(context).pushNamed(
+                  NavigationOptions.fastingRoute,
+                );
+              },
             ),
             _CleanTile(
               palette: palette,
               icon: Icons.favorite_rounded,
-              iconColor: const Color(0xFFE95D6F),
+              iconColor: palette.proteinColor,
               title: 'Health Connect 热量同步',
               subtitle: '自动读取手表/手环每日活动消耗，按日更新',
               onTap: () {
@@ -327,7 +336,7 @@ class _ProfilePageState extends State<ProfilePage> {
             _CleanTile(
               palette: palette,
               icon: Icons.cloud_sync_rounded,
-              iconColor: const Color(0xFF4D8DF6),
+              iconColor: palette.carbsColor,
               title: 'WebDAV 云备份与结伴',
               subtitle: '多账户目录备份 · 查看并 AI 分析对象今日饮食',
               onTap: () {
@@ -342,12 +351,15 @@ class _ProfilePageState extends State<ProfilePage> {
             _CleanTile(
               palette: palette,
               icon: Icons.show_chart_rounded,
-              iconColor: const Color(0xFF45B889),
+              iconColor: scheme.primary,
               title: '体重历史记录',
               subtitle: '查看与补录历史体重曲线',
-              onTap: () => Navigator.of(context).pushNamed(
-                NavigationOptions.weightHistoryRoute,
-              ),
+              onTap: () {
+                HapticFeedback.lightImpact();
+                Navigator.of(context).pushNamed(
+                  NavigationOptions.weightHistoryRoute,
+                );
+              },
             ),
           ],
         ),
@@ -355,9 +367,10 @@ class _ProfilePageState extends State<ProfilePage> {
 
         // 5. 系统与数据备份（1 行直达精简纯系统设置页 + 关于 轻数）
         SectionHeader(label: '系统', palette: palette),
-        const SizedBox(height: 10),
+        const SizedBox(height: Dimens.spacing8),
         SectionGroup(
           palette: palette,
+          borderRadius: Dimens.radiusL,
           tiles: [
             _CleanTile(
               palette: palette,
@@ -438,11 +451,15 @@ class _ProfileHeroCard extends StatelessWidget {
       ('体脂估算', bf.toStringAsFixed(1), '%'),
     ];
 
+    final mutedFill =
+        Theme.of(context).inputDecorationTheme.fillColor ?? palette.surfaceMuted;
+    final dividerColor = Theme.of(context).dividerColor;
+
     return AppCard(
-      borderRadius: 24,
+      borderRadius: Dimens.radiusL,
       padding: EdgeInsets.zero,
       child: InkWell(
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: Dimens.borderRadiusL,
         onTap: onTapProfile,
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -552,8 +569,12 @@ class _ProfileHeroCard extends StatelessWidget {
                       margin: EdgeInsets.only(right: i < stats.length - 1 ? 6 : 0),
                       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
                       decoration: BoxDecoration(
-                        color: palette.surfaceMuted,
-                        borderRadius: BorderRadius.circular(12),
+                        color: mutedFill,
+                        borderRadius: Dimens.borderRadiusS,
+                        border: Border.all(
+                          color: dividerColor,
+                          width: Dimens.hairline,
+                        ),
                       ),
                       child: Column(
                         children: [
@@ -620,6 +641,8 @@ class _DualQuickCards extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+    final accentDeep =
+        Color.lerp(scheme.primary, Colors.black, 0.24) ?? scheme.primary;
 
     return Row(
       children: [
@@ -627,7 +650,7 @@ class _DualQuickCards extends StatelessWidget {
           flex: 11,
           child: Material(
             color: Colors.transparent,
-            borderRadius: BorderRadius.circular(20),
+            borderRadius: Dimens.borderRadiusL,
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: onOpenAi,
@@ -635,11 +658,11 @@ class _DualQuickCards extends StatelessWidget {
                 height: 86,
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: Dimens.borderRadiusL,
                   gradient: LinearGradient(
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
-                    colors: [scheme.primary, const Color(0xFF1F6F6B)],
+                    colors: [scheme.primary, accentDeep],
                   ),
                 ),
                 child: Column(
@@ -679,48 +702,45 @@ class _DualQuickCards extends StatelessWidget {
         Expanded(
           flex: 9,
           child: AppCard(
-            borderRadius: 20,
+            borderRadius: Dimens.radiusL,
             padding: EdgeInsets.zero,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(20),
-              onTap: onOpenFoodLibrary,
-              child: SizedBox(
-                height: 86,
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(Icons.restaurant_menu_rounded,
-                              size: 18, color: scheme.primary),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              '我的食物库',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: text.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w700,
-                              ),
+            onTap: onOpenFoodLibrary,
+            child: SizedBox(
+              height: 86,
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.restaurant_menu_rounded,
+                            size: 18, color: scheme.primary),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            '我的食物库',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '1676项 + 补给品 >',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: text.labelSmall?.copyWith(
-                          color: scheme.primary,
-                          fontWeight: FontWeight.w600,
                         ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '1676项 + 补给品 >',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.labelSmall?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -753,25 +773,29 @@ class _CleanTile extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     return ListTile(
       leading: Container(
-        width: 38,
-        height: 38,
+        width: 36,
+        height: 36,
         decoration: BoxDecoration(
           color: iconColor.withValues(alpha: 0.14),
-          borderRadius: Dimens.borderRadiusS,
+          borderRadius: BorderRadius.circular(11),
         ),
-        child: Icon(icon, color: iconColor, size: 20),
+        child: Icon(icon, color: iconColor, size: 19),
       ),
       title: Text(
         title,
-        style: text.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+        style: text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
       ),
       subtitle: Text(
         subtitle,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: text.bodySmall?.copyWith(color: palette.textMuted),
+        style: text.bodySmall?.copyWith(
+          color: palette.textMuted,
+          fontSize: 12,
+        ),
       ),
-      trailing: Icon(Icons.chevron_right_rounded, color: palette.textMuted, size: 20),
+      trailing:
+          Icon(Icons.chevron_right_rounded, color: palette.textMuted, size: 20),
       onTap: onTap,
     );
   }

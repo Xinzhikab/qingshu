@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:opennutritracker/core/domain/entity/body_weight_unit_entity.dart';
+import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
+import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/calc/unit_calc.dart';
 import 'package:opennutritracker/features/profile/presentation/widgets/body_weight_input.dart';
 import 'package:opennutritracker/generated/l10n.dart';
@@ -108,10 +110,17 @@ class _SetTargetWeightDialogState extends State<SetTargetWeightDialog> {
     final unitLabel = _isJin ? '斤' : (_isLb ? 'lb' : 'kg');
 
     return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+      insetPadding: const EdgeInsets.symmetric(
+        horizontal: Dimens.spacing24,
+        vertical: Dimens.spacing24,
+      ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+        padding: const EdgeInsets.fromLTRB(
+          Dimens.spacing20,
+          Dimens.spacing20,
+          Dimens.spacing20,
+          Dimens.spacing20,
+        ),
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -119,20 +128,25 @@ class _SetTargetWeightDialogState extends State<SetTargetWeightDialog> {
               Row(
                 children: [
                   Container(
-                    width: 34,
-                    height: 34,
+                    width: 36,
+                    height: 36,
                     decoration: BoxDecoration(
                       color: scheme.primary.withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(11),
                     ),
                     child: Icon(
                       Icons.flag_rounded,
-                      size: 18,
+                      size: 19,
                       color: scheme.primary,
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Text('设置目标体重', style: text.titleMedium),
+                  const SizedBox(width: Dimens.spacing12),
+                  Text(
+                    '设置目标体重',
+                    style: text.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
                   const Spacer(),
                   if (widget.hasExistingTarget)
                     TextButton(
@@ -150,11 +164,16 @@ class _SetTargetWeightDialogState extends State<SetTargetWeightDialog> {
                     ),
                   IconButton(
                     onPressed: () => Navigator.of(context).pop(),
-                    icon: Icon(Icons.close_rounded, color: palette.textMuted),
+                    icon: Icon(
+                      Icons.close_rounded,
+                      size: 20,
+                      color: palette.textMuted,
+                    ),
+                    visualDensity: VisualDensity.compact,
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: Dimens.spacing16),
               if (_isSt)
                 BodyWeightInput(
                   initialKg: widget.initialKg,
@@ -165,12 +184,13 @@ class _SetTargetWeightDialogState extends State<SetTargetWeightDialog> {
                 )
               else ...[
                 // 大号数字输入区
-                Container(
+                AppCard(
+                  color: scheme.surfaceContainer,
+                  borderRadius: Dimens.radiusM,
                   width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 14),
-                  decoration: BoxDecoration(
-                    color: palette.surfaceMuted,
-                    borderRadius: BorderRadius.circular(20),
+                  padding: const EdgeInsets.symmetric(
+                    vertical: Dimens.spacing16,
+                    horizontal: Dimens.spacing16,
                   ),
                   child: Column(
                     children: [
@@ -198,8 +218,16 @@ class _SetTargetWeightDialogState extends State<SetTargetWeightDialog> {
                                 fontWeight: FontWeight.w800,
                                 color: scheme.primary,
                               ),
-                              decoration: const InputDecoration(
+                              decoration: InputDecoration(
+                                filled: false,
                                 border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: UnderlineInputBorder(
+                                  borderSide: BorderSide(
+                                    color: scheme.primary,
+                                    width: 1.6,
+                                  ),
+                                ),
                                 isDense: true,
                                 contentPadding: EdgeInsets.zero,
                               ),
@@ -220,7 +248,7 @@ class _SetTargetWeightDialogState extends State<SetTargetWeightDialog> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: Dimens.spacing8),
                       Slider(
                         value: _displayWeight.clamp(_minVal, _maxVal),
                         min: _minVal,
@@ -230,7 +258,7 @@ class _SetTargetWeightDialogState extends State<SetTargetWeightDialog> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: Dimens.spacing12),
                 // 微调胶囊
                 Row(
                   children: [
@@ -238,26 +266,22 @@ class _SetTargetWeightDialogState extends State<SetTargetWeightDialog> {
                       Expanded(
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 3),
-                          child: FilledButton.tonal(
+                          child: OutlinedButton(
                             onPressed: () {
                               HapticFeedback.selectionClick();
                               _setWeight(_displayWeight + delta);
                             },
-                            style: FilledButton.styleFrom(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: delta > 0
+                                  ? scheme.primary
+                                  : palette.textStrong,
                               padding: EdgeInsets.zero,
-                              minimumSize: const Size(0, 38),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
+                              minimumSize: const Size(0, 40),
                             ),
                             child: Text(
                               delta > 0
                                   ? '+${delta.toStringAsFixed(1)}'
                                   : delta.toStringAsFixed(1),
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                              ),
                             ),
                           ),
                         ),
@@ -265,21 +289,12 @@ class _SetTargetWeightDialogState extends State<SetTargetWeightDialog> {
                   ],
                 ),
               ],
-              const SizedBox(height: 18),
+              const SizedBox(height: Dimens.spacing16),
               SizedBox(
                 width: double.infinity,
-                height: 48,
                 child: FilledButton(
                   onPressed: _submit,
-                  style: FilledButton.styleFrom(
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                  child: const Text(
-                    '保存目标体重',
-                    style: TextStyle(fontWeight: FontWeight.w800),
-                  ),
+                  child: const Text('保存目标体重'),
                 ),
               ),
             ],

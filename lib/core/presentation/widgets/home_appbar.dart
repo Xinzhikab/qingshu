@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:opennutritracker/core/domain/usecase/get_tracked_day_usecase.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/features/diary/diary_page.dart';
+import 'package:opennutritracker/features/diary/presentation/bloc/calendar_day_bloc.dart';
+import 'package:opennutritracker/features/diary/presentation/bloc/diary_bloc.dart';
 import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 
 /// 对标「吃有数」顶栏：左侧日期下拉（点开历史日记），右侧暖金已打卡天数胶囊（点击进打卡日历）。
@@ -21,11 +23,13 @@ class HomeAppbar extends StatefulWidget implements PreferredSizeWidget {
 class _HomeAppbarState extends State<HomeAppbar> {
   int? _checkedInDays;
   StreamSubscription<HomeState>? _homeSub;
+  StreamSubscription<DiaryState>? _diarySub;
 
   @override
   void initState() {
     super.initState();
     _loadCheckedInDays();
+    _prewarmDiary();
     _homeSub = locator<HomeBloc>().stream.listen((state) {
       if (state is HomeLoadedState) {
         _loadCheckedInDays();
@@ -33,9 +37,36 @@ class _HomeAppbarState extends State<HomeAppbar> {
     });
   }
 
+  void _prewarmDiary() {
+    if (!locator.isRegistered<DiaryBloc>()) return;
+    final diaryBloc = locator<DiaryBloc>();
+    if (diaryBloc.state is DiaryInitial) {
+      diaryBloc.add(const LoadDiaryYearEvent());
+    } else if (diaryBloc.state is DiaryLoadedState) {
+      _prewarmCalendarDay(diaryBloc.currentDay);
+      return;
+    }
+    _diarySub = diaryBloc.stream.listen((state) {
+      if (state is DiaryLoadedState) {
+        _prewarmCalendarDay(diaryBloc.currentDay);
+        _diarySub?.cancel();
+        _diarySub = null;
+      }
+    });
+  }
+
+  void _prewarmCalendarDay(DateTime day) {
+    if (!locator.isRegistered<CalendarDayBloc>()) return;
+    final calendarDayBloc = locator<CalendarDayBloc>();
+    if (calendarDayBloc.state is CalendarDayInitial) {
+      calendarDayBloc.add(LoadCalendarDayEvent(day));
+    }
+  }
+
   @override
   void dispose() {
     _homeSub?.cancel();
+    _diarySub?.cancel();
     super.dispose();
   }
 
@@ -71,7 +102,7 @@ class _HomeAppbarState extends State<HomeAppbar> {
       MaterialPageRoute<void>(
         builder: (_) => Scaffold(
           appBar: AppBar(title: const Text('历史日记')),
-          body: const DiaryPage(),
+          body: const RepaintBoundary(child: DiaryPage()),
         ),
       ),
     );

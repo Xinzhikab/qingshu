@@ -10,7 +10,9 @@ import 'package:opennutritracker/core/domain/usecase/get_user_usecase.dart';
 import 'package:opennutritracker/core/domain/usecase/get_weight_log_usecase.dart';
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/presentation/widgets/delete_dialog.dart';
+import 'package:opennutritracker/core/presentation/widgets/section_group.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
+import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/calc/calendar_day_calc.dart';
 import 'package:opennutritracker/core/utils/calc/unit_calc.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
@@ -144,9 +146,13 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
     final toGoalKg =
         (latest != null && _targetWeightKg != null) ? latest - _targetWeightKg! : null;
 
+    final mutedFill =
+        Theme.of(context).inputDecorationTheme.fillColor ?? palette.surfaceMuted;
+    final dividerColor = Theme.of(context).dividerColor;
+
     return AppCard(
-      borderRadius: 22,
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      borderRadius: Dimens.radiusL,
+      padding: const EdgeInsets.all(Dimens.spacing16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -157,15 +163,15 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
                 height: 36,
                 decoration: BoxDecoration(
                   color: scheme.primary.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(11),
                 ),
                 child: Icon(
                   Icons.monitor_weight_outlined,
                   color: scheme.primary,
-                  size: 20,
+                  size: 19,
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: Dimens.spacing12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -188,18 +194,15 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: BoxDecoration(
-                    color: (deltaKg <= 0
-                            ? const Color(0xFF2EA97A)
-                            : const Color(0xFFE06D53))
-                        .withValues(alpha: 0.12),
+                    color: (deltaKg <= 0 ? scheme.primary : palette.proteinColor)
+                        .withValues(alpha: 0.14),
                     borderRadius: BorderRadius.circular(99),
                   ),
                   child: Text(
                     '较上次 ${_formatDelta(deltaKg)}',
                     style: text.labelSmall?.copyWith(
-                      color: deltaKg <= 0
-                          ? const Color(0xFF238A62)
-                          : const Color(0xFFD0553B),
+                      color:
+                          deltaKg <= 0 ? scheme.primary : palette.proteinColor,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -207,17 +210,21 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
             ],
           ),
           if (_targetWeightKg != null && toGoalKg != null) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: Dimens.spacing12),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               decoration: BoxDecoration(
-                color: palette.surfaceMuted.withValues(alpha: 0.7),
-                borderRadius: BorderRadius.circular(14),
+                color: mutedFill,
+                borderRadius: Dimens.borderRadiusS,
+                border: Border.all(
+                  color: dividerColor,
+                  width: Dimens.hairline,
+                ),
               ),
               child: Row(
                 children: [
                   Icon(Icons.flag_rounded, size: 16, color: scheme.primary),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: Dimens.spacing8),
                   Expanded(
                     child: Text(
                       '目标 ${_formatWeight(_targetWeightKg!)}',
@@ -240,12 +247,29 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
               ),
             ),
           ],
+          const SizedBox(height: Dimens.spacing16),
+          SizedBox(
+            width: double.infinity,
+            child: Semantics(
+              identifier: 'weight-history-add',
+              child: FilledButton.icon(
+                onPressed: _onAddEntry,
+                icon: const Icon(Icons.add_rounded, size: 19),
+                label: Text(S.of(context).weightHistoryAddEntry),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(46),
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );
   }
 
   Widget _buildRangePills(AppPalette palette, ColorScheme scheme) {
+    final trackFill =
+        Theme.of(context).inputDecorationTheme.fillColor ?? palette.surfaceMuted;
     final ranges = [
       (_ChartRange.days30, '30天'),
       (_ChartRange.days60, '60天'),
@@ -257,10 +281,14 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
     return Semantics(
       identifier: 'weight-history-range-selector',
       child: Container(
-        padding: const EdgeInsets.all(4),
+        padding: const EdgeInsets.all(3),
         decoration: BoxDecoration(
-          color: palette.surfaceMuted.withValues(alpha: 0.8),
-          borderRadius: BorderRadius.circular(14),
+          color: trackFill,
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(
+            color: Theme.of(context).dividerColor,
+            width: Dimens.hairline,
+          ),
         ),
         child: Row(
           children: [
@@ -271,30 +299,22 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
                     HapticFeedback.selectionClick();
                     setState(() => _selectedRange = range);
                   },
+                  behavior: HitTestBehavior.opaque,
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 160),
                     padding: const EdgeInsets.symmetric(vertical: 7),
                     decoration: BoxDecoration(
                       color: _selectedRange == range
-                          ? palette.surface
+                          ? scheme.primary
                           : Colors.transparent,
-                      borderRadius: BorderRadius.circular(10),
-                      boxShadow: _selectedRange == range
-                          ? [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.06),
-                                blurRadius: 4,
-                                offset: const Offset(0, 1),
-                              ),
-                            ]
-                          : null,
+                      borderRadius: BorderRadius.circular(99),
                     ),
                     child: Text(
                       label,
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.labelMedium?.copyWith(
                             color: _selectedRange == range
-                                ? scheme.primary
+                                ? scheme.onPrimary
                                 : palette.textMuted,
                             fontWeight: _selectedRange == range
                                 ? FontWeight.w700
@@ -316,39 +336,19 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
     final palette = isDark ? AppPalette.dark : AppPalette.light;
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+    final dividerColor = Theme.of(context).dividerColor;
 
     return Scaffold(
-      backgroundColor: palette.canvas,
-      appBar: AppBar(
-        backgroundColor: palette.canvas,
-        surfaceTintColor: Colors.transparent,
-        title: Text(
-          S.of(context).profileWeightHistoryTitle,
-          style: text.titleLarge?.copyWith(fontWeight: FontWeight.w700),
-        ),
-      ),
-      floatingActionButton: Semantics(
-        identifier: 'weight-history-add',
-        child: FloatingActionButton.extended(
-          onPressed: _onAddEntry,
-          backgroundColor: scheme.primary,
-          foregroundColor: scheme.onPrimary,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-          icon: const Icon(Icons.add_rounded),
-          label: Text(S.of(context).weightHistoryAddEntry),
-        ),
-      ),
+      appBar: AppBar(title: Text(S.of(context).profileWeightHistoryTitle)),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _entries.isEmpty
               ? Center(
                   child: Padding(
-                    padding: const EdgeInsets.all(24),
+                    padding: const EdgeInsets.all(Dimens.spacing24),
                     child: AppCard(
-                      borderRadius: 22,
-                      padding: const EdgeInsets.all(24),
+                      borderRadius: Dimens.radiusL,
+                      padding: const EdgeInsets.all(Dimens.spacing24),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -356,8 +356,8 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
                             width: 56,
                             height: 56,
                             decoration: BoxDecoration(
-                              color: scheme.primary.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(18),
+                              color: scheme.primary.withValues(alpha: 0.14),
+                              borderRadius: Dimens.borderRadiusS,
                             ),
                             child: Icon(
                               Icons.monitor_weight_outlined,
@@ -365,7 +365,7 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
                               size: 28,
                             ),
                           ),
-                          const SizedBox(height: 14),
+                          const SizedBox(height: Dimens.spacing12),
                           Text(
                             S.of(context).weightHistoryNoEntries,
                             textAlign: TextAlign.center,
@@ -374,18 +374,38 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
                               height: 1.5,
                             ),
                           ),
+                          const SizedBox(height: Dimens.spacing16),
+                          SizedBox(
+                            width: double.infinity,
+                            child: Semantics(
+                              identifier: 'weight-history-add',
+                              child: FilledButton.icon(
+                                onPressed: _onAddEntry,
+                                icon: const Icon(Icons.add_rounded, size: 19),
+                                label: Text(S.of(context).weightHistoryAddEntry),
+                                style: FilledButton.styleFrom(
+                                  minimumSize: const Size.fromHeight(46),
+                                ),
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                     ),
                   ),
                 )
               : ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+                  padding: const EdgeInsets.fromLTRB(
+                    Dimens.spacing16,
+                    Dimens.spacing12,
+                    Dimens.spacing16,
+                    40,
+                  ),
                   children: [
                     _buildHeroCard(palette, scheme),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: Dimens.spacing12),
                     AppCard(
-                      borderRadius: 22,
+                      borderRadius: Dimens.radiusL,
                       padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
                       child: Column(
                         children: [
@@ -400,29 +420,27 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 18),
-                    Padding(
-                      padding: const EdgeInsets.only(left: 4, bottom: 8),
-                      child: Text(
-                        '历史记录（${_entries.length}）',
-                        style: text.titleSmall?.copyWith(
-                          color: palette.textMuted,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
+                    const SizedBox(height: Dimens.spacing20),
+                    SectionHeader(
+                      label: '历史记录（${_entries.length}）',
+                      palette: palette,
                     ),
+                    const SizedBox(height: Dimens.spacing8),
                     AppCard(
-                      borderRadius: 22,
-                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      borderRadius: Dimens.radiusL,
+                      padding: const EdgeInsets.symmetric(
+                        vertical: Dimens.spacing4,
+                      ),
                       child: Column(
                         children: [
                           for (var i = 0; i < _entries.length; i++) ...[
                             if (i > 0)
                               Divider(
-                                height: 1,
+                                height: Dimens.hairline,
+                                thickness: Dimens.hairline,
                                 indent: 16,
                                 endIndent: 16,
-                                color: palette.border.withValues(alpha: 0.45),
+                                color: dividerColor,
                               ),
                             _buildEntryTile(
                               _entries[i],
@@ -453,16 +471,23 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
     final deltaKg =
         previousEntry != null ? entry.weightKg - previousEntry.weightKg : null;
 
+    final mutedFill =
+        Theme.of(context).inputDecorationTheme.fillColor ?? palette.surfaceMuted;
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 11, 8, 11),
       child: Row(
         children: [
           Container(
-            width: 38,
-            height: 38,
+            width: 36,
+            height: 36,
             decoration: BoxDecoration(
-              color: palette.surfaceMuted,
-              borderRadius: BorderRadius.circular(12),
+              color: mutedFill,
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: Theme.of(context).dividerColor,
+                width: Dimens.hairline,
+              ),
             ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -486,7 +511,7 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
               ],
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: Dimens.spacing12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -501,7 +526,7 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
                       ),
                     ),
                     if (deltaKg != null && deltaKg.abs() >= 0.05) ...[
-                      const SizedBox(width: 8),
+                      const SizedBox(width: Dimens.spacing8),
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 7,
@@ -509,9 +534,9 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
                         ),
                         decoration: BoxDecoration(
                           color: (deltaKg < 0
-                                  ? const Color(0xFF2EA97A)
-                                  : const Color(0xFFE06D53))
-                              .withValues(alpha: 0.12),
+                                  ? scheme.primary
+                                  : palette.proteinColor)
+                              .withValues(alpha: 0.14),
                           borderRadius: BorderRadius.circular(99),
                         ),
                         child: Text(
@@ -519,8 +544,8 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
                           style: text.labelSmall?.copyWith(
                             fontSize: 10.5,
                             color: deltaKg < 0
-                                ? const Color(0xFF238A62)
-                                : const Color(0xFFD0553B),
+                                ? scheme.primary
+                                : palette.proteinColor,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
@@ -671,11 +696,14 @@ class _AddWeightEntryDialogState extends State<_AddWeightEntryDialog> {
     ).format(_date);
 
     return Dialog(
-      backgroundColor: palette.surface,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24),
+      insetPadding: const EdgeInsets.symmetric(horizontal: Dimens.spacing24),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+        padding: const EdgeInsets.fromLTRB(
+          Dimens.spacing20,
+          Dimens.spacing20,
+          Dimens.spacing20,
+          Dimens.spacing16,
+        ),
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -684,19 +712,19 @@ class _AddWeightEntryDialogState extends State<_AddWeightEntryDialog> {
               Row(
                 children: [
                   Container(
-                    width: 38,
-                    height: 38,
+                    width: 36,
+                    height: 36,
                     decoration: BoxDecoration(
                       color: scheme.primary.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(11),
                     ),
                     child: Icon(
                       Icons.monitor_weight_outlined,
                       color: scheme.primary,
-                      size: 20,
+                      size: 19,
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: Dimens.spacing12),
                   Text(
                     S.of(context).weightHistoryAddEntry,
                     style: text.titleMedium?.copyWith(
@@ -706,52 +734,47 @@ class _AddWeightEntryDialogState extends State<_AddWeightEntryDialog> {
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
-              InkWell(
-                borderRadius: BorderRadius.circular(14),
+              const SizedBox(height: Dimens.spacing16),
+              AppCard(
+                color: scheme.surfaceContainer,
+                borderRadius: Dimens.radiusS,
                 onTap: _pickDate,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 12,
-                  ),
-                  decoration: BoxDecoration(
-                    color: palette.surfaceMuted.withValues(alpha: 0.7),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.calendar_today_rounded,
-                        size: 18,
-                        color: scheme.primary,
-                      ),
-                      const SizedBox(width: 10),
-                      Text(
-                        S.of(context).weightHistoryDateLabel,
-                        style: text.bodyMedium?.copyWith(
-                          color: palette.textMuted,
-                        ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        dateLabel,
-                        style: text.bodyMedium?.copyWith(
-                          color: palette.textStrong,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        Icons.chevron_right_rounded,
-                        size: 18,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.calendar_today_rounded,
+                      size: 18,
+                      color: scheme.primary,
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      S.of(context).weightHistoryDateLabel,
+                      style: text.bodyMedium?.copyWith(
                         color: palette.textMuted,
                       ),
-                    ],
-                  ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      dateLabel,
+                      style: text.bodyMedium?.copyWith(
+                        color: palette.textStrong,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(width: Dimens.spacing4),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: palette.textMuted,
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: Dimens.spacing12),
               BodyWeightInput(
                 initialKg: widget.initialWeightKg,
                 unit: widget.bodyWeightUnit,
@@ -759,20 +782,14 @@ class _AddWeightEntryDialogState extends State<_AddWeightEntryDialog> {
                 autofocus: true,
                 onChangedKg: (kg) => setState(() => _weightKg = kg),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: Dimens.spacing12),
               TextField(
                 controller: _noteController,
                 decoration: InputDecoration(
                   labelText: S.of(context).weightHistoryNoteLabel,
-                  filled: true,
-                  fillColor: palette.surfaceMuted.withValues(alpha: 0.55),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide.none,
-                  ),
                 ),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: Dimens.spacing16),
               Row(
                 children: [
                   Expanded(
@@ -780,18 +797,11 @@ class _AddWeightEntryDialogState extends State<_AddWeightEntryDialog> {
                       onPressed: () => Navigator.of(context).pop(),
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size.fromHeight(44),
-                        side: BorderSide(color: palette.border),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
                       ),
-                      child: Text(
-                        S.of(context).dialogCancelLabel,
-                        style: TextStyle(color: palette.textStrong),
-                      ),
+                      child: Text(S.of(context).dialogCancelLabel),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: Dimens.spacing8),
                   Expanded(
                     child: FilledButton(
                       onPressed: _weightKg != null && _weightKg! > 0
@@ -799,9 +809,6 @@ class _AddWeightEntryDialogState extends State<_AddWeightEntryDialog> {
                           : null,
                       style: FilledButton.styleFrom(
                         minimumSize: const Size.fromHeight(44),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
                       ),
                       child: Text(S.of(context).dialogOKLabel),
                     ),

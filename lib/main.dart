@@ -379,13 +379,22 @@ class _OpenNutriTrackerAppState extends State<OpenNutriTrackerApp>
     AppPalette lightPalette,
     AppPalette darkPalette,
   ) {
-    final hasWallpaper = context.watch<WallpaperProvider>().hasWallpaper;
+    final wallpaperConfig = context.watch<WallpaperProvider>().config;
+    final hasWallpaper = wallpaperConfig.hasWallpaper;
     return MaterialApp(
       title: '轻数',
       onGenerateTitle: (context) => S.of(context).appTitle,
       debugShowCheckedModeBanner: false,
-      theme: buildAppTheme(lightPalette, hasWallpaper: hasWallpaper),
-      darkTheme: buildAppTheme(darkPalette, hasWallpaper: hasWallpaper),
+      theme: buildAppTheme(
+        lightPalette,
+        hasWallpaper: hasWallpaper,
+        pageTransition: wallpaperConfig.pageTransition,
+      ),
+      darkTheme: buildAppTheme(
+        darkPalette,
+        hasWallpaper: hasWallpaper,
+        pageTransition: wallpaperConfig.pageTransition,
+      ),
       themeMode: Provider.of<ThemeModeProvider>(context).themeMode,
       locale: Provider.of<LocaleProvider>(context).locale,
       localizationsDelegates: const [

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
+import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/features/settings/data/app_update_service.dart';
 
 /// 现代 MD3 × iOS 风格「应用内更新」弹窗：
@@ -188,11 +190,14 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
     return PopScope(
       canPop: _phase != _UpdatePhase.downloading,
       child: Dialog(
-        backgroundColor: palette.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        insetPadding: const EdgeInsets.symmetric(horizontal: 24),
+        insetPadding: const EdgeInsets.symmetric(horizontal: Dimens.spacing24),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 14),
+          padding: const EdgeInsets.fromLTRB(
+            Dimens.spacing20,
+            Dimens.spacing20,
+            Dimens.spacing20,
+            Dimens.spacing12,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -204,7 +209,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                     height: 42,
                     decoration: BoxDecoration(
                       color: scheme.primary.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: Dimens.borderRadiusS,
                     ),
                     child: Icon(
                       _phase == _UpdatePhase.readyToInstall
@@ -214,7 +219,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                       size: 22,
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: Dimens.spacing12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -239,15 +244,13 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 200),
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: palette.surfaceMuted.withValues(alpha: 0.7),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
+              const SizedBox(height: Dimens.spacing12),
+              AppCard(
+                color: scheme.surfaceContainer,
+                borderRadius: Dimens.radiusM,
+                padding: const EdgeInsets.all(Dimens.spacing12),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 200),
                   child: SingleChildScrollView(
                     child: Text(
                       _release.releaseNotes,
@@ -259,7 +262,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                   ),
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: Dimens.spacing16),
 
               if (_phase == _UpdatePhase.downloading) ...[
                 Row(
@@ -283,13 +286,13 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: Dimens.spacing8),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(99),
                   child: LinearProgressIndicator(
                     value: progress,
                     minHeight: 8,
-                    backgroundColor: palette.surfaceMuted,
+                    backgroundColor: scheme.surfaceContainer,
                   ),
                 ),
                 const SizedBox(height: 6),
@@ -302,24 +305,24 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                     fontSize: 12,
                   ),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: Dimens.spacing12),
                 OutlinedButton(
                   onPressed: _cancelDownload,
                   style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(42),
-                    side: BorderSide(color: palette.border),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
+                    minimumSize: const Size.fromHeight(44),
                   ),
                   child: const Text('取消下载'),
                 ),
               ] else if (_phase == _UpdatePhase.needPermission) ...[
                 Container(
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.all(Dimens.spacing12),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF3B353).withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(12),
+                    color: palette.fatColor.withValues(alpha: 0.14),
+                    borderRadius: Dimens.borderRadiusS,
+                    border: Border.all(
+                      color: palette.fatColor.withValues(alpha: 0.35),
+                      width: Dimens.hairline,
+                    ),
                   ),
                   child: Text(
                     '安装包已下载完成！请先在刚刚打开的系统设置中允许「轻数」安装未知应用，返回后点击下方按钮立即安装。',
@@ -329,19 +332,16 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: Dimens.spacing12),
                 FilledButton.icon(
                   onPressed: _triggerInstall,
                   icon: const Icon(Icons.install_mobile_rounded, size: 18),
                   label: const Text('已授权，立即安装'),
                   style: FilledButton.styleFrom(
                     minimumSize: const Size.fromHeight(46),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: Dimens.spacing4),
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(),
                   child: Text('稍后', style: TextStyle(color: palette.textMuted)),
@@ -353,22 +353,23 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                   label: const Text('重新调起安装界面'),
                   style: FilledButton.styleFrom(
                     minimumSize: const Size.fromHeight(46),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: Dimens.spacing4),
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(),
                   child: Text('关闭', style: TextStyle(color: palette.textMuted)),
                 ),
               ] else if (_phase == _UpdatePhase.error) ...[
                 Container(
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.all(Dimens.spacing12),
                   decoration: BoxDecoration(
                     color: scheme.error.withValues(alpha: 0.10),
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: Dimens.borderRadiusS,
+                    border: Border.all(
+                      color: scheme.error.withValues(alpha: 0.28),
+                      width: Dimens.hairline,
+                    ),
                   ),
                   child: Text(
                     _errorText ?? '下载失败，请重试',
@@ -378,7 +379,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: Dimens.spacing12),
                 FilledButton.icon(
                   onPressed: () => _startDownload(useMirror: !_useMirror),
                   icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -387,24 +388,17 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                   ),
                   style: FilledButton.styleFrom(
                     minimumSize: const Size.fromHeight(46),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: Dimens.spacing8),
                 OutlinedButton(
                   onPressed: () => _startDownload(useMirror: _useMirror),
                   style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(42),
-                    side: BorderSide(color: palette.border),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
+                    minimumSize: const Size.fromHeight(44),
                   ),
                   child: const Text('重试当前线路'),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: Dimens.spacing4),
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(),
                   child: Text('关闭', style: TextStyle(color: palette.textMuted)),
@@ -416,25 +410,18 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                   label: const Text('一键下载并安装（智能加速）'),
                   style: FilledButton.styleFrom(
                     minimumSize: const Size.fromHeight(46),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: Dimens.spacing8),
                 OutlinedButton.icon(
                   onPressed: () => _startDownload(useMirror: false),
                   icon: const Icon(Icons.cloud_download_outlined, size: 17),
                   label: const Text('GitHub 原链应用内下载'),
                   style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(42),
-                    side: BorderSide(color: palette.border),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
+                    minimumSize: const Size.fromHeight(44),
                   ),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: Dimens.spacing4),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [

@@ -86,7 +86,50 @@ class WallpaperPreset {
   }
 }
 
-/// 壁纸与毛玻璃全局配置。
+/// 首页底部同级 Tab（首页 / 进展 / 日用 / 我的）切换动效风格。
+enum TabTransitionStyle {
+  sharedAxis('shared_axis', '横向共享轴', 'M3 方向滑切'),
+  swipe('swipe', '手势横划', '支持划页 · 随指联动'),
+  verticalLift('vertical_lift', '纵向轻浮', '玻璃卡片轻盈浮现'),
+  fadeThrough('fade_through', '微缩淡穿', '原地缩放柔和切换'),
+  instant('instant', '极速直出', 'iOS 干脆零延迟');
+
+  final String id;
+  final String label;
+  final String subtitle;
+
+  const TabTransitionStyle(this.id, this.label, this.subtitle);
+
+  static TabTransitionStyle fromId(String? id) {
+    for (final v in values) {
+      if (v.id == id) return v;
+    }
+    return TabTransitionStyle.sharedAxis;
+  }
+}
+
+/// 二级页面（食物库 / 打卡日历 / 设置 / 详情页）打开与返回转场风格。
+enum PageTransitionStyle {
+  fadeForwards('fade_forwards', '横向平推', 'Android 16 M3 共享轴'),
+  sharedZ('shared_z', '景深缩放', '澎湃 / Pixel Z 轴浮现'),
+  bottomLift('bottom_lift', '玻璃微浮', '现代卡片轻柔上浮'),
+  parallaxPush('parallax_push', '全幅视差', 'iOS / OriginOS 侧推');
+
+  final String id;
+  final String label;
+  final String subtitle;
+
+  const PageTransitionStyle(this.id, this.label, this.subtitle);
+
+  static PageTransitionStyle fromId(String? id) {
+    for (final v in values) {
+      if (v.id == id) return v;
+    }
+    return PageTransitionStyle.fadeForwards;
+  }
+}
+
+/// 壁纸与毛玻璃、全局切换动效配置。
 class WallpaperConfig {
   final String? imagePath;
   final String? presetId;
@@ -96,6 +139,8 @@ class WallpaperConfig {
   final double navOpacity; // 0.40 ~ 1.00（底部导航栏独立不透明度）
   final double overlayOpacity; // 0.0 ~ 0.70（背景柔光/暗角遮罩深浅）
   final int imageVersion;
+  final TabTransitionStyle tabTransition;
+  final PageTransitionStyle pageTransition;
 
   const WallpaperConfig({
     this.imagePath,
@@ -106,6 +151,8 @@ class WallpaperConfig {
     this.navOpacity = 0.94,
     this.overlayOpacity = 0.16,
     this.imageVersion = 0,
+    this.tabTransition = TabTransitionStyle.sharedAxis,
+    this.pageTransition = PageTransitionStyle.fadeForwards,
   });
 
   bool get hasCustomImage => imagePath != null && imagePath!.isNotEmpty;
@@ -123,6 +170,8 @@ class WallpaperConfig {
     double? navOpacity,
     double? overlayOpacity,
     int? imageVersion,
+    TabTransitionStyle? tabTransition,
+    PageTransitionStyle? pageTransition,
   }) {
     return WallpaperConfig(
       imagePath: clearImagePath ? null : (imagePath ?? this.imagePath),
@@ -135,6 +184,8 @@ class WallpaperConfig {
       overlayOpacity:
           (overlayOpacity ?? this.overlayOpacity).clamp(0.0, 0.70),
       imageVersion: imageVersion ?? this.imageVersion,
+      tabTransition: tabTransition ?? this.tabTransition,
+      pageTransition: pageTransition ?? this.pageTransition,
     );
   }
 
@@ -147,6 +198,8 @@ class WallpaperConfig {
         'navOpacity': navOpacity,
         'overlayOpacity': overlayOpacity,
         'imageVersion': imageVersion,
+        'tabTransition': tabTransition.id,
+        'pageTransition': pageTransition.id,
       };
 
   factory WallpaperConfig.fromMap(Map<String, dynamic> map) => WallpaperConfig(
@@ -163,6 +216,9 @@ class WallpaperConfig {
         overlayOpacity:
             ((map['overlayOpacity'] as num?)?.toDouble() ?? 0.16).clamp(0.0, 0.70),
         imageVersion: (map['imageVersion'] as num?)?.toInt() ?? 0,
+        tabTransition: TabTransitionStyle.fromId(map['tabTransition'] as String?),
+        pageTransition:
+            PageTransitionStyle.fromId(map['pageTransition'] as String?),
       );
 }
 
@@ -273,6 +329,20 @@ class WallpaperProvider extends ChangeNotifier {
     if (persist) {
       await _persist();
     }
+  }
+
+  /// 更新首页同级 Tab 切换或二级页面转场动效风格，立即全局生效并持久化。
+  Future<void> updateMotion({
+    TabTransitionStyle? tabTransition,
+    PageTransitionStyle? pageTransition,
+  }) async {
+    if (tabTransition == null && pageTransition == null) return;
+    _config = _config.copyWith(
+      tabTransition: tabTransition,
+      pageTransition: pageTransition,
+    );
+    notifyListeners();
+    await _persist();
   }
 
   Future<void> clearWallpaper() async {

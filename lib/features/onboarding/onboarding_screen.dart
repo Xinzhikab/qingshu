@@ -160,6 +160,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   Widget _getLoadedContent(BuildContext context) {
     return IntroductionScreen(
       key: _introKey,
+      animationDuration: 380,
+      curve: Curves.easeOutCubic,
       scrollPhysics: const NeverScrollableScrollPhysics(),
       back: const Icon(Icons.arrow_back_outlined),
       showBackButton: true,

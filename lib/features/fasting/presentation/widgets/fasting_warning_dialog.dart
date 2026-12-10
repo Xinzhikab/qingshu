@@ -1,6 +1,5 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/generated/l10n.dart';
 import 'package:opennutritracker/core/utils/safe_url_launcher.dart';
 
@@ -22,7 +21,6 @@ class FastingWarningDialog extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final colors = Theme.of(context).colorScheme;
     return AlertDialog(
-      shape: Dimens.shapeL,
       title: Text(l10n.fastingWarningTitle),
       content: SingleChildScrollView(
         child: Column(
@@ -77,6 +75,7 @@ class FastingWarningDialog extends StatelessWidget {
           identifier: 'fasting-warning-accept',
           child: FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
+            style: FilledButton.styleFrom(minimumSize: const Size(84, 42)),
             child: Text(l10n.fastingWarningAccept),
           ),
         ),

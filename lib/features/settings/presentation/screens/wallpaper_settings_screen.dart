@@ -4,6 +4,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/presentation/widgets/section_group.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
+import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/theme_mode_provider.dart';
 import 'package:opennutritracker/core/utils/wallpaper_provider.dart';
@@ -66,60 +67,45 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
     final wp = context.watch<WallpaperProvider>();
     final cfg = wp.config;
     final hasWallpaper = cfg.hasWallpaper;
-
-    final appBarBg = hasWallpaper
-        ? (isDark ? const Color(0xFF151A1A) : Colors.white)
-            .withValues(alpha: isDark ? 0.72 : 0.80)
-        : null;
-    final appBarBorderColor = isDark
-        ? Colors.white.withValues(alpha: 0.12)
-        : Colors.white.withValues(alpha: 0.65);
+    final dividerColor = Theme.of(context).dividerColor;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('壁纸与毛玻璃'),
-        backgroundColor: appBarBg,
-        bottom: hasWallpaper
-            ? PreferredSize(
-                preferredSize: const Size.fromHeight(0.8),
-                child: Container(height: 0.8, color: appBarBorderColor),
-              )
-            : null,
         actions: [
           if (hasWallpaper)
             Padding(
-              padding: const EdgeInsets.only(right: 10),
+              padding: const EdgeInsets.only(right: Dimens.spacing8),
               child: TextButton(
                 onPressed: () {
                   HapticFeedback.lightImpact();
                   wp.clearWallpaper();
                 },
                 style: TextButton.styleFrom(
+                  foregroundColor: scheme.error,
                   backgroundColor: scheme.error.withValues(alpha: 0.12),
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
+                    horizontal: Dimens.spacing12,
                     vertical: 6,
                   ),
                 ),
-                child: Text(
-                  '关闭壁纸',
-                  style: TextStyle(
-                    color: scheme.error,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
-                  ),
-                ),
+                child: const Text('关闭壁纸'),
               ),
             ),
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 40),
+        padding: const EdgeInsets.fromLTRB(
+          Dimens.spacing16,
+          Dimens.spacing12,
+          Dimens.spacing16,
+          40,
+        ),
         children: [
           // 实时玻璃效果示例卡片
           AppCard(
-            borderRadius: 22,
-            padding: const EdgeInsets.all(18),
+            borderRadius: Dimens.radiusL,
+            padding: const EdgeInsets.all(Dimens.spacing16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -129,16 +115,16 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                       width: 36,
                       height: 36,
                       decoration: BoxDecoration(
-                        color: scheme.primary.withValues(alpha: 0.16),
+                        color: scheme.primary.withValues(alpha: 0.14),
                         borderRadius: BorderRadius.circular(11),
                       ),
                       child: Icon(
                         Icons.auto_awesome_rounded,
                         color: scheme.primary,
-                        size: 20,
+                        size: 19,
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: Dimens.spacing12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -147,9 +133,10 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                             '实时毛玻璃预览',
                             style: text.titleSmall?.copyWith(
                               color: palette.textStrong,
-                              fontWeight: FontWeight.w800,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
+                          const SizedBox(height: 2),
                           Text(
                             cfg.hasWallpaper
                                 ? '壁纸固定不动 · 向上滑动页面即可体验沉浸视差'
@@ -164,7 +151,7 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: Dimens.spacing12),
                 Row(
                   children: [
                     _PreviewMetric(
@@ -174,7 +161,7 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                       color: scheme.primary,
                       palette: palette,
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: Dimens.spacing8),
                     _PreviewMetric(
                       label: '蛋白质',
                       value: '86g',
@@ -182,7 +169,7 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                       color: palette.proteinColor,
                       palette: palette,
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: Dimens.spacing8),
                     _PreviewMetric(
                       label: '碳水',
                       value: '142g',
@@ -196,12 +183,12 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
             ),
           ),
 
-          const SizedBox(height: 20),
+          const SizedBox(height: Dimens.spacing20),
           SectionHeader(label: '壁纸来源', palette: palette),
-          const SizedBox(height: 10),
+          const SizedBox(height: Dimens.spacing8),
           AppCard(
-            borderRadius: 20,
-            padding: const EdgeInsets.all(14),
+            borderRadius: Dimens.radiusL,
+            padding: const EdgeInsets.all(Dimens.spacing16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -210,12 +197,12 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                   child: FilledButton.icon(
                     onPressed: _picking ? null : _pickFromGallery,
                     icon: _picking
-                        ? const SizedBox(
+                        ? SizedBox(
                             width: 16,
                             height: 16,
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
-                              color: Colors.white,
+                              color: scheme.onPrimary,
                             ),
                           )
                         : const Icon(Icons.photo_library_rounded, size: 19),
@@ -224,13 +211,10 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                     ),
                     style: FilledButton.styleFrom(
                       minimumSize: const Size.fromHeight(46),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
                     ),
                   ),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: Dimens.spacing16),
                 Row(
                   children: [
                     Text(
@@ -241,41 +225,48 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                       ),
                     ),
                     const Spacer(),
-                    GestureDetector(
+                    InkWell(
+                      borderRadius: BorderRadius.circular(99),
                       onTap: () {
                         HapticFeedback.selectionClick();
                         setState(
                           () => _syncAccentWithPreset = !_syncAccentWithPreset,
                         );
                       },
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            _syncAccentWithPreset
-                                ? Icons.check_circle_rounded
-                                : Icons.circle_outlined,
-                            size: 16,
-                            color: _syncAccentWithPreset
-                                ? scheme.primary
-                                : palette.textMuted,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            '联动推荐主题色',
-                            style: text.labelSmall?.copyWith(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              _syncAccentWithPreset
+                                  ? Icons.check_circle_rounded
+                                  : Icons.circle_outlined,
+                              size: 16,
                               color: _syncAccentWithPreset
                                   ? scheme.primary
                                   : palette.textMuted,
-                              fontWeight: FontWeight.w700,
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 4),
+                            Text(
+                              '联动推荐主题色',
+                              style: text.labelSmall?.copyWith(
+                                color: _syncAccentWithPreset
+                                    ? scheme.primary
+                                    : palette.textMuted,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: Dimens.spacing12),
                 GridView.builder(
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
@@ -309,12 +300,12 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
             ),
           ),
 
-          const SizedBox(height: 20),
+          const SizedBox(height: Dimens.spacing20),
           SectionHeader(label: '快捷风格预设', palette: palette),
-          const SizedBox(height: 10),
+          const SizedBox(height: Dimens.spacing8),
           AppCard(
-            borderRadius: 20,
-            padding: const EdgeInsets.all(10),
+            borderRadius: Dimens.radiusL,
+            padding: const EdgeInsets.all(Dimens.spacing12),
             child: Row(
               children: [
                 Expanded(
@@ -337,7 +328,7 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                     },
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: Dimens.spacing8),
                 Expanded(
                   child: _StyleChip(
                     label: '经典磨砂',
@@ -358,7 +349,7 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                     },
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: Dimens.spacing8),
                 Expanded(
                   child: _StyleChip(
                     label: '柔和护眼',
@@ -383,19 +374,24 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
             ),
           ),
 
-          const SizedBox(height: 20),
+          const SizedBox(height: Dimens.spacing20),
           SectionHeader(label: '自定义模糊与毛玻璃参数', palette: palette),
-          const SizedBox(height: 10),
+          const SizedBox(height: Dimens.spacing8),
           AppCard(
-            borderRadius: 20,
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+            borderRadius: Dimens.radiusL,
+            padding: const EdgeInsets.fromLTRB(
+              Dimens.spacing16,
+              Dimens.spacing16,
+              Dimens.spacing16,
+              Dimens.spacing12,
+            ),
             child: Column(
               children: [
                 _EffectSlider(
                   icon: Icons.blur_on_rounded,
-                  iconColor: const Color(0xFF4BA3FF),
+                  iconColor: scheme.primary,
                   title: '背景模糊度',
-                  subtitle: '虚化固定壁纸本身（GPU 纹理缓存，滑动零掉帧）',
+                  subtitle: '虚化固定壁纸本身（离屏纹理缓存，滑动零掉帧）',
                   valueLabel: cfg.wallpaperBlur.round().toString(),
                   value: cfg.wallpaperBlur,
                   min: 0,
@@ -411,10 +407,14 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                     persist: true,
                   ),
                 ),
-                const Divider(height: 18),
+                Divider(
+                  height: Dimens.spacing16,
+                  thickness: Dimens.hairline,
+                  color: dividerColor,
+                ),
                 _EffectSlider(
                   icon: Icons.lens_blur_rounded,
-                  iconColor: const Color(0xFF2CC896),
+                  iconColor: palette.carbsColor,
                   title: '卡片磨砂质感',
                   subtitle: '静态雾面柔光与玻璃高光棱边强度（零性能损耗）',
                   valueLabel: cfg.glassBlur.round().toString(),
@@ -432,10 +432,14 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                     persist: true,
                   ),
                 ),
-                const Divider(height: 18),
+                Divider(
+                  height: Dimens.spacing16,
+                  thickness: Dimens.hairline,
+                  color: dividerColor,
+                ),
                 _EffectSlider(
                   icon: Icons.opacity_rounded,
-                  iconColor: const Color(0xFFF39C4F),
+                  iconColor: palette.fatColor,
                   title: '卡片不透明度',
                   subtitle: '越低越通透，越高文字对比度越强',
                   valueLabel: '${(cfg.cardOpacity * 100).round()}%',
@@ -453,10 +457,14 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                     persist: true,
                   ),
                 ),
-                const Divider(height: 18),
+                Divider(
+                  height: Dimens.spacing16,
+                  thickness: Dimens.hairline,
+                  color: dividerColor,
+                ),
                 _EffectSlider(
                   icon: Icons.dock_rounded,
-                  iconColor: const Color(0xFF14B8A6),
+                  iconColor: palette.proteinColor,
                   title: '底栏不透明度',
                   subtitle: '单独控制底部导航栏透明度，调到 100% 即完全不透',
                   valueLabel: '${(cfg.navOpacity * 100).round()}%',
@@ -474,10 +482,14 @@ class _WallpaperSettingsScreenState extends State<WallpaperSettingsScreen> {
                     persist: true,
                   ),
                 ),
-                const Divider(height: 18),
+                Divider(
+                  height: Dimens.spacing16,
+                  thickness: Dimens.hairline,
+                  color: dividerColor,
+                ),
                 _EffectSlider(
                   icon: Icons.tonality_rounded,
-                  iconColor: const Color(0xFF9B7DFF),
+                  iconColor: palette.textMuted,
                   title: '背景遮罩深浅',
                   subtitle: '在壁纸上叠加柔和半透明遮罩，避免花哨图片干扰阅读',
                   valueLabel: '${(cfg.overlayOpacity * 100).round()}%',
@@ -522,12 +534,18 @@ class _PreviewMetric extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
+    final fill =
+        Theme.of(context).inputDecorationTheme.fillColor ?? palette.surfaceMuted;
     return Expanded(
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(13),
+          color: fill,
+          borderRadius: Dimens.borderRadiusS,
+          border: Border.all(
+            color: Theme.of(context).dividerColor,
+            width: Dimens.hairline,
+          ),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -677,22 +695,20 @@ class _StyleChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
+    final fill =
+        Theme.of(context).inputDecorationTheme.fillColor ?? palette.surfaceMuted;
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: Dimens.borderRadiusS,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
         padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
         decoration: BoxDecoration(
-          color: active
-              ? scheme.primary.withValues(alpha: 0.14)
-              : palette.surfaceMuted.withValues(alpha: 0.55),
-          borderRadius: BorderRadius.circular(14),
+          color: active ? scheme.primary : fill,
+          borderRadius: Dimens.borderRadiusS,
           border: Border.all(
-            color: active
-                ? scheme.primary.withValues(alpha: 0.5)
-                : Colors.transparent,
-            width: 1.2,
+            color: active ? scheme.primary : Theme.of(context).dividerColor,
+            width: Dimens.hairline,
           ),
         ),
         child: Column(
@@ -700,7 +716,7 @@ class _StyleChip extends StatelessWidget {
             Text(
               label,
               style: text.labelMedium?.copyWith(
-                color: active ? scheme.primary : palette.textStrong,
+                color: active ? scheme.onPrimary : palette.textStrong,
                 fontWeight: FontWeight.w700,
               ),
             ),
@@ -708,7 +724,9 @@ class _StyleChip extends StatelessWidget {
             Text(
               subtitle,
               style: text.bodySmall?.copyWith(
-                color: palette.textMuted,
+                color: active
+                    ? scheme.onPrimary.withValues(alpha: 0.84)
+                    : palette.textMuted,
                 fontSize: 10.5,
               ),
             ),
@@ -757,15 +775,15 @@ class _EffectSlider extends StatelessWidget {
         Row(
           children: [
             Container(
-              width: 30,
-              height: 30,
+              width: 36,
+              height: 36,
               decoration: BoxDecoration(
                 color: iconColor.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(9),
+                borderRadius: BorderRadius.circular(11),
               ),
-              child: Icon(icon, color: iconColor, size: 17),
+              child: Icon(icon, color: iconColor, size: 19),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: Dimens.spacing12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

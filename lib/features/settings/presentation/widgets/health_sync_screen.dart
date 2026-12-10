@@ -13,6 +13,7 @@ import 'package:opennutritracker/core/domain/usecase/import_workouts_usecase.dar
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/presentation/widgets/section_group.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
+import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/reload_diary_and_trends.dart';
 import 'package:opennutritracker/core/utils/safe_url_launcher.dart';
@@ -287,33 +288,14 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
     return DateFormat('MM-dd HH:mm').format(dt);
   }
 
-  Widget _buildSectionPill(String label, AppPalette palette, TextTheme text) =>
-      Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-          decoration: BoxDecoration(
-            color: palette.surface.withValues(alpha: 0.78),
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Text(
-            label,
-            style: text.labelMedium?.copyWith(
-              color: palette.textStrong,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
-      );
-
   Widget _iconBadge(IconData icon, Color color) => Container(
     width: 36,
     height: 36,
     decoration: BoxDecoration(
-      color: color.withValues(alpha: 0.16),
+      color: color.withValues(alpha: 0.14),
       borderRadius: BorderRadius.circular(11),
     ),
-    child: Icon(icon, size: 20, color: color),
+    child: Icon(icon, size: 19, color: color),
   );
 
   @override
@@ -330,19 +312,24 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+              padding: const EdgeInsets.fromLTRB(
+                Dimens.spacing16,
+                Dimens.spacing12,
+                Dimens.spacing16,
+                40,
+              ),
               children: [
                 if (!_isAvailable)
                   AppCard(
-                    borderRadius: 20,
-                    padding: const EdgeInsets.all(16),
+                    borderRadius: Dimens.radiusL,
+                    padding: const EdgeInsets.all(Dimens.spacing16),
                     child: Row(
                       children: [
                         _iconBadge(
                           Icons.info_outline_rounded,
-                          const Color(0xFFE95D6F),
+                          scheme.error,
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: Dimens.spacing12),
                         Expanded(
                           child: Text(
                             s.healthSyncUnavailableLabel,
@@ -354,17 +341,18 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                       ],
                     ),
                   ),
-                if (!_isAvailable) const SizedBox(height: 16),
+                if (!_isAvailable) const SizedBox(height: Dimens.spacing16),
 
                 // 1. 顶部连接状态与今日实时看板（毛玻璃卡片）
                 _buildDashboardCard(context, palette, scheme, text, canEdit),
-                const SizedBox(height: 20),
+                const SizedBox(height: Dimens.spacing20),
 
                 // 2. 总开关与读取模块
-                _buildSectionPill('从 Health Connect 自动读取', palette, text),
-                const SizedBox(height: 10),
+                SectionHeader(label: '从 Health Connect 自动读取', palette: palette),
+                const SizedBox(height: Dimens.spacing8),
                 SectionGroup(
                   palette: palette,
+                  borderRadius: Dimens.radiusL,
                   tiles: [
                     Semantics(
                       identifier: 'health-sync-auto-import',
@@ -388,6 +376,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                           '打开或切回轻数时自动同步手表/手环数据并更新今日进度',
                           style: text.bodySmall?.copyWith(
                             color: palette.textMuted,
+                            fontSize: 12,
                           ),
                         ),
                         value: _importEnabled,
@@ -400,7 +389,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                       palette: palette,
                       text: text,
                       icon: Icons.local_fire_department_rounded,
-                      color: const Color(0xFFEF6C4D),
+                      color: palette.proteinColor,
                       title: '每日活动消耗热量',
                       subtitle: '读取全天活动消耗（不含基础代谢），按日原地覆盖更新',
                       value: _prefs.readActiveCalories,
@@ -413,7 +402,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                       palette: palette,
                       text: text,
                       icon: Icons.directions_run_rounded,
-                      color: const Color(0xFF3E9E76),
+                      color: scheme.primary,
                       title: '单次运动训练记录',
                       subtitle: '无全天活动热量时自动导入跑步/力量等单次训练，防重复计算',
                       value: _prefs.readWorkouts,
@@ -426,7 +415,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                       palette: palette,
                       text: text,
                       icon: Icons.directions_walk_rounded,
-                      color: const Color(0xFF4D8DF6),
+                      color: palette.carbsColor,
                       title: '今日步数',
                       subtitle: '在看板实时读取今日去重步数',
                       value: _prefs.readSteps,
@@ -439,7 +428,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                       palette: palette,
                       text: text,
                       icon: Icons.monitor_weight_rounded,
-                      color: const Color(0xFF8E6CEF),
+                      color: palette.fatColor,
                       title: '体重与体脂率',
                       subtitle: '自动同步体脂秤记录到「体重历史记录」与档案体重',
                       value: _prefs.readWeight,
@@ -452,7 +441,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                       palette: palette,
                       text: text,
                       icon: Icons.water_drop_rounded,
-                      color: const Color(0xFF2EA7D4),
+                      color: palette.carbsColor,
                       title: '饮水量',
                       subtitle: '自动读取外部 App 饮水记录并同步到今日喝水进度',
                       value: _prefs.readHydration,
@@ -463,19 +452,20 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: Dimens.spacing20),
 
                 // 3. 从轻数写入 Health Connect
-                _buildSectionPill('从轻数写入 Health Connect', palette, text),
-                const SizedBox(height: 10),
+                SectionHeader(label: '从轻数写入 Health Connect', palette: palette),
+                const SizedBox(height: Dimens.spacing8),
                 SectionGroup(
                   palette: palette,
+                  borderRadius: Dimens.radiusL,
                   tiles: [
                     _buildToggleTile(
                       palette: palette,
                       text: text,
                       icon: Icons.restaurant_rounded,
-                      color: const Color(0xFFE59A2B),
+                      color: palette.fatColor,
                       title: '饮食热量与三大营养素',
                       subtitle: '将轻数近 7 天餐食的千卡、碳水、蛋白、脂肪回写系统健康',
                       value: _prefs.writeNutrition,
@@ -488,7 +478,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                       palette: palette,
                       text: text,
                       icon: Icons.fitness_center_rounded,
-                      color: const Color(0xFFE95D6F),
+                      color: palette.proteinColor,
                       title: '手动运动记录',
                       subtitle: '仅回写轻数内手动记录的运动，不回写已导入的外部运动',
                       value: _prefs.writeExercise,
@@ -501,7 +491,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                       palette: palette,
                       text: text,
                       icon: Icons.scale_rounded,
-                      color: const Color(0xFF7B61FF),
+                      color: scheme.primary,
                       title: '体重记录',
                       subtitle: '将轻数内记录的体重历史同步回写到 Health Connect',
                       value: _prefs.writeWeight,
@@ -514,7 +504,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                       palette: palette,
                       text: text,
                       icon: Icons.local_drink_rounded,
-                      color: const Color(0xFF1F9D8B),
+                      color: palette.carbsColor,
                       title: '饮水记录',
                       subtitle: '将轻数每日记录的饮水量汇总回写到 Health Connect',
                       value: _prefs.writeHydration,
@@ -525,13 +515,14 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: Dimens.spacing20),
 
                 // 4. 隐私说明
-                _buildSectionPill('隐私说明', palette, text),
-                const SizedBox(height: 10),
+                SectionHeader(label: '隐私说明', palette: palette),
+                const SizedBox(height: Dimens.spacing8),
                 SectionGroup(
                   palette: palette,
+                  borderRadius: Dimens.radiusL,
                   tiles: [
                     Semantics(
                       identifier: 'health-sync-privacy-policy',
@@ -551,6 +542,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                           '所有健康数据仅保存在手机本地，不上传第三方服务器',
                           style: text.bodySmall?.copyWith(
                             color: palette.textMuted,
+                            fontSize: 12,
                           ),
                         ),
                         trailing: Icon(
@@ -582,24 +574,22 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
     final water = _snapshot.hydrationMl;
 
     final permBadgeColor = _permStatus.allGranted
-        ? const Color(0xFF3E9E76)
-        : (_permStatus.anyGranted
-              ? const Color(0xFFE59A2B)
-              : const Color(0xFFE95D6F));
+        ? scheme.primary
+        : (_permStatus.anyGranted ? palette.fatColor : scheme.error);
     final permLabel = Platform.isAndroid
         ? '已授权 ${_permStatus.grantedCount}/${_permStatus.totalCount} 项'
         : (_importEnabled ? '已连接' : '未连接');
 
     return AppCard(
-      borderRadius: 22,
-      padding: const EdgeInsets.all(16),
+      borderRadius: Dimens.radiusL,
+      padding: const EdgeInsets.all(Dimens.spacing16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              _iconBadge(Icons.favorite_rounded, const Color(0xFFE95D6F)),
-              const SizedBox(width: 12),
+              _iconBadge(Icons.favorite_rounded, palette.proteinColor),
+              const SizedBox(width: Dimens.spacing12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -618,6 +608,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                           : '上次同步：${_formatLastSync(context, _lastImportAt!)}',
                       style: text.bodySmall?.copyWith(
                         color: palette.textMuted,
+                        fontSize: 12,
                       ),
                     ),
                   ],
@@ -629,8 +620,8 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                   vertical: 5,
                 ),
                 decoration: BoxDecoration(
-                  color: permBadgeColor.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(20),
+                  color: permBadgeColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(99),
                 ),
                 child: Text(
                   permLabel,
@@ -642,12 +633,13 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: Dimens.spacing12),
           // 2x2 统一等高今日实时指标网格
           Row(
             children: [
               Expanded(
                 child: _metricTile(
+                  scheme: scheme,
                   palette: palette,
                   text: text,
                   label: '今日活动消耗',
@@ -660,27 +652,29 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                           totalKcal > 0)
                       ? '总消耗 ${totalKcal.round()} kcal（含基础代谢）'
                       : '不含基础代谢',
-                  accent: const Color(0xFFEF6C4D),
+                  accent: palette.proteinColor,
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: Dimens.spacing8),
               Expanded(
                 child: _metricTile(
+                  scheme: scheme,
                   palette: palette,
                   text: text,
                   label: '今日步数',
                   value: steps == null ? '未授权' : '$steps 步',
                   hint: steps == 0 ? '手表/系统暂未写入步数' : 'Health Connect 聚合',
-                  accent: const Color(0xFF4D8DF6),
+                  accent: palette.carbsColor,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: Dimens.spacing8),
           Row(
             children: [
               Expanded(
                 child: _metricTile(
+                  scheme: scheme,
                   palette: palette,
                   text: text,
                   label: '最新体重',
@@ -690,23 +684,24 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                   hint: bodyFat != null
                       ? '体脂 ${bodyFat.toStringAsFixed(1)}%'
                       : '已同步至体重记录',
-                  accent: const Color(0xFF8E6CEF),
+                  accent: palette.fatColor,
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: Dimens.spacing8),
               Expanded(
                 child: _metricTile(
+                  scheme: scheme,
                   palette: palette,
                   text: text,
                   label: '今日饮水',
                   value: water == null ? '未授权' : '${water.round()} ml',
                   hint: '双向同步饮水总量',
-                  accent: const Color(0xFF2EA7D4),
+                  accent: scheme.primary,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: Dimens.spacing16),
           Row(
             children: [
               if (Platform.isAndroid) ...[
@@ -720,14 +715,11 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                       _permStatus.allGranted ? '检查权限' : '一键全部授权',
                     ),
                     style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
+                      minimumSize: const Size.fromHeight(46),
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: Dimens.spacing8),
               ],
               Expanded(
                 child: Semantics(
@@ -746,10 +738,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                         : const Icon(Icons.sync_rounded, size: 18),
                     label: Text(_busy ? '同步中...' : '立即全量同步'),
                     style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
+                      minimumSize: const Size.fromHeight(46),
                     ),
                   ),
                 ),
@@ -762,6 +751,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
   }
 
   Widget _metricTile({
+    required ColorScheme scheme,
     required AppPalette palette,
     required TextTheme text,
     required String label,
@@ -769,13 +759,11 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
     required Color accent,
     required String hint,
   }) {
-    return Container(
+    return AppCard(
+      color: scheme.surfaceContainer,
+      borderRadius: Dimens.radiusS,
       height: 84,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: palette.surfaceMuted.withValues(alpha: 0.72),
-        borderRadius: BorderRadius.circular(14),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,

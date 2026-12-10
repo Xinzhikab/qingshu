@@ -144,17 +144,19 @@ class _ExportImportDialogState extends State<ExportImportDialog> {
         ],
       ),
       actions: <Widget>[
-        TextButton(
-          onPressed: () => _exportImportBloc.add(
-            ExportDataEvent(format: _exportFormat),
-          ),
-          child: Text(S.of(context).exportAction),
-        ),
-        TextButton(
+        OutlinedButton(
           onPressed: () => _exportImportBloc.add(
             ImportDataEvent(format: _exportFormat),
           ),
+          style: OutlinedButton.styleFrom(minimumSize: const Size(84, 42)),
           child: Text(S.of(context).importAction),
+        ),
+        FilledButton(
+          onPressed: () => _exportImportBloc.add(
+            ExportDataEvent(format: _exportFormat),
+          ),
+          style: FilledButton.styleFrom(minimumSize: const Size(84, 42)),
+          child: Text(S.of(context).exportAction),
         ),
       ],
     );

@@ -43,9 +43,10 @@ class PersonalInfoPage extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
             children: [
               SectionHeader(label: '身体指标', palette: palette),
-              const SizedBox(height: 10),
+              const SizedBox(height: Dimens.spacing8),
               SectionGroup(
                 palette: palette,
+                borderRadius: Dimens.radiusL,
                 tiles: [
                   _InfoRow(
                     palette: palette,
@@ -135,11 +136,12 @@ class PersonalInfoPage extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: Dimens.spacing20),
               SectionHeader(label: '基础档案', palette: palette),
-              const SizedBox(height: 10),
+              const SizedBox(height: Dimens.spacing8),
               SectionGroup(
                 palette: palette,
+                borderRadius: Dimens.radiusL,
                 tiles: [
                   _InfoRow(
                     palette: palette,
@@ -226,10 +228,10 @@ class _InfoRow extends StatelessWidget {
         width: 36,
         height: 36,
         decoration: BoxDecoration(
-          color: accent.withValues(alpha: 0.12),
-          borderRadius: Dimens.borderRadiusS,
+          color: accent.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(11),
         ),
-        child: Icon(icon, color: accent, size: 20),
+        child: Icon(icon, color: accent, size: 19),
       ),
       title: Text(title, style: text.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
       trailing: Row(

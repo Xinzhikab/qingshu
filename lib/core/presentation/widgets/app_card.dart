@@ -6,7 +6,8 @@ import 'package:provider/provider.dart';
 
 /// 极速单通道玻璃卡片：
 /// 零 BackdropFilter、零 CustomPaint 逐帧 Shader、开启壁纸时零 BoxShadow 模糊过绘，
-/// 仅用单层 BoxDecoration + 1px 玻璃边框呈现通透磨砂感，保证 120Hz 丝滑流畅。
+/// 仅用单层 BoxDecoration（含轻柔左上角高光渐变）+ 1px 玻璃边框呈现通透磨砂感；
+/// 可点击卡片使用利落紧致的按压微缩反馈（无松手抽动与滞后回弹），保证 120Hz 丝滑跟手。
 class AppCard extends StatelessWidget {
   final Widget? child;
   final Color? color;
@@ -44,12 +45,27 @@ class AppCard extends StatelessWidget {
         ? (wpConfig!.cardOpacity + frostFactor * 0.04).clamp(0.25, 0.96)
         : 1.0;
 
-    final Color bgColor;
+    Color? bgColor;
+    Gradient? bgGradient;
     if (color != null) {
       bgColor = hasWallpaper ? color!.withValues(alpha: fillAlpha) : color!;
     } else if (hasWallpaper) {
-      bgColor = (isDark ? const Color(0xFF1A2020) : Colors.white)
-          .withValues(alpha: fillAlpha);
+      // 单层线性渐变模拟玻璃左上柔光斜边，不增加额外绘制层或着色器
+      final topAlpha = (fillAlpha + 0.05).clamp(0.25, 0.98);
+      final bottomAlpha = (fillAlpha - 0.03).clamp(0.22, 0.95);
+      bgGradient = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: isDark
+            ? [
+                const Color(0xFF232B2B).withValues(alpha: topAlpha),
+                const Color(0xFF171D1D).withValues(alpha: bottomAlpha),
+              ]
+            : [
+                Colors.white.withValues(alpha: topAlpha),
+                const Color(0xFFF6FAF9).withValues(alpha: bottomAlpha),
+              ],
+      );
     } else {
       bgColor = palette.surface;
     }
@@ -68,8 +84,11 @@ class AppCard extends StatelessWidget {
 
     final decoration = BoxDecoration(
       color: bgColor,
+      gradient: bgGradient,
       borderRadius: radius,
-      border: bordered ? Border.all(color: borderColor, width: 0.9) : null,
+      border: bordered
+          ? Border.all(color: borderColor, width: Dimens.hairline)
+          : null,
       // 仅在无壁纸纯色画布上叠加轻阴影；有壁纸时关闭 BoxShadow 避免全屏叠加模糊过绘
       boxShadow: (!hasWallpaper && !isDark)
           ? [
@@ -96,18 +115,69 @@ class AppCard extends StatelessWidget {
       );
     }
 
-    return Container(
+    return _SpringPressableCard(
       width: width,
       height: height,
       decoration: decoration,
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: radius,
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          borderRadius: radius,
-          onTap: onTap,
-          child: content,
+      radius: radius,
+      onTap: onTap!,
+      child: content,
+    );
+  }
+}
+
+/// 仅对可点击卡片挂载的紧致按压容器：
+/// - 依靠 [InkWell.onHighlightChanged] 与滚动手势协同，滑动列表零误触；
+/// - 紧致无过冲缩放（70ms 压下 → 130ms 利落复位），杜绝松手后滞后抽动。
+class _SpringPressableCard extends StatefulWidget {
+  final double? width;
+  final double? height;
+  final BoxDecoration decoration;
+  final BorderRadius radius;
+  final VoidCallback onTap;
+  final Widget? child;
+
+  const _SpringPressableCard({
+    required this.width,
+    required this.height,
+    required this.decoration,
+    required this.radius,
+    required this.onTap,
+    required this.child,
+  });
+
+  @override
+  State<_SpringPressableCard> createState() => _SpringPressableCardState();
+}
+
+class _SpringPressableCardState extends State<_SpringPressableCard> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return AnimatedScale(
+      scale: _pressed ? 0.982 : 1.0,
+      duration: reduceMotion
+          ? Duration.zero
+          : Duration(milliseconds: _pressed ? 65 : 130),
+      curve: const Cubic(0.16, 1.0, 0.3, 1.0),
+      child: Container(
+        width: widget.width,
+        height: widget.height,
+        decoration: widget.decoration,
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: widget.radius,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            borderRadius: widget.radius,
+            onHighlightChanged: (v) {
+              if (_pressed != v) setState(() => _pressed = v);
+            },
+            onTap: widget.onTap,
+            child: widget.child,
+          ),
         ),
       ),
     );

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
+import 'package:opennutritracker/core/presentation/widgets/section_group.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
@@ -60,14 +62,8 @@ class _FastingScreenState extends State<FastingScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = S.of(context);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final palette = isDark ? AppPalette.dark : AppPalette.light;
     return Scaffold(
-      backgroundColor: palette.canvas,
-      appBar: AppBar(
-        backgroundColor: palette.canvas,
-        title: Text(l10n.fastingTitle),
-      ),
+      appBar: AppBar(title: Text(l10n.fastingTitle)),
       body: BlocConsumer<FastingBloc, FastingState>(
         bloc: _bloc,
         listenWhen: (prev, curr) {
@@ -112,75 +108,144 @@ class _FastingScreenState extends State<FastingScreen> {
   Widget _buildIdle(BuildContext context, S l10n) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final palette = isDark ? AppPalette.dark : AppPalette.light;
+    final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    return Padding(
-      padding: const EdgeInsets.all(Dimens.spacing20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            l10n.fastingSubtitle,
-            style: textTheme.bodyMedium?.copyWith(color: palette.textMuted),
-          ),
-          const SizedBox(height: Dimens.spacing24),
-          AppCard(
-            padding: const EdgeInsets.all(Dimens.spacing20),
-            child: Wrap(
-              spacing: Dimens.spacing8,
-              runSpacing: Dimens.spacing8,
-              children: [
-                for (final h in _presetHours)
-                  Semantics(
-                    identifier: 'fasting-preset-${h}h',
-                    child: ChoiceChip(
-                      label: Text('${h}h'),
-                      selected: _selectedHours == h && _customHours == null,
-                      onSelected: (_) {
-                        setState(() {
-                          _selectedHours = h;
-                          _customHours = null;
-                        });
-                      },
-                    ),
-                  ),
-                Semantics(
-                  identifier: 'fasting-preset-custom',
-                  child: ChoiceChip(
-                    label: Text(
-                      _customHours == null
-                          ? l10n.fastingPresetCustom
-                          : '${_customHours}h',
-                    ),
-                    selected: _customHours != null,
-                    onSelected: (_) => _pickCustomHours(context),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: Dimens.spacing32),
-          Center(
-            child: Semantics(
-              identifier: 'fasting-start',
-              child: FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  shape: Dimens.shapeM,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Dimens.spacing32,
-                    vertical: Dimens.spacing16,
-                  ),
-                ),
-                icon: const Icon(Icons.play_arrow_rounded),
-                label: Text(l10n.fastingStart),
-                onPressed: () {
-                  final hours = _customHours ?? _selectedHours;
-                  _bloc.add(FastingStartRequested(hours * 60));
-                },
-              ),
-            ),
-          ),
-        ],
+    final targetHours = _customHours ?? _selectedHours;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(
+        Dimens.spacing16,
+        Dimens.spacing12,
+        Dimens.spacing16,
+        40,
       ),
+      children: [
+        // 顶部状态与主操作大卡（与 Health Connect / WebDAV / 体重历史同构）
+        AppCard(
+          borderRadius: Dimens.radiusL,
+          padding: const EdgeInsets.all(Dimens.spacing16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Icon(
+                      Icons.bedtime_outlined,
+                      color: scheme.primary,
+                      size: 19,
+                    ),
+                  ),
+                  const SizedBox(width: Dimens.spacing12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          l10n.fastingTitle,
+                          style: textTheme.titleMedium?.copyWith(
+                            color: palette.textStrong,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          l10n.fastingSubtitle,
+                          style: textTheme.bodySmall?.copyWith(
+                            color: palette.textMuted,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                    child: Text(
+                      '${targetHours}h',
+                      style: textTheme.labelMedium?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: Dimens.spacing16),
+              SizedBox(
+                width: double.infinity,
+                child: Semantics(
+                  identifier: 'fasting-start',
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(46),
+                    ),
+                    icon: const Icon(Icons.play_arrow_rounded),
+                    label: Text(l10n.fastingStart),
+                    onPressed: () {
+                      HapticFeedback.lightImpact();
+                      _bloc.add(FastingStartRequested(targetHours * 60));
+                    },
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: Dimens.spacing20),
+        SectionHeader(label: '选择断食时长', palette: palette),
+        const SizedBox(height: Dimens.spacing8),
+        AppCard(
+          borderRadius: Dimens.radiusL,
+          padding: const EdgeInsets.all(Dimens.spacing16),
+          child: Wrap(
+            spacing: Dimens.spacing8,
+            runSpacing: Dimens.spacing8,
+            children: [
+              for (final h in _presetHours)
+                Semantics(
+                  identifier: 'fasting-preset-${h}h',
+                  child: ChoiceChip(
+                    label: Text('${h}h'),
+                    selected: _selectedHours == h && _customHours == null,
+                    onSelected: (_) {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _selectedHours = h;
+                        _customHours = null;
+                      });
+                    },
+                  ),
+                ),
+              Semantics(
+                identifier: 'fasting-preset-custom',
+                child: ChoiceChip(
+                  label: Text(
+                    _customHours == null
+                        ? l10n.fastingPresetCustom
+                        : '${_customHours}h',
+                  ),
+                  selected: _customHours != null,
+                  onSelected: (_) => _pickCustomHours(context),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -192,7 +257,6 @@ class _FastingScreenState extends State<FastingScreen> {
       context: context,
       builder: (ctx) {
         return AlertDialog(
-          shape: Dimens.shapeL,
           title: Text(S.of(ctx).fastingPresetCustom),
           content: TextField(
             controller: controller,
@@ -207,13 +271,14 @@ class _FastingScreenState extends State<FastingScreen> {
             ),
             Semantics(
               identifier: 'fasting-custom-confirm',
-              child: TextButton(
+              child: FilledButton(
                 onPressed: () {
                   final v = int.tryParse(controller.text.trim());
                   if (v != null && v > 0 && v <= 96) {
                     Navigator.of(ctx).pop(v);
                   }
                 },
+                style: FilledButton.styleFrom(minimumSize: const Size(84, 42)),
                 child: Text(S.of(ctx).dialogOKLabel),
               ),
             ),
@@ -232,105 +297,156 @@ class _FastingScreenState extends State<FastingScreen> {
     final textTheme = Theme.of(context).textTheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final palette = isDark ? AppPalette.dark : AppPalette.light;
-    final accent = Theme.of(context).colorScheme.primary;
+    final scheme = Theme.of(context).colorScheme;
     final elapsed = _formatDuration(state.elapsed);
     final remaining = _formatDuration(state.remaining);
     final progress = state.target.inSeconds == 0
         ? 0.0
         : (state.elapsed.inSeconds / state.target.inSeconds).clamp(0.0, 1.0);
-    return Padding(
-      padding: const EdgeInsets.all(Dimens.spacing24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SizedBox(height: Dimens.spacing24),
-          Center(
-            child: SizedBox(
-              width: 220,
-              height: 220,
-              child: Stack(
-                alignment: Alignment.center,
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(
+        Dimens.spacing16,
+        Dimens.spacing12,
+        Dimens.spacing16,
+        40,
+      ),
+      children: [
+        AppCard(
+          borderRadius: Dimens.radiusL,
+          padding: const EdgeInsets.all(Dimens.spacing20),
+          child: Column(
+            children: [
+              Row(
                 children: [
-                  SizedBox.expand(
-                    child: CircularProgressIndicator(
-                      value: progress,
-                      strokeWidth: 12,
-                      strokeCap: StrokeCap.round,
-                      color: accent,
-                      backgroundColor: palette.surfaceMuted,
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Icon(
+                      Icons.bedtime_outlined,
+                      color: scheme.primary,
+                      size: 19,
                     ),
                   ),
-                  // The ring is a fixed 220px, but the time text scales with
-                  // the user's font setting. Scale the centre content down to
-                  // fit so a large font never overflows the ring.
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: Dimens.spacing24,
+                  const SizedBox(width: Dimens.spacing12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          l10n.fastingTitle,
+                          style: textTheme.titleMedium?.copyWith(
+                            color: palette.textStrong,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          l10n.fastingTargetValue(_formatDuration(state.target)),
+                          style: textTheme.bodySmall?.copyWith(
+                            color: palette.textMuted,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
                     ),
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text(
-                            elapsed,
-                            style: textTheme.headlineMedium?.copyWith(
-                              fontWeight: FontWeight.w800,
-                              color: palette.textStrong,
-                            ),
-                          ),
-                          const SizedBox(height: Dimens.spacing4),
-                          Text(
-                            l10n.fastingElapsedLabel,
-                            style: textTheme.bodySmall?.copyWith(
-                              color: palette.textMuted,
-                            ),
-                          ),
-                        ],
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                    child: Text(
+                      '${(progress * 100).round()}%',
+                      style: textTheme.labelMedium?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w800,
                       ),
                     ),
                   ),
                 ],
               ),
-            ),
-          ),
-          const SizedBox(height: Dimens.spacing24),
-          AppCard(
-            padding: const EdgeInsets.all(Dimens.spacing20),
-            child: Column(
-              children: [
-                Text(
-                  l10n.fastingRemainingValue(remaining),
-                  style: textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
+              const SizedBox(height: Dimens.spacing24),
+              SizedBox(
+                width: 210,
+                height: 210,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    SizedBox.expand(
+                      child: CircularProgressIndicator(
+                        value: progress,
+                        strokeWidth: 12,
+                        strokeCap: StrokeCap.round,
+                        color: scheme.primary,
+                        backgroundColor: scheme.surfaceContainer,
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: Dimens.spacing24,
+                      ),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              elapsed,
+                              style: textTheme.headlineMedium?.copyWith(
+                                fontWeight: FontWeight.w800,
+                                color: palette.textStrong,
+                              ),
+                            ),
+                            const SizedBox(height: Dimens.spacing4),
+                            Text(
+                              l10n.fastingElapsedLabel,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: palette.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: Dimens.spacing4),
-                Text(
-                  l10n.fastingTargetValue(_formatDuration(state.target)),
-                  style: textTheme.bodyMedium?.copyWith(
-                    color: palette.textMuted,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: Dimens.spacing32),
-          Semantics(
-            identifier: 'fasting-cancel',
-            child: OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                shape: Dimens.shapeM,
-                side: BorderSide(color: palette.border, width: Dimens.hairline),
-                padding: const EdgeInsets.symmetric(vertical: Dimens.spacing16),
               ),
-              icon: const Icon(Icons.stop_circle_outlined),
-              label: Text(l10n.fastingCancel),
-              onPressed: () => _confirmCancel(context, l10n),
-            ),
+              const SizedBox(height: Dimens.spacing20),
+              Text(
+                l10n.fastingRemainingValue(remaining),
+                style: textTheme.titleSmall?.copyWith(
+                  color: palette.textStrong,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: Dimens.spacing16),
+              SizedBox(
+                width: double.infinity,
+                child: Semantics(
+                  identifier: 'fasting-cancel',
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(46),
+                    ),
+                    icon: const Icon(Icons.stop_circle_outlined),
+                    label: Text(l10n.fastingCancel),
+                    onPressed: () => _confirmCancel(context, l10n),
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -339,45 +455,50 @@ class _FastingScreenState extends State<FastingScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final palette = isDark ? AppPalette.dark : AppPalette.light;
     final accent = Theme.of(context).colorScheme.primary;
-    return Padding(
-      padding: const EdgeInsets.all(Dimens.spacing24),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(Dimens.spacing24),
-            decoration: BoxDecoration(
-              color: accent.withValues(alpha: 0.14),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(Icons.check_rounded, size: 64, color: accent),
-          ),
-          const SizedBox(height: Dimens.spacing24),
-          Text(
-            l10n.fastingComplete,
-            style: textTheme.headlineSmall?.copyWith(
-              fontWeight: FontWeight.w800,
-              color: palette.textStrong,
-            ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: Dimens.spacing32),
-          Semantics(
-            identifier: 'fasting-complete-close',
-            child: FilledButton(
-              style: FilledButton.styleFrom(
-                shape: Dimens.shapeM,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: Dimens.spacing32,
-                  vertical: Dimens.spacing16,
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(Dimens.spacing16),
+        child: AppCard(
+          borderRadius: Dimens.radiusL,
+          padding: const EdgeInsets.all(Dimens.spacing24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(Dimens.spacing20),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.14),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(Icons.check_rounded, size: 52, color: accent),
+              ),
+              const SizedBox(height: Dimens.spacing16),
+              Text(
+                l10n.fastingComplete,
+                style: textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w800,
+                  color: palette.textStrong,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: Dimens.spacing20),
+              SizedBox(
+                width: double.infinity,
+                child: Semantics(
+                  identifier: 'fasting-complete-close',
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(46),
+                    ),
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: Text(l10n.dialogCloseLabel),
+                  ),
                 ),
               ),
-              onPressed: () => Navigator.of(context).pop(),
-              child: Text(l10n.dialogCloseLabel),
-            ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -386,7 +507,6 @@ class _FastingScreenState extends State<FastingScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        shape: Dimens.shapeL,
         title: Text(l10n.fastingCancelConfirmTitle),
         content: Text(l10n.fastingCancelConfirmBody),
         actions: [
@@ -396,8 +516,13 @@ class _FastingScreenState extends State<FastingScreen> {
           ),
           Semantics(
             identifier: 'fasting-cancel-confirm',
-            child: TextButton(
+            child: FilledButton(
               onPressed: () => Navigator.of(ctx).pop(true),
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(ctx).colorScheme.error,
+                foregroundColor: Theme.of(ctx).colorScheme.onError,
+                minimumSize: const Size(84, 42),
+              ),
               child: Text(l10n.fastingCancel),
             ),
           ),

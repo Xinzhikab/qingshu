@@ -142,6 +142,34 @@ class DailyNutrientPanel extends StatefulWidget {
   static double resolveMagnesiumReference(TrackedDayEntity? trackedDay) =>
       trackedDay?.magnesiumGoal ?? defaultMagnesiumRefMg;
 
+  static String? _cachedFallbackCustomSig;
+  static ({
+    Map<String, MealNutrimentsEntity> byCode,
+    Map<String, MealNutrimentsEntity> byName,
+  })? _cachedFallbackMaps;
+  static String? _cachedActiveCustomSig;
+  static ({
+    Map<String, FoodLibraryItem> byCode,
+    Map<String, FoodLibraryItem> byName,
+  })? _cachedActiveMaps;
+
+  static String _customFoodsSignature(List<FoodLibraryItem> customs) {
+    if (customs.isEmpty) return '';
+    final buf = StringBuffer();
+    for (final item in customs) {
+      buf
+        ..write(item.id)
+        ..write(':')
+        ..write(item.name)
+        ..write(':')
+        ..write(item.hasAnyMicronutrient ? '1' : '0')
+        ..write(':')
+        ..write(item.micronutrients.length)
+        ..write('|');
+    }
+    return buf.toString();
+  }
+
   /// 构建全量食物库（用户自建 > 补给品 > 内置 3,493 条标准食物库）的微量元素回溯映射表，
   /// 供打卡页「今日营养素」与首页「今日饮食分析」共享复用，历史已记录的餐食也能自动补齐微量元素。
   static Future<
@@ -149,28 +177,41 @@ class DailyNutrientPanel extends StatefulWidget {
         Map<String, MealNutrimentsEntity> byCode,
         Map<String, MealNutrimentsEntity> byName,
       })> loadCustomFallbackMaps() async {
-    final byCode = <String, MealNutrimentsEntity>{};
-    final byName = <String, MealNutrimentsEntity>{};
     try {
       // 1. 用户自建食物优先级最高
       final customs = await CnFoodDataSource.instance.getCustomFoods();
+      final sig = _customFoodsSignature(customs);
+      if (_cachedFallbackMaps != null && _cachedFallbackCustomSig == sig) {
+        return _cachedFallbackMaps!;
+      }
+
+      // 2. 内置全量食物库（含中国食物成分表第6版钙/铁/锌/钾/镁/钠/纤维/维C + 维D/维B12）
+      final builtIn = await CnFoodDataSource.instance.getBuiltInNutrientMaps();
+      if (customs.isEmpty) {
+        _cachedFallbackCustomSig = sig;
+        _cachedFallbackMaps = builtIn;
+        return builtIn;
+      }
+
+      final byCode = Map<String, MealNutrimentsEntity>.of(builtIn.byCode);
+      final byName = Map<String, MealNutrimentsEntity>.of(builtIn.byName);
       for (final item in customs) {
         if (!item.hasAnyMicronutrient) continue;
         final nut = item.toMealEntity().nutriments;
         if (item.id.isNotEmpty) byCode[item.id] = nut;
         final key = item.name.trim().toLowerCase();
-        if (key.isNotEmpty) byName.putIfAbsent(key, () => nut);
+        if (key.isNotEmpty) byName[key] = nut;
       }
-      // 2. 内置全量食物库（含中国食物成分表第6版钙/铁/锌/钾/镁/钠/纤维/维C + 维D/维B12）
-      final builtIn = await CnFoodDataSource.instance.getBuiltInNutrientMaps();
-      for (final e in builtIn.byCode.entries) {
-        byCode.putIfAbsent(e.key, () => e.value);
-      }
-      for (final e in builtIn.byName.entries) {
-        byName.putIfAbsent(e.key, () => e.value);
-      }
-    } catch (_) {}
-    return (byCode: byCode, byName: byName);
+      final merged = (byCode: byCode, byName: byName);
+      _cachedFallbackCustomSig = sig;
+      _cachedFallbackMaps = merged;
+      return merged;
+    } catch (_) {
+      return (
+        byCode: const <String, MealNutrimentsEntity>{},
+        byName: const <String, MealNutrimentsEntity>{},
+      );
+    }
   }
 
   /// 构建含补剂/活性成分（`FoodLibraryItem.micronutrients`）的条目映射表，
@@ -181,7 +222,15 @@ class DailyNutrientPanel extends StatefulWidget {
         Map<String, FoodLibraryItem> byName,
       })> loadActiveIngredientMaps() async {
     try {
-      return await CnFoodDataSource.instance.getActiveIngredientItemMaps();
+      final customs = await CnFoodDataSource.instance.getCustomFoods();
+      final sig = _customFoodsSignature(customs);
+      if (_cachedActiveMaps != null && _cachedActiveCustomSig == sig) {
+        return _cachedActiveMaps!;
+      }
+      final maps = await CnFoodDataSource.instance.getActiveIngredientItemMaps();
+      _cachedActiveCustomSig = sig;
+      _cachedActiveMaps = maps;
+      return maps;
     } catch (_) {
       return (
         byCode: const <String, FoodLibraryItem>{},
@@ -202,8 +251,11 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
   // resets it, which feels right given how secondary the detail is.
   bool _expanded = false;
 
-  Future<_PanelData>? _panelDataFuture;
-  _PanelData? _cachedData;
+  _PanelData? _baseData;
+  bool _loadingBaseData = false;
+  List<IntakeEntity>? _weekIntakes;
+  String? _weekIntakesKey;
+  bool _loadingWeekIntakes = false;
   String _lastIntakesSignature = '';
 
   static String _signatureOf(List<IntakeEntity> list) {
@@ -219,41 +271,87 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
     return buf.toString();
   }
 
+  String _currentWeekKey() {
+    final anchor = widget.selectedDay ?? DateTime.now();
+    return '${anchor.year}-${anchor.month}-${anchor.day}|$_lastIntakesSignature';
+  }
+
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_panelDataFuture == null) {
-      _lastIntakesSignature = _signatureOf(widget.intakes);
-      _panelDataFuture = _loadPanelData();
-    }
+  void initState() {
+    super.initState();
+    _lastIntakesSignature = _signatureOf(widget.intakes);
   }
 
   @override
   void didUpdateWidget(covariant DailyNutrientPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // 按内容签名比较，避免父组件每次 build 新建列表引用导致 28 次无效重查和界面闪烁。
+    // 折叠态不触发任何 Hive 扫描或全量食物库加载，彻底消除进入打卡页和切日期时的主线程卡顿。
     final nextSig = _signatureOf(widget.intakes);
-    if (nextSig != _lastIntakesSignature ||
-        oldWidget.selectedDay != widget.selectedDay) {
-      _lastIntakesSignature = nextSig;
-      _panelDataFuture = _loadPanelData();
+    final changed = nextSig != _lastIntakesSignature ||
+        oldWidget.selectedDay != widget.selectedDay;
+    if (!changed) return;
+    _lastIntakesSignature = nextSig;
+    _weekIntakes = null;
+    _weekIntakesKey = null;
+    if (_expanded && _view == _NutrientView.week) {
+      _ensureWeekIntakesLoaded();
+    }
+  }
+
+  Future<void> _ensureBaseDataLoaded() async {
+    if (_baseData != null || _loadingBaseData) return;
+    _loadingBaseData = true;
+    try {
+      final data = await _loadBaseData();
+      if (!mounted) return;
+      setState(() => _baseData = data);
+      if (_expanded && _view == _NutrientView.week) {
+        _ensureWeekIntakesLoaded();
+      }
+    } finally {
+      _loadingBaseData = false;
+    }
+  }
+
+  Future<void> _ensureWeekIntakesLoaded() async {
+    final targetKey = _currentWeekKey();
+    if (_weekIntakesKey == targetKey && _weekIntakes != null) return;
+    if (_loadingWeekIntakes) return;
+    _loadingWeekIntakes = true;
+    try {
+      int offsetHours = _baseData?.dayStartOffsetHours ?? 0;
+      int offsetMinutes = _baseData?.dayStartOffsetMinutes ?? 0;
+      if (_baseData == null) {
+        try {
+          final config = await locator<GetConfigUsecase>().getConfig();
+          offsetHours = config.dayStartOffsetHours;
+          offsetMinutes = config.dayStartOffsetMinutes;
+        } catch (_) {}
+      }
+      final anchor = widget.selectedDay ?? DateTime.now();
+      final fetched = await _fetchLastSevenDaysIntakes(
+        anchor,
+        dayStartOffsetHours: offsetHours,
+        dayStartOffsetMinutes: offsetMinutes,
+      );
+      if (!mounted || _currentWeekKey() != targetKey) return;
+      setState(() {
+        _weekIntakes = fetched;
+        _weekIntakesKey = targetKey;
+      });
+    } catch (_) {
+      // 保留当日数据兜底
+    } finally {
+      _loadingWeekIntakes = false;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<_PanelData>(
-      future: _panelDataFuture,
-      builder: (context, snapshot) {
-        if (snapshot.hasData) {
-          _cachedData = snapshot.data;
-        }
-        return _buildPanel(context, snapshot.data ?? _cachedData);
-      },
-    );
+    return _buildPanel(context, _baseData);
   }
 
-  Future<_PanelData> _loadPanelData() async {
+  Future<_PanelData> _loadBaseData() async {
     UserEntity? user;
     try {
       user = await locator<GetUserUsecase>().getUserData();
@@ -271,18 +369,6 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
       offsetMinutes = config.dayStartOffsetMinutes;
     } catch (_) {}
 
-    List<IntakeEntity> weekIntakes = widget.intakes;
-    try {
-      final anchor = widget.selectedDay ?? DateTime.now();
-      weekIntakes = await _fetchLastSevenDaysIntakes(
-        anchor,
-        dayStartOffsetHours: offsetHours,
-        dayStartOffsetMinutes: offsetMinutes,
-      );
-    } catch (_) {
-      weekIntakes = widget.intakes;
-    }
-
     // 为历史已记录的自建食物/补剂补齐微量元素（旧版记录存入 Hive 时未写入 micronutrients）
     final fallbacks = await DailyNutrientPanel.loadCustomFallbackMaps();
     final activeItems = await DailyNutrientPanel.loadActiveIngredientMaps();
@@ -290,7 +376,8 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
     return _PanelData(
       user: user,
       visibility: visibility,
-      weekIntakes: weekIntakes,
+      dayStartOffsetHours: offsetHours,
+      dayStartOffsetMinutes: offsetMinutes,
       fallbackByCode: fallbacks.byCode,
       fallbackByName: fallbacks.byName,
       activeItemByCode: activeItems.byCode,
@@ -342,13 +429,107 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
   }
 
   Widget _buildPanel(BuildContext context, _PanelData? data) {
+    final s = S.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = isDark ? AppPalette.dark : AppPalette.light;
+    final textTheme = Theme.of(context).textTheme;
+
+    // 折叠态跳过全部微量元素聚合、DRI 查表和 12 行进度条构建，
+    // 确保打开打卡页与切换日期首帧零多余计算。
+    final List<Widget> expandedChildren = _expanded
+        ? _buildExpandedChildren(context, data, s, palette, textTheme)
+        : const <Widget>[];
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Dimens.spacing16,
+        Dimens.spacing8,
+        Dimens.spacing16,
+        Dimens.spacing4,
+      ),
+      child: AppCard(
+        padding: const EdgeInsets.symmetric(horizontal: Dimens.spacing8),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Theme(
+            // Strips the dividers ExpansionTile would otherwise draw above and
+            // below itself — they fight with the calm card surface the panel
+            // now sits inside.
+            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+            child: ExpansionTile(
+              shape: const RoundedRectangleBorder(borderRadius: Dimens.borderRadiusL),
+              collapsedShape: const RoundedRectangleBorder(borderRadius: Dimens.borderRadiusL),
+              tilePadding: const EdgeInsets.symmetric(horizontal: Dimens.spacing12),
+              childrenPadding: const EdgeInsets.fromLTRB(
+                Dimens.spacing12,
+                0.0,
+                Dimens.spacing12,
+                Dimens.spacing16,
+              ),
+              title: Row(
+                children: [
+                  Expanded(
+                    child: AutoSizeText(
+                      s.diaryNutrientPanelTitle,
+                      maxLines: 1,
+                      minFontSize: 12,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  // Inline info icon. Tapping it pops the data-disclaimer
+                  // dialog without expanding the panel — IconButton's own
+                  // InkResponse consumes the pointer event, so the
+                  // surrounding ExpansionTile doesn't toggle.
+                  Semantics(
+                    identifier: 'dri-panel-info',
+                    child: IconButton(
+                      tooltip: s.driPanelInfoTitle,
+                      icon: Icon(
+                        Icons.info_outline_rounded,
+                        size: 22,
+                        color: palette.textMuted,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(),
+                      padding: const EdgeInsets.symmetric(horizontal: Dimens.spacing8),
+                      onPressed: () => _showDataDisclaimer(context, s),
+                    ),
+                  ),
+                ],
+              ),
+              initiallyExpanded: _expanded,
+              onExpansionChanged: (open) {
+                setState(() => _expanded = open);
+                if (open) {
+                  _ensureBaseDataLoaded();
+                  if (_view == _NutrientView.week) {
+                    _ensureWeekIntakesLoaded();
+                  }
+                }
+              },
+              children: expandedChildren,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildExpandedChildren(
+    BuildContext context,
+    _PanelData? data,
+    S s,
+    AppPalette palette,
+    TextTheme textTheme,
+  ) {
     final user = data?.user;
     final visibility = data?.visibility ?? const <String, bool>{};
     // Pick the right source for totals. Daily view sums today's intakes;
     // weekly view sums the seven-day window and then divides each total by
     // seven to get an average daily intake.
     final isWeekly = _view == _NutrientView.week;
-    final source = isWeekly ? (data?.weekIntakes ?? widget.intakes) : widget.intakes;
+    final source = isWeekly ? (_weekIntakes ?? widget.intakes) : widget.intakes;
     final totals = NutrientPanelTotals.fromIntakes(
       source,
       weekly: isWeekly,
@@ -370,19 +551,7 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
     final vitaminB12Mcg = totals.vitaminB12Mcg;
     final magnesiumMg = totals.magnesiumMg;
 
-    // Reference values are sensible adult DRIs / FDA Daily Values. Iron's
-    // reference uses UserEntity.gender so women see 18mg and men see 8mg;
-    // magnesium follows the same gender-aware pattern (400/310). Non-binary
-    // users get a midpoint, in line with the app's existing averaged-
-    // reference convention for non-binary calculations.
-    // Per-nutrient targets — route through the public resolver helpers so
-    // the unit tests and the build method share a single source of truth.
     final td = widget.trackedDay;
-    // Helper: prefer the per-day tracked override, then the IOM age-banded
-    // DRI when a user record is available, then the gender-agnostic default
-    // the panel has always used as a last resort. This keeps the existing
-    // resolver helpers as the single source of truth for tests, but layers
-    // the age-aware IOM lookup (#245) on top for users we know enough about.
     double resolveWithDri(
       double? Function() trackedOverride,
       String nutrientKey,
@@ -407,8 +576,6 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
       NutrientPanelKeys.sodium,
       DailyNutrientPanel.defaultSodiumRefMg,
     );
-    // Saturated fat and sugars have no IOM RDA — the resolver helper still
-    // returns the published FDA Daily Value as the fallback for both.
     final saturatedFatRefG = DailyNutrientPanel.resolveSatFatReference(td);
     final sugarRefG = DailyNutrientPanel.resolveSugarsReference(td);
     final calciumRefMg = resolveWithDri(
@@ -454,7 +621,6 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
       standard: _standard,
     );
 
-    final s = S.of(context);
     final rowGroups = <({String title, List<_PanelRow> rows})>[
       (
         title: '基础与控量',
@@ -569,12 +735,6 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
       ),
     ];
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final palette = isDark ? AppPalette.dark : AppPalette.light;
-    final textTheme = Theme.of(context).textTheme;
-
-    // Filter by the user's per-nutrient visibility setting while preserving
-    // semantic section headers. Anything not mentioned defaults to visible.
     final groupedWidgets = <Widget>[];
     for (final group in rowGroups) {
       final groupVisible = group.rows
@@ -631,144 +791,78 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
       }
     }
 
-    // Collapsed by default: the diary day view already carries a lot of
-    // visual weight (kcal summary, macro circles, sortable meal sections),
-    // so the nutrient detail sits inside an ExpansionTile and only reveals
-    // itself when the user explicitly opens it. The header still shows
-    // "Today's nutrients" so the affordance is discoverable.
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        Dimens.spacing16,
-        Dimens.spacing8,
-        Dimens.spacing16,
-        Dimens.spacing4,
-      ),
-      child: AppCard(
-        padding: const EdgeInsets.symmetric(horizontal: Dimens.spacing8),
-        child: Material(
-          type: MaterialType.transparency,
-          child: Theme(
-            // Strips the dividers ExpansionTile would otherwise draw above and
-            // below itself — they fight with the calm card surface the panel
-            // now sits inside.
-            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-            child: ExpansionTile(
-            shape: const RoundedRectangleBorder(borderRadius: Dimens.borderRadiusL),
-            collapsedShape: const RoundedRectangleBorder(borderRadius: Dimens.borderRadiusL),
-            tilePadding: const EdgeInsets.symmetric(horizontal: Dimens.spacing12),
-            childrenPadding: const EdgeInsets.fromLTRB(
-              Dimens.spacing12,
-              0.0,
-              Dimens.spacing12,
-              Dimens.spacing16,
-            ),
-            title: Row(
-              children: [
-                Expanded(
-                  child: AutoSizeText(
-                    s.diaryNutrientPanelTitle,
-                    maxLines: 1,
-                    minFontSize: 12,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                ),
-                // Inline info icon. Tapping it pops the data-disclaimer
-                // dialog without expanding the panel — IconButton's own
-                // InkResponse consumes the pointer event, so the
-                // surrounding ExpansionTile doesn't toggle.
-                Semantics(
-                  identifier: 'dri-panel-info',
-                  child: IconButton(
-                    tooltip: s.driPanelInfoTitle,
-                    icon: Icon(
-                      Icons.info_outline_rounded,
-                      size: 22,
-                      color: palette.textMuted,
-                    ),
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints(),
-                    padding: const EdgeInsets.symmetric(horizontal: Dimens.spacing8),
-                    onPressed: () => _showDataDisclaimer(context, s),
-                  ),
-                ),
-              ],
-            ),
-            initiallyExpanded: _expanded,
-            onExpansionChanged: (open) => setState(() => _expanded = open),
-            children: [
-              Row(
-                children: [
-                  InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () {
-                      setState(() {
-                        _standard = _standard == DriStandard.cn2023
-                            ? DriStandard.iom
-                            : DriStandard.cn2023;
-                      });
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: palette.surfaceMuted,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        _standard == DriStandard.cn2023
-                            ? '中国 DRIs 2023 ▾'
-                            : '美国 IOM ▾',
-                        style: textTheme.labelSmall?.copyWith(
-                          color: palette.textStrong,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const Spacer(),
-                  SegmentedButton<_NutrientView>(
-                    style: const ButtonStyle(
-                      visualDensity: VisualDensity.compact,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    showSelectedIcon: false,
-                    segments: <ButtonSegment<_NutrientView>>[
-                      ButtonSegment(
-                        value: _NutrientView.day,
-                        label: Text(s.nutrientPanelDayLabel),
-                      ),
-                      ButtonSegment(
-                        value: _NutrientView.week,
-                        label: Text(s.nutrientPanelWeekLabel),
-                      ),
-                    ],
-                    selected: <_NutrientView>{_view},
-                    onSelectionChanged: (selection) {
-                      setState(() => _view = selection.first);
-                    },
-                  ),
-                ],
+    return [
+      Row(
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () {
+              setState(() {
+                _standard = _standard == DriStandard.cn2023
+                    ? DriStandard.iom
+                    : DriStandard.cn2023;
+              });
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 8,
+                vertical: 4,
               ),
-              const SizedBox(height: Dimens.spacing8),
-              if (groupedWidgets.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: Dimens.spacing4),
-                  child: Text(
-                    s.nutrientPanelAllHiddenLabel,
-                    style: textTheme.bodySmall?.copyWith(color: palette.textMuted),
-                  ),
-                )
-              else
-                ...groupedWidgets,
-            ],
+              decoration: BoxDecoration(
+                color: palette.surfaceMuted,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                _standard == DriStandard.cn2023
+                    ? '中国 DRIs 2023 ▾'
+                    : '美国 IOM ▾',
+                style: textTheme.labelSmall?.copyWith(
+                  color: palette.textStrong,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
           ),
-        ),
-        ),
+          const Spacer(),
+          SegmentedButton<_NutrientView>(
+            style: const ButtonStyle(
+              visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            showSelectedIcon: false,
+            segments: <ButtonSegment<_NutrientView>>[
+              ButtonSegment(
+                value: _NutrientView.day,
+                label: Text(s.nutrientPanelDayLabel),
+              ),
+              ButtonSegment(
+                value: _NutrientView.week,
+                label: Text(s.nutrientPanelWeekLabel),
+              ),
+            ],
+            selected: <_NutrientView>{_view},
+            onSelectionChanged: (selection) {
+              final nextView = selection.first;
+              setState(() => _view = nextView);
+              if (nextView == _NutrientView.week) {
+                _ensureWeekIntakesLoaded();
+              }
+            },
+          ),
+        ],
       ),
-    );
+      const SizedBox(height: Dimens.spacing8),
+      if (groupedWidgets.isEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: Dimens.spacing4),
+          child: Text(
+            s.nutrientPanelAllHiddenLabel,
+            style: textTheme.bodySmall?.copyWith(color: palette.textMuted),
+          ),
+        )
+      else
+        ...groupedWidgets,
+    ];
   }
 
   void _showDataDisclaimer(BuildContext context, S s) {
@@ -1380,7 +1474,8 @@ class NutrientPanelKeys {
 class _PanelData {
   final UserEntity? user;
   final Map<String, bool> visibility;
-  final List<IntakeEntity> weekIntakes;
+  final int dayStartOffsetHours;
+  final int dayStartOffsetMinutes;
   final Map<String, MealNutrimentsEntity> fallbackByCode;
   final Map<String, MealNutrimentsEntity> fallbackByName;
   final Map<String, FoodLibraryItem> activeItemByCode;
@@ -1389,7 +1484,8 @@ class _PanelData {
   _PanelData({
     required this.user,
     required this.visibility,
-    required this.weekIntakes,
+    this.dayStartOffsetHours = 0,
+    this.dayStartOffsetMinutes = 0,
     this.fallbackByCode = const {},
     this.fallbackByName = const {},
     this.activeItemByCode = const {},

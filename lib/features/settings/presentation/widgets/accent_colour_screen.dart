@@ -10,7 +10,6 @@ import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/theme_mode_provider.dart';
-import 'package:opennutritracker/core/utils/wallpaper_provider.dart';
 import 'package:opennutritracker/features/settings/presentation/bloc/settings_bloc.dart';
 import 'package:opennutritracker/generated/l10n.dart';
 
@@ -75,31 +74,17 @@ class _AccentColourScreenState extends State<AccentColourScreen> {
     final palette = isDark ? AppPalette.dark : AppPalette.light;
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
-    final wp = context.watch<WallpaperProvider?>();
-    final hasWallpaper = wp != null && wp.hasWallpaper;
-
-    final appBarBg = hasWallpaper
-        ? (isDark ? const Color(0xFF151A1A) : Colors.white)
-            .withValues(alpha: isDark ? 0.72 : 0.80)
-        : null;
-    final appBarBorderColor = isDark
-        ? Colors.white.withValues(alpha: 0.12)
-        : Colors.white.withValues(alpha: 0.65);
 
     return Scaffold(
       appBar: AppBar(
         title: Text(S.of(context).settingsAccentColourTitle),
-        backgroundColor: appBarBg,
-        bottom: hasWallpaper
-            ? PreferredSize(
-                preferredSize: const Size.fromHeight(0.8),
-                child: Container(height: 0.8, color: appBarBorderColor),
-              )
-            : null,
         actions: [
-          TextButton(
-            onPressed: _selectDefaultBrand,
-            child: const Text('恢复默认'),
+          Padding(
+            padding: const EdgeInsets.only(right: Dimens.spacing8),
+            child: TextButton(
+              onPressed: _selectDefaultBrand,
+              child: const Text('恢复默认'),
+            ),
           ),
         ],
       ),
@@ -130,24 +115,24 @@ class _AccentColourScreenState extends State<AccentColourScreen> {
             children: [
               // 顶部实时配色效果预览卡
               AppCard(
-                borderRadius: 22,
-                padding: const EdgeInsets.all(16),
+                borderRadius: Dimens.radiusL,
+                padding: const EdgeInsets.all(Dimens.spacing16),
                 child: Row(
                   children: [
                     Container(
-                      width: 44,
-                      height: 44,
+                      width: 36,
+                      height: 36,
                       decoration: BoxDecoration(
                         color: accent,
-                        borderRadius: BorderRadius.circular(14),
+                        borderRadius: BorderRadius.circular(11),
                       ),
                       child: Icon(
                         Icons.palette_rounded,
                         color: scheme.onPrimary,
-                        size: 22,
+                        size: 19,
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: Dimens.spacing12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -173,11 +158,12 @@ class _AccentColourScreenState extends State<AccentColourScreen> {
                   ],
                 ),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: Dimens.spacing20),
 
               // 默认色与 Material You
               SectionGroup(
                 palette: palette,
+                borderRadius: Dimens.radiusL,
                 tiles: [
                   ListTile(
                     leading: _SwatchTile.iconChip(
@@ -189,13 +175,14 @@ class _AccentColourScreenState extends State<AccentColourScreen> {
                     title: Text(
                       '轻数默认青岚',
                       style: text.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                     subtitle: Text(
                       '官方调配的温润青岚品牌主色',
                       style: text.bodySmall?.copyWith(
                         color: palette.textMuted,
+                        fontSize: 12,
                       ),
                     ),
                     trailing: Icon(
@@ -217,13 +204,14 @@ class _AccentColourScreenState extends State<AccentColourScreen> {
                         title: Text(
                           S.of(context).settingsMaterialYouTitle,
                           style: text.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                         subtitle: Text(
                           S.of(context).settingsMaterialYouSubtitle,
                           style: text.bodySmall?.copyWith(
                             color: palette.textMuted,
+                            fontSize: 12,
                           ),
                         ),
                         trailing: Icon(
@@ -237,15 +225,15 @@ class _AccentColourScreenState extends State<AccentColourScreen> {
                     ),
                 ],
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: Dimens.spacing20),
 
               SectionHeader(
                 label: S.of(context).settingsAccentPresetsHeader,
                 palette: palette,
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: Dimens.spacing8),
               AppCard(
-                borderRadius: 22,
+                borderRadius: Dimens.radiusL,
                 padding: const EdgeInsets.all(Dimens.spacing16),
                 child: GridView.builder(
                   shrinkWrap: true,
@@ -294,9 +282,9 @@ class _AccentColourScreenState extends State<AccentColourScreen> {
                   },
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: Dimens.spacing20),
               AppCard(
-                borderRadius: 22,
+                borderRadius: Dimens.radiusL,
                 padding: const EdgeInsets.symmetric(vertical: Dimens.spacing4),
                 child: Semantics(
                   identifier: 'accent-custom-colour',
@@ -305,16 +293,20 @@ class _AccentColourScreenState extends State<AccentColourScreen> {
                     title: Text(
                       S.of(context).settingsAccentCustomColour,
                       style: text.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                     subtitle: Text(
                       S.of(context).settingsAccentCustomSubtitle,
                       style: text.bodySmall?.copyWith(
                         color: palette.textMuted,
+                        fontSize: 12,
                       ),
                     ),
-                    trailing: Icon(Icons.chevron_right_rounded, color: accent),
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      color: palette.textMuted,
+                    ),
                     onTap: () => _openCustomColourDialog(currentArgb),
                   ),
                 ),
@@ -347,13 +339,13 @@ class _AccentColourScreenState extends State<AccentColourScreen> {
 abstract final class _SwatchTile {
   static Widget iconChip(IconData icon, Color color) {
     return Container(
-      width: 40,
-      height: 40,
+      width: 36,
+      height: 36,
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: Dimens.borderRadiusS,
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(11),
       ),
-      child: Icon(icon, color: color, size: 22),
+      child: Icon(icon, color: color, size: 19),
     );
   }
 }
@@ -486,6 +478,7 @@ class _CustomColourDialogState extends State<_CustomColourDialog> {
         ),
         FilledButton(
           onPressed: _onConfirm,
+          style: FilledButton.styleFrom(minimumSize: const Size(88, 42)),
           child: Text(S.of(context).dialogOKLabel),
         ),
       ],

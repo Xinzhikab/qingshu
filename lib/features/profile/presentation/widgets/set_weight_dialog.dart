@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:opennutritracker/core/domain/entity/body_weight_unit_entity.dart';
+import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
+import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/calc/unit_calc.dart';
 import 'package:opennutritracker/generated/l10n.dart';
 
@@ -131,19 +133,17 @@ class _SetWeightDialogState extends State<SetWeightDialog> {
         '${_selectedDate.year}年${_selectedDate.month}月${_selectedDate.day}日';
 
     return Dialog(
-      backgroundColor: isDark ? const Color(0xFF1A201F) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(28),
-        side: BorderSide(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.10)
-              : palette.border,
-          width: 0.8,
-        ),
+      insetPadding: const EdgeInsets.symmetric(
+        horizontal: Dimens.spacing24,
+        vertical: Dimens.spacing24,
       ),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+        padding: const EdgeInsets.fromLTRB(
+          Dimens.spacing20,
+          Dimens.spacing20,
+          Dimens.spacing20,
+          Dimens.spacing20,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -151,61 +151,59 @@ class _SetWeightDialogState extends State<SetWeightDialog> {
             Row(
               children: [
                 Container(
-                  width: 40,
-                  height: 40,
+                  width: 36,
+                  height: 36,
                   decoration: BoxDecoration(
-                    color: scheme.primary.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(13),
+                    color: scheme.primary.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(11),
                   ),
                   child: Icon(
                     Icons.monitor_weight_rounded,
                     color: scheme.primary,
-                    size: 21,
+                    size: 19,
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: Dimens.spacing12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         '记录体重',
-                        style: text.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+                        style: text.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
                       Text(
                         '支持直输数字、拖动滑块或按键微调',
-                        style: text.labelSmall?.copyWith(color: palette.textMuted),
+                        style: text.labelSmall?.copyWith(
+                          color: palette.textMuted,
+                        ),
                       ),
                     ],
                   ),
                 ),
                 IconButton(
                   onPressed: () => Navigator.of(context).pop(),
-                  icon: Icon(Icons.close_rounded, size: 20, color: palette.textMuted),
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 20,
+                    color: palette.textMuted,
+                  ),
                   visualDensity: VisualDensity.compact,
                 ),
               ],
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: Dimens.spacing16),
 
             // 核心数字显示与直输卡
-            Container(
+            AppCard(
+              color: scheme.surfaceContainer,
+              borderRadius: Dimens.radiusM,
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    scheme.primary.withValues(alpha: isDark ? 0.16 : 0.10),
-                    palette.surfaceMuted,
-                  ],
-                ),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: scheme.primary.withValues(alpha: 0.30),
-                  width: 1.0,
-                ),
+              padding: const EdgeInsets.symmetric(
+                horizontal: Dimens.spacing16,
+                vertical: Dimens.spacing16,
               ),
               child: Column(
                 children: [
@@ -220,10 +218,12 @@ class _SetWeightDialogState extends State<SetWeightDialog> {
                           controller: _ctrl,
                           textAlign: TextAlign.center,
                           keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true),
+                            decimal: true,
+                          ),
                           inputFormatters: [
                             FilteringTextInputFormatter.allow(
-                                RegExp(r'^\d*\.?\d{0,1}')),
+                              RegExp(r'^\d*\.?\d{0,1}'),
+                            ),
                           ],
                           onChanged: (v) {
                             final p = double.tryParse(v);
@@ -238,14 +238,22 @@ class _SetWeightDialogState extends State<SetWeightDialog> {
                             color: scheme.primary,
                             fontWeight: FontWeight.w800,
                           ),
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
+                            filled: false,
                             border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: UnderlineInputBorder(
+                              borderSide: BorderSide(
+                                color: scheme.primary,
+                                width: 1.6,
+                              ),
+                            ),
                             isDense: true,
                             contentPadding: EdgeInsets.zero,
                           ),
                         ),
                       ),
-                      const SizedBox(width: 4),
+                      const SizedBox(width: Dimens.spacing4),
                       Text(
                         _unitStr,
                         style: text.titleMedium?.copyWith(
@@ -255,7 +263,7 @@ class _SetWeightDialogState extends State<SetWeightDialog> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: Dimens.spacing8),
                   SliderTheme(
                     data: SliderTheme.of(context).copyWith(
                       trackHeight: 4,
@@ -274,7 +282,7 @@ class _SetWeightDialogState extends State<SetWeightDialog> {
                 ],
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: Dimens.spacing12),
 
             // 4 枚快捷微调胶囊
             Row(
@@ -283,27 +291,18 @@ class _SetWeightDialogState extends State<SetWeightDialog> {
                 final isPlus = d > 0;
                 return Expanded(
                   child: Padding(
-                    padding: EdgeInsets.only(right: i < _deltas.length - 1 ? 8 : 0),
-                    child: Material(
-                      color: isPlus
-                          ? scheme.primary.withValues(alpha: 0.14)
-                          : palette.surfaceMuted,
-                      borderRadius: BorderRadius.circular(13),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(13),
-                        onTap: () => _stepBy(d),
-                        child: Container(
-                          height: 40,
-                          alignment: Alignment.center,
-                          child: Text(
-                            isPlus ? '+$d' : '$d',
-                            style: text.labelLarge?.copyWith(
-                              color: isPlus ? scheme.primary : palette.textStrong,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
+                    padding: EdgeInsets.only(
+                      right: i < _deltas.length - 1 ? Dimens.spacing8 : 0,
+                    ),
+                    child: OutlinedButton(
+                      onPressed: () => _stepBy(d),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor:
+                            isPlus ? scheme.primary : palette.textStrong,
+                        minimumSize: const Size(0, 40),
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
                       ),
+                      child: Text(isPlus ? '+$d' : '$d'),
                     ),
                   ),
                 );
@@ -311,57 +310,56 @@ class _SetWeightDialogState extends State<SetWeightDialog> {
             ),
 
             if (widget.allowDateSelection) ...[
-              const SizedBox(height: 12),
-              InkWell(
-                borderRadius: BorderRadius.circular(14),
+              const SizedBox(height: Dimens.spacing12),
+              AppCard(
+                color: scheme.surfaceContainer,
+                borderRadius: Dimens.radiusS,
                 onTap: _pickDate,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                  decoration: BoxDecoration(
-                    color: palette.surfaceMuted,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.calendar_today_rounded,
-                          size: 16, color: palette.textMuted),
-                      const SizedBox(width: 8),
-                      Text('记录日期',
-                          style: text.labelMedium
-                              ?.copyWith(color: palette.textMuted)),
-                      const Spacer(),
-                      Text(
-                        dateStr,
-                        style: text.labelLarge?.copyWith(
-                          color: scheme.primary,
-                          fontWeight: FontWeight.w700,
-                        ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 11,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.calendar_today_rounded,
+                      size: 16,
+                      color: palette.textMuted,
+                    ),
+                    const SizedBox(width: Dimens.spacing8),
+                    Text(
+                      '记录日期',
+                      style: text.labelMedium?.copyWith(
+                        color: palette.textMuted,
                       ),
-                      const SizedBox(width: 2),
-                      Icon(Icons.chevron_right_rounded,
-                          size: 18, color: palette.textMuted),
-                    ],
-                  ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      dateStr,
+                      style: text.labelLarge?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: palette.textMuted,
+                    ),
+                  ],
                 ),
               ),
             ],
-            const SizedBox(height: 16),
+            const SizedBox(height: Dimens.spacing16),
 
-            // 底部全宽保存按钮
+            // 底部全宽保存胶囊按钮
             SizedBox(
               width: double.infinity,
-              height: 48,
               child: FilledButton(
                 onPressed: _confirm,
-                style: FilledButton.styleFrom(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
                 child: Text(
                   '${S.of(context).dialogOKLabel} · ${_displayValue.toStringAsFixed(1)} $_unitStr',
-                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
                 ),
               ),
             ),

@@ -195,12 +195,13 @@ class _DayInfoWidgetState extends State<DayInfoWidget> {
         ? '${widget.selectedDay.month}月${widget.selectedDay.day}日 · 周${weekdayNames[widget.selectedDay.weekday - 1]}'
         : DateFormat.yMMMMEEEEd().format(widget.selectedDay);
 
+    final allIntakes = _allIntakes;
     final totalProteins =
-        _allIntakes.fold(0.0, (sum, i) => sum + i.totalProteinsGram);
+        allIntakes.fold(0.0, (sum, i) => sum + i.totalProteinsGram);
     final totalCarbs =
-        _allIntakes.fold(0.0, (sum, i) => sum + i.totalCarbsGram);
+        allIntakes.fold(0.0, (sum, i) => sum + i.totalCarbsGram);
     final totalFats =
-        _allIntakes.fold(0.0, (sum, i) => sum + i.totalFatsGram);
+        allIntakes.fold(0.0, (sum, i) => sum + i.totalFatsGram);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -275,9 +276,9 @@ class _DayInfoWidgetState extends State<DayInfoWidget> {
             // user's per-nutrient targets from Settings → Nutrient goals
             // when they've configured any (#173). No-op when there's
             // nothing logged for the current day yet.
-            if (_allIntakes.isNotEmpty)
+            if (allIntakes.isNotEmpty)
               DailyNutrientPanel(
-                intakes: _allIntakes,
+                intakes: allIntakes,
                 selectedDay: widget.selectedDay,
                 trackedDay: widget.trackedDayEntity,
               ),
