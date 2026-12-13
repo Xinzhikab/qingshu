@@ -175,7 +175,7 @@ void main() {
     );
   });
 
-  group('a photo may count, never measure', () {
+  group('photo counts and bounded weight or volume estimates', () {
     test('a bare count survives', () async {
       final client = FakeClient(
         body: toolReply([
@@ -190,7 +190,7 @@ void main() {
       expect(result.items.single.unit, isNull);
     });
 
-    test('a measured amount loses both its unit and its number', () async {
+    test('a gram estimate keeps its unit so it cannot become a count', () async {
       final client = FakeClient(
         body: toolReply([
           {'query': 'rice', 'quantity': 200, 'unit': 'g'},
@@ -203,11 +203,11 @@ void main() {
       // bulk-add bloc turns a bare count into servings. Estimating 200 g of
       // rice and logging 200 servings is the worse of the two failures.
       expect(result.items.single.query, 'rice');
-      expect(result.items.single.quantity, isNull);
-      expect(result.items.single.unit, isNull);
+      expect(result.items.single.quantity, 200);
+      expect(result.items.single.unit, 'g');
     });
 
-    test('a measured volume is dropped the same way', () async {
+    test('a volume estimate retains millilitres', () async {
       final client = FakeClient(
         body: toolReply([
           {'query': 'orange juice', 'quantity': 250, 'unit': 'ml'},
@@ -216,8 +216,8 @@ void main() {
 
       final result = await interpreterWith(client).interpret(_photo);
 
-      expect(result.items.single.quantity, isNull);
-      expect(result.items.single.unit, isNull);
+      expect(result.items.single.quantity, 250);
+      expect(result.items.single.unit, 'ml');
     });
 
     test(
@@ -234,7 +234,8 @@ void main() {
         final result = await interpreterWith(client).interpret(_photo);
 
         expect(result.items.map((i) => i.query), ['egg', 'rice', 'toast']);
-        expect(result.items.map((i) => i.quantity), [2, null, 1]);
+        expect(result.items.map((i) => i.quantity), [2, 150, 1]);
+        expect(result.items.map((i) => i.unit), [null, 'g', null]);
       },
     );
 
@@ -346,7 +347,7 @@ void main() {
       expect(item.portion, isNull);
     });
 
-    test('a unit takes the size down with the number too', () async {
+    test('a gram estimate drops a conflicting size', () async {
       final item = await readOne({
         'query': 'rice',
         'quantity': 200,
@@ -354,8 +355,8 @@ void main() {
         'portion': 'large',
       });
 
-      expect(item.quantity, isNull);
-      expect(item.unit, isNull);
+      expect(item.quantity, 200);
+      expect(item.unit, 'g');
       expect(item.portion, isNull);
     });
 

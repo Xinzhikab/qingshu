@@ -62,7 +62,9 @@ class HealthFullSyncResult {
     if (weightsExported > 0) parts.add('写入体重 $weightsExported 条');
     if (hydrationExportedDays > 0) parts.add('写入饮水 $hydrationExportedDays 天');
     if (failures.isNotEmpty) parts.add('同步失败：${failures.join('、')}');
-    if (permissionStatus.totalCount > 0 && !permissionStatus.allGranted) parts.add(permissionStatus.anyGranted ? '部分授权，请检查缺失权限' : '未授权');
+    if (permissionStatus.totalCount > 0 && !permissionStatus.allGranted) {
+      parts.add(permissionStatus.anyGranted ? '部分授权，请检查缺失权限' : '未授权');
+    }
     return parts.isEmpty ? '暂无新数据' : parts.join(' · ');
   }
 }
@@ -104,7 +106,8 @@ class HealthFullSyncService {
     this._addWaterIntakeUsecase, {
     HealthConnectWorkoutReader? reader,
     bool? android,
-  }) : _android = android ?? Platform.isAndroid, _reader = reader ?? HealthConnectWorkoutReader();
+  }) : _android = android ?? Platform.isAndroid,
+       _reader = reader ?? HealthConnectWorkoutReader();
 
   Future<HealthPermissionStatus> getPermissionStatus() async {
     if (!_android) return HealthPermissionStatus.empty;
@@ -125,6 +128,7 @@ class HealthFullSyncService {
     if (!_android) return HealthTodaySnapshot.empty;
     try {
       final config = await _configRepository.getConfig();
+      if (!config.healthImportEnabled) return HealthTodaySnapshot.empty;
       final now = DateTime.now();
       final offsetMinutes = config.dayStartOffsetTotalMinutes;
       final today = DayBoundaryCalc.logicalDayOfMinutes(now, offsetMinutes);
@@ -134,7 +138,12 @@ class HealthFullSyncService {
         today.day,
       ).add(Duration(minutes: offsetMinutes));
       final prefs = await HealthSyncPreferences.load();
-      if (!prefs.readWeight && !prefs.readSteps && !prefs.readActiveCalories && !prefs.readHydration) return HealthTodaySnapshot.empty;
+      if (!prefs.readWeight &&
+          !prefs.readSteps &&
+          !prefs.readActiveCalories &&
+          !prefs.readHydration) {
+        return HealthTodaySnapshot.empty;
+      }
       return await _reader.readTodaySnapshot(from: from, to: now, prefs: prefs);
     } catch (e) {
       _log.warning('Failed to read today Health Connect snapshot: $e');
@@ -148,7 +157,8 @@ class HealthFullSyncService {
       final config = await _configRepository.getConfig();
       if (!config.healthImportEnabled) return const HealthFullSyncResult();
       final last = _lastBackgroundSyncAt;
-      if (last != null && DateTime.now().difference(last) < _backgroundDebounce) {
+      if (last != null &&
+          DateTime.now().difference(last) < _backgroundDebounce) {
         return const HealthFullSyncResult();
       }
       final result = await syncNow();
@@ -173,6 +183,7 @@ class HealthFullSyncService {
 
   Future<HealthFullSyncResult> _doSync() async {
     final config = await _configRepository.getConfig();
+    if (!config.healthImportEnabled) return const HealthFullSyncResult();
     final prefs = await HealthSyncPreferences.load();
     final now = DateTime.now();
     final offsetMinutes = config.dayStartOffsetTotalMinutes;
@@ -180,7 +191,10 @@ class HealthFullSyncService {
     final failures = <String>{};
     final permStatus = await getPermissionStatus();
     if (_android && permStatus.totalCount == 0) {
-      return const HealthFullSyncResult(failures: {'权限查询'}, snapshot: HealthTodaySnapshot(failed: true));
+      return const HealthFullSyncResult(
+        failures: {'权限查询'},
+        snapshot: HealthTodaySnapshot(failed: true),
+      );
     }
     var activitiesSynced = 0;
     var weightsImported = 0;
@@ -192,7 +206,9 @@ class HealthFullSyncService {
 
     // 1. Activities & daily active calories (Read)
     if ((prefs.readActiveCalories || prefs.readWorkouts) &&
-        (!_android || permStatus.has('READ_ACTIVE_CALORIES_BURNED') || permStatus.has('READ_TOTAL_CALORIES_BURNED'))) {
+        (!_android ||
+            permStatus.has('READ_ACTIVE_CALORIES_BURNED') ||
+            permStatus.has('READ_TOTAL_CALORIES_BURNED'))) {
       try {
         activitiesSynced = await _importWorkoutsUsecase.importNow();
       } catch (e) {
@@ -242,7 +258,9 @@ class HealthFullSyncService {
       }
 
       // 5. Manual Exercises (Write)
-      if (prefs.writeExercise && (permStatus.has('WRITE_EXERCISE') || permStatus.has('WRITE_ACTIVE_CALORIES_BURNED'))) {
+      if (prefs.writeExercise &&
+          (permStatus.has('WRITE_EXERCISE') ||
+              permStatus.has('WRITE_ACTIVE_CALORIES_BURNED'))) {
         try {
           exercisesExported = await _exportManualExercises(now);
         } catch (e) {
@@ -276,7 +294,7 @@ class HealthFullSyncService {
     }
 
     final snapshot = await readTodaySnapshot();
-    if(snapshot.failed) failures.add("看板读取");
+    if (snapshot.failed) failures.add("看板读取");
     return HealthFullSyncResult(
       failures: failures,
       activitiesSynced: activitiesSynced,
@@ -416,7 +434,8 @@ class HealthFullSyncService {
       final durationMin = dbo.duration > 0 ? dbo.duration : 10.0;
       final start = dbo.date;
       final end = start.add(Duration(seconds: (durationMin * 60).round()));
-      final title = dbo.physicalActivityDBO.specificActivity.isNotEmpty &&
+      final title =
+          dbo.physicalActivityDBO.specificActivity.isNotEmpty &&
               dbo.physicalActivityDBO.specificActivity != 'custom'
           ? dbo.physicalActivityDBO.specificActivity
           : '轻数运动记录';
@@ -441,10 +460,20 @@ class HealthFullSyncService {
       if (e.note == _hcWeightNote) continue;
       if (e.weightKg <= 0) continue;
       final day = e.filedDay ?? e.date;
-      if (day.isBefore(DateTime(cutoff.year, cutoff.month, cutoff.day))) continue;
+      if (day.isBefore(DateTime(cutoff.year, cutoff.month, cutoff.day))) {
+        continue;
+      }
       final dayKey = _dayKey(day);
-      final reading = _dayKey(e.date) == dayKey ? e.date :
-          DateTime(day.year, day.month, day.day, e.date.hour, e.date.minute, e.date.second);
+      final reading = _dayKey(e.date) == dayKey
+          ? e.date
+          : DateTime(
+              day.year,
+              day.month,
+              day.day,
+              e.date.hour,
+              e.date.minute,
+              e.date.second,
+            );
       if (reading.isAfter(now)) continue;
       items.add(<String, dynamic>{
         'clientRecordId': 'qingshu_weight_$dayKey',

@@ -49,7 +49,11 @@ Rules:
 - Chinese examples (omit unit): 半碗米饭 -> 米饭, 0.5, portion bowl;
   一杯无糖豆浆 -> 无糖豆浆, 1, portion cup; 两个鸡蛋 -> 鸡蛋, 2;
   三分之一盒牛奶 -> 牛奶, 0.333333, portion box. Never invent pack sizes.
-- Never convert a quantity between units. Report the number as written.
+- Chinese examples: 半包调料 -> 调料, quantity 0.5, portion bag.
+  藤椒味荞麦面 keeps 藤椒 in query for matching the flavour.
+  半斤西瓜 -> 西瓜, quantity 0.5, unit 斤; 一两面条 -> 面条, quantity 1, unit 两.
+  不要料包 and 双倍料 are preparation preferences, never separate food entries.
+- Never invent nutrient values. Never convert a quantity between units. Report the number as written.
 - If nothing in the input is food, return an empty list.''';
 
   @override

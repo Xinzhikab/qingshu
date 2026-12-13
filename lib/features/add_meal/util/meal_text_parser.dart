@@ -1,4 +1,5 @@
 import 'package:opennutritracker/core/utils/food_name_validator.dart';
+import 'chinese_meal_text.dart';
 
 /// Upper bound for a parsed quantity, matching the manual-entry check in
 /// meal_detail_bottom_sheet.dart.
@@ -337,7 +338,7 @@ List<String> _segment(String input) => input
 /// matching any run of letters) is what lets
 /// the regex engine backtrack to the no-unit reading when the word after
 /// the number simply belongs to the food name — see [_leadingQuantity].
-const _unitSymbol = r'(?:kg|lb|ml|oz|g|l|毫升|千克|克|升)';
+const _unitSymbol = r'(?:kg|lb|ml|oz|g|l|毫升|千克|克|升|斤|两)';
 
 /// Scripts that do not put spaces between words. A number and the food it
 /// counts sit flush against each other in all of them, so the whitespace
@@ -406,6 +407,7 @@ class _Extracted {
 /// number, more often a product code than anything else) is left whole for
 /// the search rather than silently losing the `100xyz`.
 _Extracted _extractQuantityAndUnit(String segment) {
+  segment = normalizeChineseAmounts(segment);
   final leading = _leadingQuantity.firstMatch(segment);
   if (leading != null) {
     return _Extracted(
@@ -434,6 +436,10 @@ _Extracted _extractQuantityAndUnit(String segment) {
 /// value ever reaches that code, is what avoids the silent 1000x error.
 (double, String) _normalizeUnitAndQuantity(double quantity, String unit) {
   switch (unit) {
+    case '斤':
+      return (quantity * 500, 'g');
+    case '两':
+      return (quantity * 50, 'g');
     case 'kg':
     case '千克':
       return (quantity * 1000, 'g');
@@ -502,7 +508,20 @@ MealTextParseResult parseMealText(String input) {
   for (final segment in segments) {
     itemNum++;
     final extracted = _extractQuantityAndUnit(segment);
-    final query = extracted.query.trim();
+    var query = extracted.query.trim();
+    String? portion;
+    if (extracted.unit == null && extracted.quantity != null) {
+      for (final entry in chinesePortions.entries) {
+        for (final word in entry.value) {
+          if (query.startsWith(word)) {
+            portion = entry.key;
+            query = query.substring(word.length);
+            break;
+          }
+        }
+        if (portion != null) break;
+      }
+    }
 
     if (!FoodNameValidator.isValid(query)) {
       errors.add(InvalidFoodNameError(itemNum));
@@ -536,7 +555,14 @@ MealTextParseResult parseMealText(String input) {
       'parseMealText emitted unrecognized unit "$unit"',
     );
 
-    items.add(ParsedMealItem(query: query, quantity: quantity, unit: unit));
+    items.add(
+      ParsedMealItem(
+        query: query,
+        quantity: quantity,
+        unit: unit,
+        portion: portion,
+      ),
+    );
   }
 
   return MealTextParseResult(items: items, errors: errors);

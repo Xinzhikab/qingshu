@@ -172,15 +172,26 @@ class PendingMealPhotoStore {
         record['saved'] = done;
         await box.put(id, jsonEncode(record));
       }
-      if (complete) await remove(id);
+      if (complete) await _remove(id);
     } finally {
       _saving.remove(id);
     }
   }
 
   static Future<void> remove(String id) async {
+    if (!_saving.add(id)) return;
+    try {
+      await _remove(id);
+    } finally {
+      _saving.remove(id);
+    }
+  }
+
+  static Future<void> _remove(String id) async {
     final box = await _openBox();
     final raw = box.get(id);
+    await box.delete(id);
+    revision.value++;
     if (raw != null) {
       try {
         final rec =
@@ -191,7 +202,5 @@ class PendingMealPhotoStore {
         }
       } catch (_) {}
     }
-    await box.delete(id);
-    revision.value++;
   }
 }

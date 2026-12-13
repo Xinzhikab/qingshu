@@ -12,29 +12,8 @@ import 'package:opennutritracker/features/add_meal/util/meal_text_parser.dart';
 /// macro fields — with the text path, and with every provider. What differs
 /// is the prompt, and one extra rule this class enforces in code.
 ///
-/// **A photograph may produce a count, never a measurement.** The text path
-/// can return `100 g` because the user typed it. Nothing in a photo is
-/// stated: a gram figure read off a picture of a plate is estimation
-/// wearing the costume of a measurement, and it arrives looking exactly as
-/// confident as a number the user typed. Counting discrete items is a
-/// different act — two eggs are two eggs, and the user can see whether the
-/// count is right. So the prompt asks for counts only and [_countsOnly]
-/// discards anything that came back with a unit, which is the tell that the
-/// model measured instead of counted.
-///
-/// **A photograph may size a counted thing, never name a container.** The
-/// `portion` key the text path carries — `slice`, `cup`, `handful` — is a
-/// measurement in a word's clothing when it comes from a picture: on every
-/// uncountable food the app can see, the default row already *is* the cup,
-/// so the only thing `cup` could add is a count of cups, which is the
-/// measuring above. A size is different: `large` on `2 eggs` describes the
-/// things that were counted, and the grams still come from the food's own
-/// `1 large` row. So [_sizesOnly] keeps `small`, `medium` and `large` on a
-/// counted item and drops every other word. #1156.
-///
-/// Both rules live here rather than in either client because they are
-/// properties of reading photographs, not of a provider. A provider added
-/// later inherits them without being asked to.
+/// Keep edible weight and volume estimates paired with their units. Only
+/// discrete counts can carry a size for matching a database portion.
 class ModelMealPhotoInterpreter implements MealPhotoInterpreter {
   final MealItemsApi _api;
 
@@ -127,7 +106,7 @@ Rules:
 
   /// Keeps `portion` only as a size of one counted thing; drops it otherwise.
   ///
-  /// Runs after [_countsOnly], so an item that lost its number has already
+  /// Runs after [_sanitizePhotoAmounts], so an item that lost its number has already
   /// lost its word with it — a size is the size of a counted thing, and a
   /// model that sized what it could not count has slipped. What is left to
   /// decide is the word itself: trimmed and lower-cased, it survives only as

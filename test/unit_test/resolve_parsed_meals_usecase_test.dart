@@ -195,7 +195,7 @@ void main() {
     expect(resolved.single.selected!.name, 'Egg');
   });
 
-  test('own content is selected over a better-scoring remote result', () async {
+  test('a stronger generic match beats a weak custom meal', () async {
     final search = _FakeSearch(
       off: {
         'eggs': [meal('Egg')],
@@ -209,7 +209,8 @@ void main() {
       search,
     ).resolve([item('eggs')]);
 
-    expect(resolved.single.selected!.source, MealSourceEntity.custom);
+    expect(resolved.single.selected!.source, MealSourceEntity.off);
+    expect(resolved.single.candidates.last.source, MealSourceEntity.custom);
   });
 
   test('one source throwing still yields results from the other', () async {

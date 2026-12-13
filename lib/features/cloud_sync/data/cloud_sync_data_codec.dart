@@ -140,7 +140,7 @@ class _BaselineEntry {
   );
 }
 
-/// 全量本地数据的采集、增量 Diff、多设备 LWW 合并写入，以及全量 ZIP 快照打包/还原。
+/// 全量本地数据的采集、增量 Diff、多设备三方合并写入，以及全量 ZIP 快照打包/还原。
 ///
 /// 覆盖全部 13 类数据：
 /// 1. 饮食记录 (`intake`)
@@ -904,8 +904,13 @@ class CloudSyncDataCodec {
         }
       }
 
-      // 应用 meta 单例配置
-      for (final rec in metaRecords) {
+      // 收藏写入成功后会更新内存缓存。最后写它，避免后续失败只回滚磁盘。
+      final orderedMeta = metaRecords
+          .where((row) => row.recordId != 'food_favorites')
+          .followedBy(
+            metaRecords.where((row) => row.recordId == 'food_favorites'),
+          );
+      for (final rec in orderedMeta) {
         final decoded = jsonDecode(rec.payloadJson);
         if (decoded is! Map<String, dynamic>) continue;
         switch (rec.recordId) {

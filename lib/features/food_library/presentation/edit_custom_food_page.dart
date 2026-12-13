@@ -8,9 +8,11 @@ import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/utils/id_generator.dart';
 import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
+import 'package:opennutritracker/features/food_library/data/food_addon_option.dart';
 import 'package:opennutritracker/features/food_library/data/food_meal_slot_store.dart';
 import 'package:opennutritracker/features/food_library/data/food_photo_store.dart';
 import 'package:opennutritracker/features/food_library/data/nutrition_label_ai_service.dart';
+import 'package:opennutritracker/features/food_library/presentation/widgets/edit_food_addon_sheet.dart';
 import 'package:opennutritracker/features/food_library/presentation/widgets/food_cover_avatar.dart';
 import 'package:opennutritracker/features/supplies/data/supplies_repository.dart';
 
@@ -82,6 +84,7 @@ class _EditCustomFoodPageState extends State<EditCustomFoodPage> {
   bool _savedSuccessfully = false;
   int _photoRevision = 0;
   final List<FoodServingOption> _servings = [];
+  final List<FoodAddonOption> _addons = [];
   final Map<String, String> _micronutrients = {};
   double _microBaseGrams = 100.0;
   String? _bannerText;
@@ -157,6 +160,7 @@ class _EditCustomFoodPageState extends State<EditCustomFoodPage> {
 
     if (e != null) {
       _servings.addAll(e.servings);
+      _addons.addAll(e.addons);
       _micronutrients.addAll(e.micronutrients);
       _microBaseGrams = e.effectiveMicroBaseGrams;
       if (e.fiber100 != null ||
@@ -416,6 +420,74 @@ class _EditCustomFoodPageState extends State<EditCustomFoodPage> {
         }
       });
     }
+  }
+
+  FoodLibraryItem _draftBaseItemForAddon() {
+    final scale = _inputByServing
+        ? (100.0 / (_parse(_servingSizeForInputCtrl).clamp(0.1, 10000.0)))
+        : 1.0;
+    final p100 = _parse(_proteinCtrl) * scale;
+    final c100 = _parse(_carbsCtrl) * scale;
+    final f100 = _parse(_fatCtrl) * scale;
+    var rawE = _parse(_energyCtrl);
+    if (_energyInKj && rawE > 0) rawE = rawE / 4.184;
+    var k100 = rawE * scale;
+    if (k100 <= 0 && (p100 > 0 || c100 > 0 || f100 > 0)) {
+      k100 = (p100 * 4 + c100 * 4 + f100 * 9).roundToDouble();
+    }
+    final fiberOpt = _parseOpt(_fiberCtrl);
+    final sugarsOpt = _parseOpt(_sugarsCtrl);
+    final satFatOpt = _parseOpt(_satFatCtrl);
+    final sodiumOpt = _parseOpt(_sodiumCtrl);
+    return FoodLibraryItem(
+      id: widget.editing?.id ?? 'draft_base',
+      name: _nameCtrl.text.trim().isNotEmpty ? _nameCtrl.text.trim() : '基底食物',
+      category: _category,
+      baseUnit: _baseUnit,
+      kcal100: k100,
+      protein100: p100,
+      carbs100: c100,
+      fat100: f100,
+      fiber100: fiberOpt != null ? fiberOpt * scale : null,
+      sugars100: sugarsOpt != null ? sugarsOpt * scale : null,
+      saturatedFat100: satFatOpt != null ? satFatOpt * scale : null,
+      sodiumMg100: sodiumOpt != null ? sodiumOpt * scale : null,
+    );
+  }
+
+  double _defaultBaseGramsForAddon() {
+    if (_inputByServing) {
+      final sg = _parse(_servingSizeForInputCtrl);
+      if (sg > 0) return sg;
+    }
+    if (_servings.isNotEmpty && _servings.first.grams > 0) {
+      return _servings.first.grams;
+    }
+    return 100.0;
+  }
+
+  Future<void> _openAddonEditor({int? editIndex}) async {
+    HapticFeedback.lightImpact();
+    final editing = editIndex != null ? _addons[editIndex] : null;
+    final result = await showModalBottomSheet<FoodAddonOption>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (_) => EditFoodAddonSheet(
+        baseItem: _draftBaseItemForAddon(),
+        defaultBaseGrams: _defaultBaseGramsForAddon(),
+        editing: editing,
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      if (editIndex != null) {
+        _addons[editIndex] = result;
+      } else {
+        _addons.add(result);
+      }
+    });
   }
 
   Future<void> _addMicroDialog({String? initialName, String? initialDose}) async {
@@ -795,6 +867,7 @@ class _EditCustomFoodPageState extends State<EditCustomFoodPage> {
       sodiumMg100:
           sodiumOpt != null ? double.parse((sodiumOpt * scale).toStringAsFixed(1)) : null,
       servings: finalServings,
+      addons: List<FoodAddonOption>.from(_addons),
       micronutrients: {
         for (final entry in _micronutrients.entries)
           entry.key: MicroDoseParser.normalize(entry.value),
@@ -1385,6 +1458,106 @@ class _EditCustomFoodPageState extends State<EditCustomFoodPage> {
                           ),
                           onDeleted: () => setState(() => _servings.removeAt(i)),
                         ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // 3.2 口味 / 调料包（可选）
+          AppCard(
+            borderRadius: 20,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '口味 / 调料包（可选）',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.titleSmall,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Semantics(
+                      identifier: 'food-library-add-addon',
+                      child: TextButton.icon(
+                        onPressed: () => _openAddonEditor(),
+                        icon: const Icon(Icons.add_rounded, size: 16),
+                        label: const Text('添加口味'),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_addons.isEmpty)
+                  Text(
+                    '基底相同、料包不同（如泡面/荞麦面/鸡胸肉）可挂载多款口味，记餐时勾选自动合算热量与钠',
+                    style: text.bodySmall?.copyWith(color: palette.textMuted),
+                  )
+                else
+                  Column(
+                    children: [
+                      for (int i = 0; i < _addons.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 6),
+                        Material(
+                          color: palette.surfaceMuted,
+                          borderRadius: BorderRadius.circular(12),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () => _openAddonEditor(editIndex: i),
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          _addons[i].name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: text.labelLarge?.copyWith(
+                                            color: palette.textStrong,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '${_addons[i].grams > 0 ? '${_fmtNum(_addons[i].grams)}$_baseUnit · ' : ''}'
+                                          '${_addons[i].kcal.round()}千卡 · 蛋${_fmtNum(_addons[i].protein)} 碳${_fmtNum(_addons[i].carbs)} 脂${_fmtNum(_addons[i].fat)}'
+                                          '${_addons[i].sodiumMg != null ? ' · 钠${_addons[i].sodiumMg!.round()}mg' : ''}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: text.labelSmall?.copyWith(
+                                            color: palette.textMuted,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: '删除口味',
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () =>
+                                        setState(() => _addons.removeAt(i)),
+                                    icon: Icon(
+                                      Icons.close_rounded,
+                                      size: 17,
+                                      color: palette.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
               ],

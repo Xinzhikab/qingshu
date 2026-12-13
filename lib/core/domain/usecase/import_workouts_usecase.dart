@@ -277,10 +277,16 @@ class ImportWorkoutsUsecase {
             continue;
           }
           await _userActivityRepository.updateUserActivity(
-            row.id, row.duration, 0, userKcal: 0,
+            row.id,
+            row.duration,
+            0,
+            userKcal: 0,
             sourceReportedKcal: row.sourceReportedKcal ?? row.burnedKcal,
           );
-          await _logUserActivityUsecase.adjustDayGoals(logicalDay, -row.burnedKcal);
+          await _logUserActivityUsecase.adjustDayGoals(
+            logicalDay,
+            -row.burnedKcal,
+          );
           reconciled = true;
         }
         if (existing == null) {

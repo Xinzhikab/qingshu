@@ -52,6 +52,42 @@ class SearchProductsUseCase {
     this._getConfigUsecase,
   );
 
+  /// Local-only search without repository or detail requests.
+  Future<SearchProductsResult> searchLocalFoods(String query) async {
+    final cn = await CnFoodDataSource.instance.search(query);
+    final customs = await CnFoodDataSource.instance.getCustomFoods();
+    final variantMatches = customs
+        .where((food) {
+          final base = food.name.replaceAll(RegExp('基底|原味'), '').trim();
+          return food.name.toLowerCase().contains(query.trim().toLowerCase()) ||
+              (food.addons.isNotEmpty &&
+                  base.isNotEmpty &&
+                  query.contains(base));
+        })
+        .map((food) => food.toMealEntity())
+        .toList();
+    try {
+      final results = await Future.wait([
+        searchOFFProductsByString(query, skipRemote: true),
+        searchFDCFoodByString(query, skipRemote: true),
+      ]);
+      return SearchProductsResult(
+        meals: _deduplicateMeals([
+          ...cn,
+          ...variantMatches,
+          ...results[0].meals,
+          ...results[1].meals,
+        ]),
+        remoteSourceEmpty: false,
+      );
+    } catch (_) {
+      return SearchProductsResult(
+        meals: [...cn, ...variantMatches],
+        remoteSourceEmpty: false,
+      );
+    }
+  }
+
   /// [skipRemote] limits the search to local matches (custom meals, recipes,
   /// recent intake, cached results) and does not touch the network — used for
   /// short as-you-type queries.
@@ -60,8 +96,12 @@ class SearchProductsUseCase {
     bool skipRemote = false,
   }) async {
     if (skipRemote) {
-      return _buildResult(searchString, const [],
-          remoteSkipped: true, cacheSource: MealSourceEntity.off);
+      return _buildResult(
+        searchString,
+        const [],
+        remoteSkipped: true,
+        cacheSource: MealSourceEntity.off,
+      );
     }
     final remote = await _safeRemoteCall(
       'OFF',
@@ -73,8 +113,12 @@ class SearchProductsUseCase {
     // get their timestamp refreshed and stay until 90 days after the
     // last selection.
     await _cacheRemoteResults(remote.meals);
-    return _buildResult(searchString, remote.meals,
-        remoteFailed: remote.failed, cacheSource: MealSourceEntity.off);
+    return _buildResult(
+      searchString,
+      remote.meals,
+      remoteFailed: remote.failed,
+      cacheSource: MealSourceEntity.off,
+    );
   }
 
   /// Searches the reference-food corpus. "FDC" here names the *data* (USDA
@@ -95,8 +139,12 @@ class SearchProductsUseCase {
     bool forResolution = false,
   }) async {
     if (skipRemote) {
-      return _buildResult(searchString, const [],
-          remoteSkipped: true, cacheSource: MealSourceEntity.fdc);
+      return _buildResult(
+        searchString,
+        const [],
+        remoteSkipped: true,
+        cacheSource: MealSourceEntity.fdc,
+      );
     }
     final remote = await _safeRemoteCall(
       'FDC',
@@ -106,8 +154,12 @@ class SearchProductsUseCase {
       ),
     );
     await _cacheRemoteResults(remote.meals);
-    return _buildResult(searchString, remote.meals,
-        remoteFailed: remote.failed, cacheSource: MealSourceEntity.fdc);
+    return _buildResult(
+      searchString,
+      remote.meals,
+      remoteFailed: remote.failed,
+      cacheSource: MealSourceEntity.fdc,
+    );
   }
 
   /// The full Open Food Facts record behind a thin text-search hit, or null
@@ -124,8 +176,9 @@ class SearchProductsUseCase {
     // earlier (its timestamp got bumped via the intent path) keeps that
     // newer timestamp even when a subsequent search re-includes it,
     // letting it remain at the top of the cache-sorted list.
-    await _cachedOffMealDataSource
-        .cacheFromSearch(remote.map(MealDBO.fromMealEntity));
+    await _cachedOffMealDataSource.cacheFromSearch(
+      remote.map(MealDBO.fromMealEntity),
+    );
   }
 
   /// Run a remote search and fall back to an empty list when the source
@@ -238,9 +291,11 @@ class SearchProductsUseCase {
         .getAllByMostRecentlyTouched()
         .map(MealEntity.fromMealDBO)
         .where((meal) => meal.source == cacheSource)
-        .where((meal) =>
-            meal.backendSource == null ||
-            config.isFoodSourceEnabled(meal.backendSource!))
+        .where(
+          (meal) =>
+              meal.backendSource == null ||
+              config.isFoodSourceEnabled(meal.backendSource!),
+        )
         .where((meal) => _mealMatchesSearch(meal, normalizedSearchString))
         .map((meal) => _freshest(meal, freshByKey))
         .toList();

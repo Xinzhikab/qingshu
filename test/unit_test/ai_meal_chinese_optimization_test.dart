@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -116,6 +117,25 @@ void main() {
       expect(aliasRanked.first.code, 'tomato_alias');
     });
 
+    test('标准名、括号别名、自定义记录按统一分数排序', () {
+      final ranked = rankForResolution([
+        _meal('西红柿', source: MealSourceEntity.custom),
+        _meal('番茄（西红柿）', servingQuantity: 100),
+        _meal('西红柿', servingQuantity: 100),
+      ], '西红柿');
+      expect(ranked.first.source, MealSourceEntity.fdc);
+      expect(ranked.first.name, '西红柿');
+      expect(ranked[1].name, '番茄（西红柿）');
+    });
+
+    test('同名生熟、干湿冲突不能靠别名抢占', () {
+      for (final (query, other) in [('熟鸡胸肉','生鸡胸肉'), ('鲜香菇','干制香菇')]) {
+        final wrong = _meal('$other［$query］');
+        expect(scoreMealForResolution(wrong,query),
+            lessThan(scoreMealForResolution(_meal(query),query)));
+      }
+    });
+
     test('前两名分差过小时标记 closeMatch 供用户核对', () {
       final a = _meal('全麦吐司A', code: 'a');
       final b = _meal('全麦吐司B', code: 'b');
@@ -130,6 +150,33 @@ void main() {
   });
 
   group('P0-2 份量与单位兼容校验', () {
+    test('两份从 50g 换到 80g 时阻止直接保存，确认后保留总重', () async {
+      final bloc = BulkAddBloc(_FakeResolveUseCase(), _FakeReadTextUseCase(),
+          _FakeReadPhotoUseCase());
+      addTearDown(bloc.close);
+      final row = BulkAddRow(
+        resolved: ResolvedMealItem(
+          parsed: const ParsedMealItem(query: '鸡蛋', quantity: 2),
+          candidates: [_meal('鸡蛋', servingQuantity: 50), _meal('大鸡蛋', servingQuantity: 80)],
+          selectedIndex: 0, confidence: 1,
+        ),
+        selectedIndex: 0, amountText: '2', unit: 'serving',
+      );
+      bloc.emit(BulkAddLoadedState(rows:[row],parseErrors:const [],usesImperialUnits:false));
+      Future<BulkAddRow> change(BulkAddEvent event) async {
+        final result = bloc.stream.first;
+        bloc.add(event);
+        return (await result as BulkAddLoadedState).rows.single;
+      }
+      final moved = await change(const ChangeRowCandidateEvent(0,1));
+      expect(moved.willBeLogged, isFalse);
+      expect(moved.previousTotal, 100);
+      final confirmed = await change(const ChangeRowUnitEvent(0,'g',keepTotal:true));
+      expect(confirmed.willBeLogged, isTrue);
+      expect(confirmed.amountText, '100');
+      expect(confirmed.unit, 'g');
+    });
+
     test('食用油等敏感固体食物用 ml 标记为不安全并阻止静默写入', () {
       final oil = _meal('橄榄油', mealUnit: 'g');
       final row = BulkAddRow(
@@ -230,6 +277,19 @@ void main() {
       await temp.delete(recursive: true);
     });
 
+    test('取消、未完成及路径不匹配时保留文件，不写入错误队列', () async {
+      final file = File('${temp.path}/original.jpg')..writeAsBytesSync([1]);
+      final box = await Hive.openBox<String>('PendingMealPhotoBox');
+      await box.put('id', jsonEncode({'id':'id','imagePath':file.path}));
+      Future<void> attempt(String path, List<String> keys) =>
+          PendingMealPhotoStore.saveBatch(id:'id',imagePath:path,keys:keys,
+            complete:false,write: (_) async => fail('不应写入'));
+      await attempt(file.path, []);
+      await expectLater(attempt('other.jpg',['a']), throwsStateError);
+      expect(file.existsSync(), isTrue);
+      expect(box.containsKey('id'), isTrue);
+    });
+
     test('部分保存失败保留原图，重试跳过已保存项，全部保存成功后自动移出队列', () async {
       final src = File('${temp.path}/meal.jpg')..writeAsBytesSync([1, 2, 3, 4]);
       final box = await Hive.openBox<String>('PendingMealPhotoBox');
@@ -259,6 +319,7 @@ void main() {
       // 失败后暂存记录仍在队列中，且记录了第 0 项已保存
       expect(box.containsKey(id), isTrue);
       expect(written, [0]);
+      expect(src.existsSync(), isTrue);
 
       // 第二次重试自动跳过第 0 项，只写第 1 项，全部完成后移出队列
       failSecond = false;
@@ -270,11 +331,26 @@ void main() {
         write: (i) async => written.add(i),
       );
       expect(written, [0, 1]);
+      expect(src.existsSync(), isFalse);
       expect(box.containsKey(id), isFalse);
     });
   });
 
   group('P0-4 本地与云端快照营养上下文统一', () {
+    test('明确零值与未知补剂经云端 JSON 往返后语义不变', () async {
+      final data = {
+        'micronutrients': [
+          {'label':'钠','unit':'mg','value':0,'coveredMeals':1,'totalMeals':1},
+        ],
+        'activeSupplements': [{'name':'肌酸','unit':'g','value':null}],
+      };
+      final cloud = DailyDietSnapshot.fromSyncJson(jsonDecode(jsonEncode(data)));
+      final prompt = DailyDietAnalysisService.nutritionPrompt(await cloud.nutritionContext());
+      expect(prompt, DailyDietAnalysisService.nutritionPrompt(data));
+      expect(prompt, contains('钠：0mg'));
+      expect(prompt, contains('肌酸：未知'));
+    });
+
     test('完整保留覆盖率与下界语义，缺失绝不补零，并提示缺值不扣分', () {
       final ctx = {
         'micronutrients': [
@@ -351,7 +427,8 @@ void main() {
       var calls = 0;
       final client = MockClient((request) async {
         calls++;
-        await Future<void>.delayed(const Duration(milliseconds: 90));
+        expect(jsonDecode(request.body).containsKey('tools'), calls == 1);
+        await Future<void>.delayed(const Duration(milliseconds: 180));
         return http.Response('{"error":"tools unsupported"}', 400);
       });
       final api = OpenAiCompatibleMealItemsApi(
@@ -359,11 +436,12 @@ void main() {
         () => 'test-key',
         endpoint: Uri.parse('https://api.example.com/v1/chat/completions'),
         model: 'vision-test',
-        timeout: const Duration(milliseconds: 80),
+        timeout: const Duration(milliseconds: 300),
         timeoutFailure: MealInterpreterFailure.timeout,
       );
       await expectLater(
-        api.requestItems(content: const MealTextContent('一碗米饭'), system: 'sys'),
+        api.requestItems(content: const MealPhotoContent(
+          mediaType:'image/jpeg',base64Data:'AQ=='), system:'sys'),
         throwsA(
           isA<MealInterpreterException>().having(
             (e) => e.failure,
@@ -372,7 +450,7 @@ void main() {
           ),
         ),
       );
-      expect(calls, 1);
+      expect(calls, 2);
     });
   });
 
@@ -409,6 +487,19 @@ void main() {
       expect(item.sugars100, isNull);
       expect(item.servings.single.label, '1盒');
       expect(item.servings.single.grams, 250);
+    });
+
+    test('每100g和每100ml均优先使用标签直接标明的钠，明确零值保留', () {
+      for (final unit in ['g','ml']) {
+        final item = NutritionLabelAiService.parseLabel(jsonEncode({
+          'basis':'100$unit','name':'测试','kcal':0,'kj':418.4,
+          'protein':0,'carbs':0,'fat':0,'sodium_mg':12,'salt_g':1,
+        }));
+        expect(item.baseUnit, unit);
+        expect(item.sodiumMg100, 12);
+        expect(item.kcal100, 0);
+        expect(item.sugars100, isNull);
+      }
     });
 
     test('每份基准缺少每份克数时抛出明确中文异常', () {

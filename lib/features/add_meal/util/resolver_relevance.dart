@@ -128,10 +128,7 @@ final _aliasGroupPattern = RegExp(r'[\[［]([^\]］]+)[\]］]');
 final _parenGroupPattern = RegExp(r'[（(]([^）)]+)[）)]');
 final _aliasSplitPattern = RegExp(r'[、，,/／\s]+');
 
-double _scoreNameWithChineseAliases(
-  MealEntity meal,
-  Set<String> queryTokens,
-) {
+double _scoreNameWithChineseAliases(MealEntity meal, Set<String> queryTokens) {
   var best = scoreText(
     meal.scoringName,
     queryTokens,
@@ -166,9 +163,7 @@ double _scoreNameWithChineseAliases(
     for (final alias in group.split(_aliasSplitPattern)) {
       final trimmed = alias.trim();
       // 跳过纯状态/参数词，仅对长度 >= 2 的中文别名（如「小番茄」「西红柿」）加权
-      if (trimmed.length < 2 ||
-          trimmed == '代表值' ||
-          trimmed.startsWith('fat')) {
+      if (trimmed.length < 2 || trimmed == '代表值' || trimmed.startsWith('fat')) {
         continue;
       }
       final aliasScore = scoreText(trimmed, queryTokens);
@@ -188,9 +183,7 @@ double _formMismatchPenalty(MealEntity meal, String query) {
   var penalty = 0.0;
 
   if (!query.contains('油') &&
-      (name.endsWith('油') ||
-          brands.contains('植物油') ||
-          brands.contains('油脂'))) {
+      (name.endsWith('油') || brands.contains('植物油') || brands.contains('油脂'))) {
     penalty += 0.35;
   }
 
@@ -224,7 +217,9 @@ double _formMismatchPenalty(MealEntity meal, String query) {
 
   final base = name.split(_aliasGroupPattern).first;
   for (final forms in [
-    ['生', '熟'], ['干制', '鲜'], ['脱水', '鲜'],
+    ['生', '熟'],
+    ['干制', '鲜'],
+    ['脱水', '鲜'],
     ['红烧', '油炸', '清蒸', '水煮', '煎', '烧烤'],
   ]) {
     if (forms.any((f) => query.contains(f) && !base.contains(f)) &&
@@ -259,6 +254,7 @@ double scoreMealForResolution(MealEntity meal, String query) {
   // [noPortionsPenalty]).
   if (meal.source == MealSourceEntity.fdc &&
       meal.portions.isEmpty &&
+      !_hasServing(meal) &&
       !meal.portionsUnavailable) {
     score -= noPortionsPenalty;
   }
@@ -278,7 +274,13 @@ double scoreMealForResolution(MealEntity meal, String query) {
 /// (`MealEntity.detailed`), so under a count every one of them sorted as
 /// if it could be counted and none of them could (#1472).
 bool cannotHonourCount(MealEntity meal) =>
-    meal.source != MealSourceEntity.fdc && meal.servingQuantity == null;
+    !_hasServing(meal) &&
+    (meal.source != MealSourceEntity.fdc || meal.portionsUnavailable);
+
+bool _hasServing(MealEntity meal) {
+  final size = meal.servingQuantity;
+  return size != null && size.isFinite && size > 0;
+}
 
 /// The score the resolver sorts by: [scoreMealForResolution], less
 /// [noPortionsPenalty] when the item gave a count ([counted]) and [meal]
@@ -295,26 +297,72 @@ bool cannotHonourCount(MealEntity meal) =>
 /// [scoreMealForResolution] — how well the text matched — and a row that
 /// cannot honour its count already says so through `amountNeedsCheck`;
 /// marking it a guess as well would put two warnings on one decision.
+bool isUserCustomSuffixMatch(
+  MealEntity meal,
+  String query, {
+  Set<String> userCustomIds = const {},
+}) {
+  final q = query.trim();
+  final primary = (meal.name ?? '').split(_bracketStartPattern).first.trim();
+  final code = meal.code ?? '';
+  final custom =
+      userCustomIds.contains(code) ||
+      code.startsWith('user_food_') ||
+      code.startsWith('custom_') ||
+      (meal.brands?.contains('我的食物库') ?? false);
+  return custom &&
+      RegExp(r'[一-龥]').hasMatch(q) &&
+      (primary == q || (q.length >= 2 && primary.endsWith(q)));
+}
+
 double rankScoreForResolution(
   MealEntity meal,
   String query, {
   bool counted = false,
+  Set<String> userCustomIds = const {},
 }) {
+  if (isUserCustomSuffixMatch(meal, query, userCustomIds: userCustomIds)) {
+    return 1.20 -
+        (counted && cannotHonourCount(meal) ? 0.25 : 0) -
+        _formMismatchPenalty(meal, query);
+  }
   final score = scoreMealForResolution(meal, query);
   final raw = meal.name?.trim() ?? '';
   final primary = raw.split(_bracketStartPattern).first.trim();
   final chinese = RegExp(r'[一-龥]').hasMatch(query);
   final exact = primary == query.trim() || raw == query.trim();
-  final own = meal.source == MealSourceEntity.custom ||
+  final own =
+      meal.source == MealSourceEntity.custom ||
       meal.source == MealSourceEntity.recipe;
-  final alias = _aliasGroupPattern.allMatches(raw).any(
-    (m) => m.group(1)!.split(_aliasSplitPattern).contains(query.trim()),
+  final alias = [_aliasGroupPattern, _parenGroupPattern].any(
+    (pattern) => pattern
+        .allMatches(raw)
+        .any(
+          (m) => m.group(1)!.split(_aliasSplitPattern).contains(query.trim()),
+        ),
   );
   // Keep source preferences smaller than the missing-portion penalty.
-  final bonus = chinese && !own && exact ? 0.08
-      : chinese && !own && alias ? 0.045
-      : own && score >= 0.9 ? 0.015 : 0.0;
-  return score + bonus -
+  final bonus = chinese && !own && exact
+      ? 0.08
+      : chinese && !own && alias
+      ? 0.045
+      : own && score >= 0.9
+      ? 0.015
+      : 0.0;
+  final localCustom =
+      (meal.code?.startsWith('user_food_') ?? false) ||
+      (meal.brands?.contains('我的食物库') ?? false);
+  final localBonus = chinese && localCustom && score >= 0.65 ? 0.06 : 0.0;
+  final foreignPenalty =
+      chinese &&
+          meal.source == MealSourceEntity.off &&
+          !RegExp(r'[一-龥]').hasMatch(raw)
+      ? 0.12
+      : 0.0;
+  return score +
+      bonus +
+      localBonus -
+      foreignPenalty -
       (counted && cannotHonourCount(meal) ? noPortionsPenalty : 0);
 }
 
@@ -322,7 +370,9 @@ List<MealEntity> rankForResolution(
   List<MealEntity> meals,
   String query, {
   bool counted = false,
-}) => _sorted(meals, query, counted);
+  Set<String> userCustomIds = const {},
+  Map<String, int> usageCounts = const {},
+}) => _sorted(meals, query, counted, userCustomIds, usageCounts);
 
 /// Highest score first; among equal scores, the shortest description
 /// first, then the most labelled portions; stable after that.
@@ -416,7 +466,13 @@ List<MealEntity> rankForResolution(
 /// page did not return ties on it with everything, whatever the backend has
 /// for it — see [noPortionsPenalty]. (A record the page did return reaches
 /// here as the fresh entity, portions and all.)
-List<MealEntity> _sorted(List<MealEntity> meals, String query, bool counted) {
+List<MealEntity> _sorted(
+  List<MealEntity> meals,
+  String query,
+  bool counted,
+  Set<String> userCustomIds,
+  Map<String, int> usageCounts,
+) {
   // Parallel (meal, score) records rather than a map: MealEntity's Equatable
   // props are just [code, name], so two rows from different sources can
   // compare equal and would collide on a map key.
@@ -424,21 +480,44 @@ List<MealEntity> _sorted(List<MealEntity> meals, String query, bool counted) {
     for (final meal in meals)
       (
         meal: meal,
-        score: rankScoreForResolution(meal, query, counted: counted),
+        score: rankScoreForResolution(
+          meal,
+          query,
+          counted: counted,
+          userCustomIds: userCustomIds,
+        ),
       ),
   ];
-  mergeSort(decorated, compare: (a, b) {
-    final byScore = b.score.compareTo(a.score);
-    if (byScore != 0) return byScore;
-    // The name, not the title that was scored. Siblings that reach this key
-    // share a title — every "Milk" is "Milk" — so its length says nothing;
-    // the description is where they differ, and the shorter one is the
-    // less qualified: "Milk, NFS" before "Milk, whole".
-    final byLength = (a.meal.name ?? '').length.compareTo(
-      (b.meal.name ?? '').length,
-    );
-    if (byLength != 0) return byLength;
-    return b.meal.portions.length.compareTo(a.meal.portions.length);
-  });
+  mergeSort(
+    decorated,
+    compare: (a, b) {
+      final byScore = b.score.compareTo(a.score);
+      if (byScore != 0) return byScore;
+      if (isUserCustomSuffixMatch(
+            a.meal,
+            query,
+            userCustomIds: userCustomIds,
+          ) &&
+          isUserCustomSuffixMatch(
+            b.meal,
+            query,
+            userCustomIds: userCustomIds,
+          )) {
+        final usage = (usageCounts[b.meal.code] ?? 0).compareTo(
+          usageCounts[a.meal.code] ?? 0,
+        );
+        if (usage != 0) return usage;
+      }
+      // The name, not the title that was scored. Siblings that reach this key
+      // share a title — every "Milk" is "Milk" — so its length says nothing;
+      // the description is where they differ, and the shorter one is the
+      // less qualified: "Milk, NFS" before "Milk, whole".
+      final byLength = (a.meal.name ?? '').length.compareTo(
+        (b.meal.name ?? '').length,
+      );
+      if (byLength != 0) return byLength;
+      return b.meal.portions.length.compareTo(a.meal.portions.length);
+    },
+  );
   return [for (final entry in decorated) entry.meal];
 }

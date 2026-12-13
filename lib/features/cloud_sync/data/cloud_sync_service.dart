@@ -108,7 +108,7 @@ class CloudSyncRuntimeState {
 }
 
 /// 轻数云端同步核心服务（对接 Cloudflare Workers + D1）：
-/// - 自动增量双向同步 + 多设备 LWW 合并
+/// - 自动增量双向同步 + 多设备三方合并
 /// - 手动/每日自动全量压缩快照备份与历史版本一键恢复
 /// - 结伴今日饮食快照推送与共享码拉取
 class CloudSyncService {

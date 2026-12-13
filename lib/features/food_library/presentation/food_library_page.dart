@@ -17,6 +17,7 @@ import 'package:opennutritracker/core/utils/reload_diary_and_trends.dart';
 import 'package:opennutritracker/core/utils/wallpaper_provider.dart';
 import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
 import 'package:opennutritracker/features/food_library/data/common_layer_filter.dart';
+import 'package:opennutritracker/features/food_library/data/food_addon_option.dart';
 import 'package:opennutritracker/features/food_library/data/food_meal_slot_store.dart';
 import 'package:opennutritracker/features/food_library/data/food_photo_store.dart';
 import 'package:opennutritracker/features/food_library/data/last_portion_store.dart';
@@ -502,20 +503,28 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
       _duplicateCustomGroups
           .containsKey(CnFoodDataSource.normalizeFoodName(item.name));
 
-  /// 计算该食物一键秒记时采用的默认重量/体积（优先上次记录，其次主份量，最后 100g/ml）。
+  /// 计算该食物一键秒记时采用的默认重量/体积与上次口味（优先上次记录，其次主份量，最后 100g/ml）。
   /// 若存在同名自建条目，仅按唯一 ID 读取份量记忆，避免同名兄弟之间互相串台。
-  ({double grams, String label, bool isLastPortion}) _quickPortionOf(
-    FoodLibraryItem item,
-  ) {
+  ({
+    double grams,
+    String label,
+    bool isLastPortion,
+    FoodAddonOption? addon,
+    double addonMultiplier,
+  }) _quickPortionOf(FoodLibraryItem item) {
     final rec = _lastPortions[LastPortionStore.keyForLibraryItem(item)] ??
         (_isDuplicateCustom(item)
             ? null
             : _lastPortions[LastPortionStore.nameKeyForLibraryItem(item)]);
+    final resolvedAddon = rec?.resolveAddon(item.addons);
+    final resolvedMult = rec?.effectiveAddonMultiplier ?? 1.0;
     if (rec != null && rec.unit == item.baseUnit && rec.amount > 0) {
       return (
         grams: rec.amount,
         label: '${_fmtGrams(rec.amount)}${item.baseUnit}',
         isLastPortion: true,
+        addon: resolvedAddon,
+        addonMultiplier: resolvedMult,
       );
     }
     final primary = item.primaryServing;
@@ -524,16 +533,30 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
         grams: primary.grams,
         label: primary.label,
         isLastPortion: false,
+        addon: resolvedAddon,
+        addonMultiplier: resolvedMult,
       );
     }
-    return (grams: 100.0, label: '100${item.baseUnit}', isLastPortion: false);
+    return (
+      grams: 100.0,
+      label: '100${item.baseUnit}',
+      isLastPortion: false,
+      addon: resolvedAddon,
+      addonMultiplier: resolvedMult,
+    );
   }
 
   Future<void> _quickLogItem(FoodLibraryItem item) async {
     if (_justLoggedIds.contains(item.id)) return;
     HapticFeedback.mediumImpact();
     final portion = _quickPortionOf(item);
-    final gramsStr = _fmtGrams(portion.grams);
+    final composed = composeMealWithAddon(
+      item: item,
+      baseGrams: portion.grams,
+      addon: portion.addon,
+      addonMultiplier: portion.addonMultiplier,
+    );
+    final amountStr = _fmtGrams(composed.amount);
 
     setState(() => _justLoggedIds.add(item.id));
     try {
@@ -541,15 +564,31 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
       await bloc.addIntake(
         context,
         item.baseUnit,
-        gramsStr,
+        amountStr,
         _selectedMealType,
-        item.toMealEntity(),
+        composed.meal,
         _day,
+      );
+      await LastPortionStore.save(
+        key: LastPortionStore.keyForLibraryItem(item),
+        amount: portion.grams,
+        unit: item.baseUnit,
+        fallbackNameKey: _isDuplicateCustom(item)
+            ? null
+            : LastPortionStore.nameKeyForLibraryItem(item),
+        addonId: portion.addon?.id,
+        addonMultiplier: portion.addonMultiplier,
+        setAddon: true,
       );
       locator<HomeBloc>().add(const LoadItemsEvent());
       reloadDiaryAndTrends();
       if (!mounted) return;
-      final kcal = (item.kcal100 * portion.grams / 100.0).round();
+      final totalKcal =
+          ((composed.meal.nutriments.energyKcal100 ?? item.kcal100) *
+                  composed.amount /
+                  100.0)
+              .round();
+      final loggedName = composed.meal.name ?? item.name;
       final supplyNote = bloc.lastSupplyDeductions.isNotEmpty
           ? ' · 日用-${bloc.lastSupplyDeductions.map((r) => '${SupplyItem.formatQty(r.delta)}${r.unit}').join('/')}'
           : '';
@@ -558,9 +597,11 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
       messenger.showSnackBar(
         SnackBar(
           behavior: SnackBarBehavior.floating,
-          duration: const Duration(milliseconds: 2000),
+          duration: const Duration(milliseconds: 2200),
           content: Text(
-            '已记入${_mealLabel(_selectedMealType)}：${item.name} $gramsStr${item.baseUnit}（$kcal千卡）$supplyNote',
+            portion.addon != null
+                ? '已记入${_mealLabel(_selectedMealType)}：$loggedName（$totalKcal千卡）$supplyNote'
+                : '已记入${_mealLabel(_selectedMealType)}：$loggedName $amountStr${item.baseUnit}（$totalKcal千卡）$supplyNote',
           ),
         ),
       );
@@ -1264,7 +1305,11 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     final justLogged = _justLoggedIds.contains(item.id);
     final portion = _quickPortionOf(item);
     final ratio = portion.grams / 100.0;
-    final quickKcal = (item.kcal100 * ratio).round();
+    final addon = portion.addon;
+    final addonMult = portion.addonMultiplier;
+    final quickKcal = (item.kcal100 * ratio +
+            (addon != null ? addon.kcal * addonMult : 0.0))
+        .round();
     final isSup = CommonLayerFilter.isSupplementItem(item);
 
     final scaledMicros = item.scaledMicronutrients(portion.grams);
@@ -1273,12 +1318,19 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
             .take(2)
             .map((e) => '${e.key} ${e.value}')
             .join(' · ')
-        : '蛋${_fmtMacro(item.protein100 * ratio)} 碳${_fmtMacro(item.carbs100 * ratio)} 脂${_fmtMacro(item.fat100 * ratio)}';
+        : '蛋${_fmtMacro(item.protein100 * ratio + (addon != null ? addon.protein * addonMult : 0.0))} '
+            '碳${_fmtMacro(item.carbs100 * ratio + (addon != null ? addon.carbs * addonMult : 0.0))} '
+            '脂${_fmtMacro(item.fat100 * ratio + (addon != null ? addon.fat * addonMult : 0.0))}';
     final timingHint =
         (isSup && (item.timingTag?.trim().isNotEmpty ?? false))
             ? '${item.timingTag!.trim()} · '
             : '';
-    final detailText = '$timingHint$baseDetail';
+    final addonSuffix = item.addons.isNotEmpty
+        ? (addon != null
+            ? ' · ${addon.name}'
+            : ' · ${item.addons.length}种口味')
+        : '';
+    final detailText = '$timingHint$baseDetail$addonSuffix';
     final absPhotoPath = _absPhotoPathOf(item.id);
 
     return Padding(
@@ -2652,6 +2704,12 @@ class _LogLibraryFoodSheet extends StatefulWidget {
 
 class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
   static const _gramPresets = [50, 100, 150, 200, 250, 300];
+  static const _addonMultipliers = [
+    (0.5, '半包 0.5x'),
+    (1.0, '整包 1x'),
+    (1.5, '1.5包'),
+    (2.0, '2包'),
+  ];
   static final _servingLabelPattern = RegExp(r'^(\d+(?:\.\d+)?)\s*(.*)$');
 
   late IntakeTypeEntity _mealType;
@@ -2662,6 +2720,8 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
   late Set<IntakeTypeEntity> _mealSlots;
   late bool _isFavorite;
   late int _photoRevision;
+  FoodAddonOption? _selectedAddon;
+  double _addonMultiplier = 1.0;
   bool _saving = false;
   bool _userEdited = false;
   String? _lastPortionHint;
@@ -2799,10 +2859,17 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
     );
     if (!mounted || rec == null || _userEdited) return;
     if (rec.unit == widget.item.baseUnit && rec.amount > 0) {
+      final restoredAddon = rec.resolveAddon(widget.item.addons);
+      final restoredMult = rec.effectiveAddonMultiplier;
       setState(() {
         _grams = rec.amount;
         _ctrl.text = _fmtNum(rec.amount);
-        _lastPortionHint = '已预填上次份量 ${_fmtNum(rec.amount)}${rec.unit}';
+        _selectedAddon = restoredAddon;
+        _addonMultiplier = restoredMult;
+        final addonHint = restoredAddon != null
+            ? ' · ${restoredAddon.name}${(restoredMult - 1.0).abs() < 0.005 ? '' : '×${_fmtNum(restoredMult)}'}'
+            : '';
+        _lastPortionHint = '已预填上次 ${_fmtNum(rec.amount)}${rec.unit}$addonHint';
       });
     }
   }
@@ -2825,13 +2892,31 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
     setState(() => _saving = true);
     HapticFeedback.lightImpact();
 
+    final composed = composeMealWithAddon(
+      item: widget.item,
+      baseGrams: _grams,
+      addon: _selectedAddon,
+      addonMultiplier: _addonMultiplier,
+    );
+
     await locator<MealDetailBloc>().addIntake(
       context,
       widget.item.baseUnit,
-      _fmtNum(_grams),
+      _fmtNum(composed.amount),
       _mealType,
-      widget.item.toMealEntity(),
+      composed.meal,
       widget.day,
+    );
+    await LastPortionStore.save(
+      key: LastPortionStore.keyForLibraryItem(widget.item),
+      amount: _grams,
+      unit: widget.item.baseUnit,
+      fallbackNameKey: widget.avoidNameFallback
+          ? null
+          : LastPortionStore.nameKeyForLibraryItem(widget.item),
+      addonId: _selectedAddon?.id,
+      addonMultiplier: _addonMultiplier,
+      setAddon: true,
     );
     locator<HomeBloc>().add(const LoadItemsEvent());
     reloadDiaryAndTrends();
@@ -2850,10 +2935,23 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
     final unit = widget.item.baseUnit;
 
     final ratio = _grams / 100.0;
-    final kcal = (widget.item.kcal100 * ratio).round();
-    final protein = widget.item.protein100 * ratio;
-    final carbs = widget.item.carbs100 * ratio;
-    final fat = widget.item.fat100 * ratio;
+    final addon = _selectedAddon;
+    final mult = _addonMultiplier;
+    final kcal = (widget.item.kcal100 * ratio +
+            (addon != null ? addon.kcal * mult : 0.0))
+        .round();
+    final protein =
+        widget.item.protein100 * ratio + (addon != null ? addon.protein * mult : 0.0);
+    final carbs =
+        widget.item.carbs100 * ratio + (addon != null ? addon.carbs * mult : 0.0);
+    final fat =
+        widget.item.fat100 * ratio + (addon != null ? addon.fat * mult : 0.0);
+    final hasSodium =
+        widget.item.sodiumMg100 != null || addon?.sodiumMg != null;
+    final totalSodiumMg = hasSodium
+        ? (widget.item.sodiumMg100 ?? 0.0) * ratio +
+            (addon?.sodiumMg ?? 0.0) * mult
+        : null;
     final scaledMicros = widget.item.scaledMicronutrients(_grams);
 
     final primary = widget.item.primaryServing;
@@ -3116,6 +3214,111 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                     ),
               ],
             ),
+            if (widget.item.addons.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '口味 / 调料包',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.labelMedium?.copyWith(
+                        color: palette.textStrong,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  if (widget.item.isUserCustom)
+                    Semantics(
+                      identifier: 'food-library-sheet-manage-addons',
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: () {
+                          HapticFeedback.lightImpact();
+                          Navigator.of(context).pop(_LogSheetResult.edit);
+                        },
+                        icon: const Icon(Icons.add_rounded, size: 15),
+                        label: const Text('管理口味'),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  Semantics(
+                    identifier: 'food-library-sheet-addon-none',
+                    child: ChoiceChip(
+                      label: const Text('不加调料'),
+                      selected: _selectedAddon == null,
+                      onSelected: (_) {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          _userEdited = true;
+                          _selectedAddon = null;
+                          _addonMultiplier = 1.0;
+                        });
+                      },
+                    ),
+                  ),
+                  for (final opt in widget.item.addons)
+                    Semantics(
+                      identifier: 'food-library-sheet-addon-${opt.id}',
+                      child: ChoiceChip(
+                        label: Text(
+                          '${opt.name} +${opt.kcal.round()}千卡',
+                        ),
+                        selected: _selectedAddon?.id == opt.id,
+                        onSelected: (_) {
+                          HapticFeedback.selectionClick();
+                          setState(() {
+                            _userEdited = true;
+                            _selectedAddon = opt;
+                          });
+                        },
+                      ),
+                    ),
+                ],
+              ),
+              if (_selectedAddon != null) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final entry in _addonMultipliers)
+                      Semantics(
+                        identifier:
+                            'food-library-sheet-addon-mult-${entry.$1}',
+                        child: ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          label: Text(
+                            entry.$2,
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          selected: (_addonMultiplier - entry.$1).abs() < 0.01,
+                          onSelected: (_) {
+                            HapticFeedback.selectionClick();
+                            setState(() {
+                              _userEdited = true;
+                              _addonMultiplier = entry.$1;
+                            });
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ],
             const SizedBox(height: 12),
 
             // 自定义数量 + 实时营养预览
@@ -3171,8 +3374,9 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                           ),
                         ),
                         Text(
-                          '蛋 ${protein.toStringAsFixed(1)}g · 碳 ${carbs.toStringAsFixed(1)}g · 脂 ${fat.toStringAsFixed(1)}g',
-                          maxLines: 1,
+                          '蛋 ${protein.toStringAsFixed(1)}g · 碳 ${carbs.toStringAsFixed(1)}g · 脂 ${fat.toStringAsFixed(1)}g'
+                          '${totalSodiumMg != null ? ' · 钠 ${totalSodiumMg.round()}mg' : ''}',
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: text.labelSmall?.copyWith(
                             color: palette.textMuted,

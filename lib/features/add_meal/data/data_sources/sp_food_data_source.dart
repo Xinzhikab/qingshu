@@ -1,4 +1,3 @@
-
 import 'package:collection/collection.dart';
 import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
@@ -21,6 +20,19 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 /// see opennutritracker-backend/sql/schema.sql).
 class SpFoodDataSource {
   final log = Logger('SpFoodDataSource');
+
+  static bool isConfiguredUrl(String url) {
+    final uri = Uri.tryParse(url);
+    return uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.hasAuthority &&
+        uri.host.isNotEmpty &&
+        !url.toUpperCase().contains('PROJECT_URL');
+  }
+
+  bool get _configured =>
+      locator.isRegistered<SupabaseClient>() &&
+      isConfiguredUrl(locator<SupabaseClient>().rest.url);
 
   /// Rows fetched from Postgres before ranking and truncating down to
   /// [SPConst.maxNumberOfItems]. Postgres has no `ORDER BY` available here
@@ -72,6 +84,7 @@ class SpFoodDataSource {
     String searchString, {
     bool forResolution = false,
   }) async {
+    if (!_configured) return const [];
     try {
       return await withRetry(() async {
         log.fine('Fetching Supabase food results');
@@ -151,7 +164,7 @@ class SpFoodDataSource {
   /// already owns that decision for the search itself and two answers would
   /// eventually disagree.
   Future<Map<int, String>> fetchPortionLabels(List<int> foodIds) async {
-    if (foodIds.isEmpty) return const {};
+    if (!_configured || foodIds.isEmpty) return const {};
     final locale = _foodLocale();
     // English needs no lookup: the stored description is already English.
     if (locale == null) return const {};
@@ -201,7 +214,7 @@ class SpFoodDataSource {
   ) async {
     // Nothing to ask about is not a failure: an empty page has no record to
     // penalise or to spare.
-    if (foodIds.isEmpty) return const {};
+    if (!_configured || foodIds.isEmpty) return const {};
     final locale = SPConst.translationLocaleOf(
       SupportedLanguage.fromCode(AppLocale.localeName),
     );
@@ -586,13 +599,16 @@ List<T> _rankAndTruncate<T>(
         portioned: hasPortion(item) == true ? 1 : 0,
       ),
   ];
-  mergeSort(decorated, compare: (a, b) {
-    final byScore = b.score.compareTo(a.score);
-    if (byScore != 0) return byScore;
-    final byLength = a.length.compareTo(b.length);
-    if (byLength != 0) return byLength;
-    return b.portioned.compareTo(a.portioned);
-  });
+  mergeSort(
+    decorated,
+    compare: (a, b) {
+      final byScore = b.score.compareTo(a.score);
+      if (byScore != 0) return byScore;
+      final byLength = a.length.compareTo(b.length);
+      if (byLength != 0) return byLength;
+      return b.portioned.compareTo(a.portioned);
+    },
+  );
   return [
     for (final entry in decorated.take(SPConst.maxNumberOfItems)) entry.item,
   ];

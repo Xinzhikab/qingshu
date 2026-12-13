@@ -1,7 +1,16 @@
 import 'dart:async';
+import 'package:http/http.dart' as http;
+import 'package:opennutritracker/features/add_meal/data/ai_meal_nutrition_estimator.dart';
+import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
+import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
+import 'package:opennutritracker/features/add_meal/util/meal_addon_selection.dart';
+import 'package:opennutritracker/features/food_library/data/food_addon_option.dart';
+import 'package:opennutritracker/features/add_meal/data/recent_bulk_text_store.dart';
+import 'package:opennutritracker/features/add_meal/util/chinese_meal_text.dart';
+import 'package:opennutritracker/features/food_library/data/food_visual_lookup.dart';
+import 'package:opennutritracker/features/food_library/presentation/widgets/food_cover_avatar.dart';
 import 'dart:convert';
 import 'package:opennutritracker/features/home/data/pending_meal_photo_store.dart';
-import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
 import 'dart:math' as math;
 
 import 'package:auto_size_text/auto_size_text.dart';
@@ -18,6 +27,7 @@ import 'package:opennutritracker/core/utils/navigation_predicates.dart';
 import 'package:opennutritracker/features/add_meal/domain/usecase/run_ai_endpoint_probe_usecase.dart';
 import 'package:opennutritracker/core/utils/ai_model_catalogue.dart';
 import 'package:opennutritracker/core/utils/energy_display.dart';
+import 'package:opennutritracker/core/utils/id_generator.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/navigation_options.dart';
 import 'package:opennutritracker/features/add_meal/domain/meal_photo_interpreter.dart';
@@ -252,6 +262,16 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
     return summary.enabled && summary.provider == AiProvider.ownServer;
   }
 
+  Map<String, FoodLibraryItem> _addonFoods = {};
+  final _addonSelections =
+      <
+        ParsedMealItem,
+        ({String code, FoodAddonOption? addon, double multiplier})
+      >{};
+  final _estimating = <ParsedMealItem>{};
+  StreamSubscription<BulkAddState>? _historySubscription;
+  List<String> _recent = [];
+  IntakeTypeEntity? _selectedMealType;
   late BulkAddScreenArguments _args;
   bool _submitting = false;
 
@@ -325,9 +345,49 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
 
   @override
   void didChangeDependencies() {
+    if (!_startHandled) {
+      _historySubscription = _bloc.stream.listen((state) {
+        if (state is BulkAddLoadedState &&
+            state.rows.isNotEmpty &&
+            state.parseErrors.isEmpty &&
+            state.source != BulkAddReadSource.photo) {
+          unawaited(
+            RecentBulkTextStore.save(_textController.text)
+                .then((_) async {
+                  final recent = await RecentBulkTextStore.load();
+                  if (mounted) setState(() => _recent = recent);
+                })
+                .catchError((Object _) {}),
+          );
+        }
+      });
+      unawaited(
+        CnFoodDataSource.instance
+            .getCustomFoods()
+            .then((items) {
+              if (mounted) {
+                setState(
+                  () => _addonFoods = {for (final item in items) item.id: item},
+                );
+              }
+            })
+            .catchError((Object _) {}),
+      );
+      unawaited(
+        FoodVisualLookup.prewarmVisualIndex().catchError((Object _) {}),
+      );
+      unawaited(
+        RecentBulkTextStore.load()
+            .then((items) {
+              if (mounted) setState(() => _recent = items);
+            })
+            .catchError((Object _) {}),
+      );
+    }
     super.didChangeDependencies();
     _args =
         ModalRoute.of(context)!.settings.arguments as BulkAddScreenArguments;
+    _selectedMealType ??= _args.intakeTypeEntity;
     if (!_startHandled) {
       _startHandled = true;
       final initialText = _args.initialText;
@@ -418,6 +478,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
     // registerFactory hands out a new instance per navigation, so this
     // screen owns it and has to close it.
     _bloc.close();
+    unawaited(_historySubscription?.cancel());
     _textFocus.dispose();
     _textController.dispose();
     for (final controller in _amountControllers.values) {
@@ -428,89 +489,159 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return AbsorbPointer(absorbing: _submitting, child: Scaffold(
-      appBar: AppBar(
-        // Once there are rows the screen is a review, whichever way in the
-        // user came — typed here, described on the add-food screen, or
-        // photographed.
-        title: BlocBuilder<BulkAddBloc, BulkAddState>(
-          bloc: _bloc,
-          buildWhen: (old, next) => old is! BulkAddLoadedState ||
-              next is! BulkAddLoadedState || old.rows.length != next.rows.length ||
-              old.source != next.source,
-          builder: (context, state) => Text(
-            state is BulkAddLoadedState && state.rows.isNotEmpty
-                ? S.of(context).bulkAddReviewTitle
-                : S.of(context).bulkAddTitle,
+    return AbsorbPointer(
+      absorbing: _submitting,
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(
+          // Once there are rows the screen is a review, whichever way in the
+          // user came — typed here, described on the add-food screen, or
+          // photographed.
+          title: BlocBuilder<BulkAddBloc, BulkAddState>(
+            bloc: _bloc,
+            buildWhen: (old, next) =>
+                old is! BulkAddLoadedState ||
+                next is! BulkAddLoadedState ||
+                old.rows.length != next.rows.length ||
+                old.source != next.source,
+            builder: (context, state) => Text(
+              state is BulkAddLoadedState && state.rows.isNotEmpty
+                  ? S.of(context).bulkAddReviewTitle
+                  : S.of(context).bulkAddTitle,
+            ),
           ),
+          actions: [
+            // Only offered when the user has a key enabled. There is no
+            // offline way to read a photo, so showing the action to everyone
+            // would advertise a button that can only ever apologise.
+            FutureBuilder<bool>(
+              future: _photoAvailable,
+              builder: (context, snapshot) => snapshot.data == true
+                  ? Semantics(
+                      identifier: 'bulk-add-photo',
+                      child: IconButton(
+                        onPressed: _onPhotoPressed,
+                        icon: const Icon(Icons.photo_camera_rounded),
+                        tooltip: S.of(context).bulkAddPhotoLabel,
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+          ],
         ),
-        actions: [
-          // Only offered when the user has a key enabled. There is no
-          // offline way to read a photo, so showing the action to everyone
-          // would advertise a button that can only ever apologise.
-          FutureBuilder<bool>(
-            future: _photoAvailable,
-            builder: (context, snapshot) => snapshot.data == true
-                ? Semantics(
-                    identifier: 'bulk-add-photo',
-                    child: IconButton(
-                      onPressed: _onPhotoPressed,
-                      icon: const Icon(Icons.photo_camera_rounded),
-                      tooltip: S.of(context).bulkAddPhotoLabel,
+        body: SafeArea(
+          child: BlocBuilder<BulkAddBloc, BulkAddState>(
+            bloc: _bloc,
+            buildWhen: (old, next) =>
+                old is! BulkAddLoadedState ||
+                next is! BulkAddLoadedState ||
+                old.rows.length != next.rows.length ||
+                old.source != next.source,
+            builder: (context, state) => LayoutBuilder(
+              builder: (context, constraints) => Column(
+                children: [
+                  // The **field** is bounded, not the block. At 2x on a 320dp
+                  // screen the entry block measured 388px — a four-line field
+                  // plus a full-height button — against about 595px of body,
+                  // and with the submit bar's 192 that left the rows nothing
+                  // and overflowed by 14px. #820.
+                  //
+                  // Capping the whole block was tried first and is worse: the
+                  // Search button falls below the fold inside the scroll view,
+                  // so the primary action of the screen has to be scrolled to.
+                  // Bounding the field alone keeps the button where it is.
+                  //
+                  // A ceiling rather than fewer `maxLines`: shrinking the field
+                  // at large text scales would take multi-line entry away from
+                  // exactly the users who need the biggest text, on a screen
+                  // that exists for typing several items at once.
+                  if (state is BulkAddLoadedState &&
+                      state.source == BulkAddReadSource.photo)
+                    _buildPhotoSource(context)
+                  else
+                    _buildInput(
+                      context,
+                      state,
+                      maxFieldHeight: constraints.maxHeight * 0.20,
                     ),
-                  )
-                : const SizedBox.shrink(),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: BlocBuilder<BulkAddBloc, BulkAddState>(
-          bloc: _bloc,
-          buildWhen: (old, next) => old is! BulkAddLoadedState ||
-              next is! BulkAddLoadedState || old.rows.length != next.rows.length ||
-              old.source != next.source,
-          builder: (context, state) => LayoutBuilder(
-            builder: (context, constraints) => Column(
-              children: [
-                // The **field** is bounded, not the block. At 2x on a 320dp
-                // screen the entry block measured 388px — a four-line field
-                // plus a full-height button — against about 595px of body,
-                // and with the submit bar's 192 that left the rows nothing
-                // and overflowed by 14px. #820.
-                //
-                // Capping the whole block was tried first and is worse: the
-                // Search button falls below the fold inside the scroll view,
-                // so the primary action of the screen has to be scrolled to.
-                // Bounding the field alone keeps the button where it is.
-                //
-                // A ceiling rather than fewer `maxLines`: shrinking the field
-                // at large text scales would take multi-line entry away from
-                // exactly the users who need the biggest text, on a screen
-                // that exists for typing several items at once.
-                if (state is BulkAddLoadedState &&
-                    state.source == BulkAddReadSource.photo)
-                  _buildPhotoSource(context)
-                else
-                  _buildInput(
-                    context,
-                    state,
-                    maxFieldHeight: constraints.maxHeight * 0.3,
+                  Semantics(
+                    identifier: 'bulk-meal-type',
+                    child: SizedBox(
+                      height: 48,
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Wrap(
+                          spacing: 6,
+                          children: [
+                            for (final entry in {
+                              IntakeTypeEntity.breakfast: '早餐',
+                              IntakeTypeEntity.lunch: '午餐',
+                              IntakeTypeEntity.dinner: '晚餐',
+                              IntakeTypeEntity.snack: '加餐',
+                            }.entries)
+                              Semantics(
+                                identifier: 'bulk-meal-${entry.key.name}',
+                                child: ChoiceChip(
+                                  label: Text(entry.value),
+                                  selected: _selectedMealType == entry.key,
+                                  onSelected: (_) => setState(
+                                    () => _selectedMealType = entry.key,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
-                const Divider(height: 1),
-                Expanded(child: _buildBody(context, state)),
-                if (state is BulkAddLoadedState)
-                  BlocBuilder<BulkAddBloc,BulkAddState>(
-                    bloc: _bloc,
-                    buildWhen: (_, next) => next is BulkAddLoadedState,
-                    builder: (context, current) => current is BulkAddLoadedState
-                        ? _buildSubmitBar(context, current) : const SizedBox.shrink(),
-                  ),
-              ],
+                  if (state is BulkAddInitial)
+                    SizedBox(
+                      height: 44,
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            for (final text in [
+                              ..._recent,
+                              '两个水煮蛋、200ml纯牛奶、一片全麦面包',
+                              '午饭吃了一碗米饭、150g水煮鸡胸肉',
+                            ])
+                              Semantics(
+                                identifier: 'bulk-recent-text',
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                  ),
+                                  child: ActionChip(
+                                    label: Text(text),
+                                    onPressed: () {
+                                      _textController.text = text;
+                                      _textFocus.requestFocus();
+                                    },
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  Expanded(child: _buildBody(context, state)),
+                  if (state is BulkAddLoadedState)
+                    BlocBuilder<BulkAddBloc, BulkAddState>(
+                      bloc: _bloc,
+                      buildWhen: (_, next) => next is BulkAddLoadedState,
+                      builder: (context, current) =>
+                          current is BulkAddLoadedState
+                          ? _buildSubmitBar(context, current)
+                          : const SizedBox.shrink(),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
       ),
-    ));
+    );
   }
 
   /// Puts the hint above [body] without letting it push anything off screen.
@@ -683,7 +814,8 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
               controller: _textController,
               minLines: 2,
               maxLines: 4,
-              textInputAction: TextInputAction.newline,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _onParseButtonPressed(),
               keyboardType: TextInputType.multiline,
               decoration: InputDecoration(
                 hintText: S.of(context).bulkAddInputHint,
@@ -694,7 +826,9 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
                   onDictated: (_) => _onParsePressed(),
                 ),
                 filled: true,
-                fillColor: Theme.of(context).colorScheme.secondaryContainer,
+                fillColor: Theme.of(
+                  context,
+                ).colorScheme.surface.withValues(alpha: 0.45),
                 border: const OutlineInputBorder(
                   borderRadius: BorderRadius.all(Radius.circular(20)),
                   borderSide: BorderSide.none,
@@ -739,7 +873,11 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       );
     }
     if (state is BulkAddErrorState) {
-      return _centeredMessage(context, S.of(context).bulkAddSearchFailedLabel, recover: _lastPhoto != null);
+      return _centeredMessage(
+        context,
+        S.of(context).bulkAddSearchFailedLabel,
+        recover: _lastPhoto != null,
+      );
     }
     if (state is BulkAddPhotoErrorState) {
       return _centeredMessage(
@@ -775,8 +913,10 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
         // case wants a different photograph, the transient case wants the
         // connection or another attempt, and the billing case is settled on the
         // provider's own site — its sentence says so.
-        recover: state.error == BulkAddPhotoError.transient ||
-            state.error == BulkAddPhotoError.unreadable || state.error == BulkAddPhotoError.camera,
+        recover:
+            state.error == BulkAddPhotoError.transient ||
+            state.error == BulkAddPhotoError.unreadable ||
+            state.error == BulkAddPhotoError.camera,
         action: switch (state.error) {
           BulkAddPhotoError.unavailable ||
           BulkAddPhotoError.auth ||
@@ -827,18 +967,22 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       child: ListView.separated(
         padding: const EdgeInsets.symmetric(vertical: 8),
         itemCount: state.rows.length + (state.parseErrors.isEmpty ? 0 : 1),
-        separatorBuilder: (_, _) => const Divider(height: 1),
+        separatorBuilder: (_, _) => const SizedBox(height: 4),
         itemBuilder: (context, index) {
           if (index == state.rows.length) {
             return _buildParseErrors(context, state.parseErrors);
           }
-          return BlocBuilder<BulkAddBloc,BulkAddState>(
+          return BlocBuilder<BulkAddBloc, BulkAddState>(
             bloc: _bloc,
-            buildWhen: (old, next) => next is BulkAddLoadedState &&
-                index < next.rows.length && (old is! BulkAddLoadedState ||
-                index >= old.rows.length || !identical(old.rows[index], next.rows[index])),
-            builder: (context, current) => current is BulkAddLoadedState &&
-                index < current.rows.length ? _buildRow(context, current, index)
+            buildWhen: (old, next) =>
+                next is BulkAddLoadedState &&
+                index < next.rows.length &&
+                (old is! BulkAddLoadedState ||
+                    index >= old.rows.length ||
+                    !identical(old.rows[index], next.rows[index])),
+            builder: (context, current) =>
+                current is BulkAddLoadedState && index < current.rows.length
+                ? _buildRow(context, current, index)
                 : const SizedBox.shrink(),
           );
         },
@@ -1070,27 +1214,57 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(message, textAlign: TextAlign.center),
-            if (recover) Wrap(alignment: WrapAlignment.center, children: [
-              if (_lastPhoto != null)
-                Semantics(identifier: 'bulk-retry-photo', child: TextButton(
-                  onPressed: () {
-                    _resetAmountControllers();
-                    _bloc.add(ReadMealPhotoEvent(photo: _lastPhoto!,
-                      localeCode: Localizations.localeOf(context).languageCode,
-                      usesImperialUnits: _args.usesImperialUnits));
-                  }, child: const Text('原图重试'))),
-              Semantics(identifier:'bulk-repick-photo', child: TextButton(
-                onPressed: _onPhotoPressed, child: const Text('重选照片'))),
-              Semantics(identifier:'bulk-text-recovery', child: TextButton(
-                onPressed: () {
-                  _bloc.add(const SwitchToTextEvent());
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted) _textFocus.requestFocus();
-                  });
-                }, child: const Text('改用文字记'))),
-              Semantics(identifier:'bulk-manual-recovery', child: TextButton(
-                onPressed: _showQuickAdd, child: const Text('手动录入'))),
-            ]),
+            if (recover)
+              Wrap(
+                alignment: WrapAlignment.center,
+                children: [
+                  if (_lastPhoto != null)
+                    Semantics(
+                      identifier: 'bulk-retry-photo',
+                      child: TextButton(
+                        onPressed: () {
+                          _resetAmountControllers();
+                          _bloc.add(
+                            ReadMealPhotoEvent(
+                              photo: _lastPhoto!,
+                              localeCode: Localizations.localeOf(
+                                context,
+                              ).languageCode,
+                              usesImperialUnits: _args.usesImperialUnits,
+                            ),
+                          );
+                        },
+                        child: const Text('原图重试'),
+                      ),
+                    ),
+                  Semantics(
+                    identifier: 'bulk-repick-photo',
+                    child: TextButton(
+                      onPressed: _onPhotoPressed,
+                      child: const Text('重选照片'),
+                    ),
+                  ),
+                  Semantics(
+                    identifier: 'bulk-text-recovery',
+                    child: TextButton(
+                      onPressed: () {
+                        _bloc.add(const SwitchToTextEvent());
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) _textFocus.requestFocus();
+                        });
+                      },
+                      child: const Text('改用文字记'),
+                    ),
+                  ),
+                  Semantics(
+                    identifier: 'bulk-manual-recovery',
+                    child: TextButton(
+                      onPressed: _showQuickAdd,
+                      child: const Text('手动录入'),
+                    ),
+                  ),
+                ],
+              ),
             if (action != null)
               Semantics(
                 identifier: 'bulk-add-message-action',
@@ -1157,147 +1331,197 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
           borderRadius: 18,
           padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
           child: LayoutBuilder(
-          builder: (context, constraints) {
-            final available = constraints.maxWidth;
-            final actions = _rowActions(context, index, row);
-            // A `TextButton` is its label plus Material's padding, floored at
-            // its minimum size. At 2x on a 320dp screen the German "skip"
-            // alone measures 353px of the 288 this row gets, and a `Row`
-            // answers that by squeezing the name to nothing and overflowing
-            // by 65 anyway. #824.
-            final actionsWidth = actions.fold<double>(
-              0,
-              (sum, action) => sum + _actionWidth(context, action.label),
-            );
-            // Below this the name has no share of the line worth reading, so
-            // the controls take a line of their own and leave it the width.
-            final stacked =
-                available - actionsWidth <
-                MediaQuery.textScalerOf(context).scale(72);
+            builder: (context, constraints) {
+              final available = constraints.maxWidth;
+              final actions = _rowActions(context, index, row);
+              // A `TextButton` is its label plus Material's padding, floored at
+              // its minimum size. At 2x on a 320dp screen the German "skip"
+              // alone measures 353px of the 288 this row gets, and a `Row`
+              // answers that by squeezing the name to nothing and overflowing
+              // by 65 anyway. #824.
+              final actionsWidth = actions.fold<double>(
+                0,
+                (sum, action) => sum + _actionWidth(context, action.label),
+              );
+              // Below this the name has no share of the line worth reading, so
+              // the controls take a line of their own and leave it the width.
+              final stacked =
+                  available - actionsWidth <
+                  MediaQuery.textScalerOf(context).scale(72);
 
-            final buttons = [
-              for (final action in actions)
-                TextButton(
-                  onPressed: action.onPressed,
-                  child: Text(action.label),
-                ),
-            ];
-
-            final titleBlock = InkWell(
-              onTap: row.isResolved
-                  ? () => _showCandidatePicker(index, row)
-                  : null,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // User content inside a Row: shrink to fit before
-                  // ellipsizing, never wrap (AGENTS.md).
-                  AutoSizeText(
-                    title,
-                    maxLines: 1,
-                    minFontSize: 12,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
-                      decoration: row.skipped
-                          ? TextDecoration.lineThrough
-                          : null,
-                    ),
+              final buttons = [
+                for (final action in actions)
+                  TextButton(
+                    onPressed: action.onPressed,
+                    child: Text(action.label),
                   ),
-                  // The brand names *which* food this is; a warning only
-                  // qualifies it. They were alternatives, and that inverted
-                  // the intent below: the more doubtful a row looked, the
-                  // less identifying detail it showed. #847 found the cost
-                  // on a Pixel 6 — "Spiegeleier" resolved to Haribo's gummy
-                  // sweets, and because the row also carried a unit warning,
-                  // the word "Haribo" never reached the screen. The one
-                  // field that gives the mistake away is the one a warning
-                  // used to hide, so it is now unconditional.
-                  if (meal?.brands != null)
-                    Text(
-                      meal!.brands!,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+              ];
+
+              final titleBlock = InkWell(
+                onTap: row.isResolved
+                    ? () => _showCandidatePicker(index, row)
+                    : null,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // User content inside a Row: shrink to fit before
+                    // ellipsizing, never wrap (AGENTS.md).
+                    AutoSizeText(
+                      title,
+                      maxLines: 1,
+                      minFontSize: 12,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        decoration: row.skipped
+                            ? TextDecoration.lineThrough
+                            : null,
                       ),
                     ),
-                  if (!row.isResolved)
+                    // The brand names *which* food this is; a warning only
+                    // qualifies it. They were alternatives, and that inverted
+                    // the intent below: the more doubtful a row looked, the
+                    // less identifying detail it showed. #847 found the cost
+                    // on a Pixel 6 — "Spiegeleier" resolved to Haribo's gummy
+                    // sweets, and because the row also carried a unit warning,
+                    // the word "Haribo" never reached the screen. The one
+                    // field that gives the mistake away is the one a warning
+                    // used to hide, so it is now unconditional.
+                    if (meal?.brands != null)
+                      Text(
+                        meal!.brands!,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    if (!row.isResolved)
+                      Text(
+                        S.of(context).bulkAddNoMatchLabel,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.error,
+                        ),
+                      )
+                    else if (row.isLowConfidence)
+                      Text(
+                        S.of(context).bulkAddUncertainLabel,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.tertiary,
+                        ),
+                      )
+                    // A bare count the app could not interpret. Shown
+                    // below a doubtful match, because a wrong food
+                    // matters more than a wrong unit on the right one.
+                    else if (row.amountNeedsCheck)
+                      Text(
+                        S.of(context).bulkAddCheckAmountLabel,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.tertiary,
+                        ),
+                      )
+                    // Last, and the quietest of the four. The others say
+                    // something is probably wrong; this only says the number
+                    // is the app's rather than the user's, so it takes the
+                    // muted surface colour instead of an accent. #864.
+                    else if (row.amountIsProvisional)
+                      Text(
+                        S.of(context).bulkAddDefaultAmountLabel,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ),
+              );
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (stacked)
+                    // Stretched, so each label is bounded by the line rather
+                    // than by whatever is left of it.
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [titleBlock, ...buttons],
+                    )
+                  else
+                    // Unchanged wherever they fit, which is every ordinary
+                    // text size: name on the left, controls on the right.
+                    Row(
+                      children: [
+                        Expanded(child: titleBlock),
+                        ...buttons,
+                      ],
+                    ),
+                  if (!faded && row.amountWouldBeWrong) ...[
                     Text(
-                      S.of(context).bulkAddNoMatchLabel,
+                      '待确认：请核对数量并重新选择单位后再保存。',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: theme.colorScheme.error,
                       ),
-                    )
-                  else if (row.isLowConfidence)
-                    Text(
-                      S.of(context).bulkAddUncertainLabel,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.tertiary,
+                    ),
+                    if (row.replacementNeedsCheck)
+                      Wrap(
+                        children: [
+                          if (row.previousTotal != null && meal != null)
+                            TextButton(
+                              onPressed: () => _bloc.add(
+                                ChangeRowUnitEvent(
+                                  index,
+                                  meal.isLiquid ? 'ml' : 'g',
+                                  keepTotal: true,
+                                ),
+                              ),
+                              child: Text(
+                                '保留总量 ${_oneDecimal(row.previousTotal!)} ${meal.isLiquid ? "ml" : "g"}',
+                              ),
+                            ),
+                          if (isPortionUnit(row.unit) && !row.invalidServing)
+                            TextButton(
+                              onPressed: () => _bloc.add(
+                                ChangeRowUnitEvent(index, row.unit),
+                              ),
+                              child: const Text('保留份数'),
+                            ),
+                        ],
                       ),
-                    )
-                  // A bare count the app could not interpret. Shown
-                  // below a doubtful match, because a wrong food
-                  // matters more than a wrong unit on the right one.
-                  else if (row.amountNeedsCheck)
-                    Text(
-                      S.of(context).bulkAddCheckAmountLabel,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.tertiary,
-                      ),
-                    )
-                  // Last, and the quietest of the four. The others say
-                  // something is probably wrong; this only says the number
-                  // is the app's rather than the user's, so it takes the
-                  // muted surface colour instead of an accent. #864.
-                  else if (row.amountIsProvisional)
-                    Text(
-                      S.of(context).bulkAddDefaultAmountLabel,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+                  ],
+                  if (meal != null)
+                    Builder(
+                      builder: (_) {
+                        final visual = FoodVisualLookup.resolveForIntakeSync(
+                          code: meal.code,
+                          name: meal.name,
+                        );
+                        return FoodCoverAvatar(
+                          category: visual.meta?.category ?? '自定义',
+                          isSupplement: visual.meta?.isSupplement ?? false,
+                          absPhotoPath: visual.absPhotoPath,
+                          size: 40,
+                        );
+                      },
+                    ),
+                  if (row.meal?.brands?.startsWith('AI 估算') == true)
+                    Text(row.meal!.brands!, style: theme.textTheme.bodySmall),
+                  _addonControls(row),
+                  Semantics(
+                    identifier: 'bulk-ai-estimate',
+                    child: TextButton(
+                      onPressed: _estimating.contains(row.resolved.parsed)
+                          ? null
+                          : () => _estimateRow(index, row),
+                      child: Text(
+                        _estimating.contains(row.resolved.parsed)
+                            ? '正在估算…'
+                            : 'AI 估算热量',
                       ),
                     ),
-                ],
-              ),
-            );
-
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (stacked)
-                  // Stretched, so each label is bounded by the line rather
-                  // than by whatever is left of it.
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [titleBlock, ...buttons],
-                  )
-                else
-                  // Unchanged wherever they fit, which is every ordinary
-                  // text size: name on the left, controls on the right.
-                  Row(
-                    children: [
-                      Expanded(child: titleBlock),
-                      ...buttons,
-                    ],
                   ),
-                if (!faded && row.amountWouldBeWrong) ...[
-                  Text('待确认：请核对数量并重新选择单位后再保存。',
-                    style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error)),
-                  if (row.replacementNeedsCheck)
-                    Wrap(children: [
-                      if (row.previousTotal != null && meal != null)
-                        TextButton(onPressed: () => _bloc.add(ChangeRowUnitEvent(
-                          index, meal.isLiquid ? 'ml' : 'g', keepTotal: true)),
-                          child: Text('保留总量 ${_oneDecimal(row.previousTotal!)} ${meal.isLiquid ? "ml" : "g"}')),
-                      if (isPortionUnit(row.unit) && !row.invalidServing)
-                        TextButton(onPressed: () => _bloc.add(ChangeRowUnitEvent(index,row.unit)),
-                            child: const Text('保留份数')),
-                    ]),
+                  if (!faded)
+                    _buildAmountRow(context, state, index, row, available),
                 ],
-                if (!faded)
-                  _buildAmountRow(context, state, index, row, available),
-              ],
-            );
-          },
-        ),
+              );
+            },
+          ),
         ),
       ),
     );
@@ -1372,13 +1596,16 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
     // widths in the app. #824.
     final fieldWidth = MediaQuery.textScalerOf(context).scale(84);
     final unitWidth = _unitDropdownWidth(context, row) + _unitPillPadding;
-    final energyText = row.amountWouldBeWrong ? '—' : _energyLabel(context, row);
+    final energyText = row.amountWouldBeWrong
+        ? '—'
+        : _energyLabel(context, row);
     final detailText = _energyDetailLabel(context, row);
     final energyWidth = math.max(
       _textWidth(context, energyText, theme.textTheme.titleSmall),
       _textWidth(context, detailText, theme.textTheme.bodySmall),
     );
-    final stacked = available < fieldWidth + 8 + unitWidth + 8 + math.min(energyWidth, 110);
+    final stacked =
+        available < fieldWidth + 8 + unitWidth + 8 + math.min(energyWidth, 110);
 
     final field = TextField(
       controller: controller,
@@ -1390,9 +1617,12 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       decoration: InputDecoration(
         hintText: S.of(context).quantityLabel,
         isDense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 10,
+        ),
         filled: true,
-        fillColor: theme.colorScheme.secondaryContainer.withValues(alpha: 0.72),
+        fillColor: theme.colorScheme.surface.withValues(alpha: 0.45),
         border: const OutlineInputBorder(
           borderRadius: BorderRadius.all(Radius.circular(14)),
           borderSide: BorderSide.none,
@@ -1410,7 +1640,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       height: 40,
       padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
-        color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.72),
+        color: theme.colorScheme.surface.withValues(alpha: 0.45),
         borderRadius: BorderRadius.circular(14),
       ),
       child: DropdownButtonHideUnderline(
@@ -1541,8 +1771,10 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
     if (meal == null) return '';
     final quantity = double.tryParse(row.amountText.replaceAll(',', '.'));
     if (quantity == null || quantity <= 0) return '';
-    final kcal = kcalForQuantity(quantity, row.effectiveUnit, meal);
-    return kcal == null ? '' : EnergyDisplay.formatWithUnit(context, kcal);
+    final composed = _compose(row);
+    final kcal =
+        composed.amount * (composed.meal.nutriments.energyPerUnit ?? 0);
+    return EnergyDisplay.formatWithUnit(context, kcal);
   }
 
   /// The line under the energy figure, or empty when there is nothing to
@@ -1556,14 +1788,19 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
     final unit = row.effectiveUnit;
     final base = convertQuantityToBaseUnit(quantity, unit, meal);
     final s = S.of(context);
-    if (isPortionUnit(unit) || unit == "oz" || unit == "fl oz" || unit == "fl.oz") {
+    if (!_addonFoods.containsKey(meal.code) &&
+        (isPortionUnit(unit) ||
+            unit == "oz" ||
+            unit == "fl oz" ||
+            unit == "fl.oz")) {
       final baseUnit = meal.isLiquid ? s.milliliterUnit : s.gramUnit;
       return '≈ ${base.round()} $baseUnit';
     }
-    final n = meal.nutriments;
+    final composed = _compose(row);
+    final n = composed.meal.nutriments;
     String part(String label, double? per100) => per100 == null
         ? ''
-        : '${label.toUpperCase()} ${_oneDecimal(per100 * base / 100)}';
+        : '${label.toUpperCase()} ${_oneDecimal(per100 * composed.amount / 100)}';
     return [
       part(s.proteinLabelShort, n.proteins100),
       part(s.carbsLabelShort, n.carbohydrates100),
@@ -1635,6 +1872,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
 
   Widget _buildSubmitBar(BuildContext context, BulkAddLoadedState state) {
     final count = state.loggableCount;
+    final reviewPending = _pendingId != null && !state.fullyReviewed;
     // The total of what the button will log, so the batch can be judged
     // before it reaches the diary rather than after. Kept per row so the
     // total is the sum of the rows as shown (#1469).
@@ -1643,7 +1881,8 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       final quantity = double.tryParse(row.amountText.replaceAll(',', '.'));
       if (quantity == null || quantity <= 0) continue;
       rowKcals.add(
-        kcalForQuantity(quantity, row.effectiveUnit, row.meal!) ?? 0,
+        _compose(row).amount *
+            (_compose(row).meal.nutriments.energyPerUnit ?? 0),
       );
     }
     return SafeArea(
@@ -1653,7 +1892,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
         child: Semantics(
           identifier: 'bulk-add-submit',
           child: FilledButton(
-            onPressed: count == 0 || _submitting
+            onPressed: count == 0 || _submitting || reviewPending
                 ? null
                 : () => _onSubmitPressed(state),
             style: FilledButton.styleFrom(
@@ -1666,7 +1905,9 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
             // instead of squeezing it — the label is the action.
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final label = _args.logTray == null
+                final label = reviewPending
+                    ? '请先核对或跳过待确认项'
+                    : _args.logTray == null
                     ? S.of(context).bulkAddSubmitLabel(count)
                     : S.of(context).bulkAddToListLabel(count);
                 final kcal = count > 0
@@ -1715,6 +1956,14 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
   }
 
   void _onParsePressed() {
+    final hint = extractMealTypeHint(_textController.text);
+    if (hint.type != null) {
+      setState(() => _selectedMealType = hint.type);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已根据描述切换餐次')));
+    }
+    _textController.text = hint.text;
     _pendingId = null;
     _lastPhoto = null;
     FocusScope.of(context).unfocus();
@@ -1805,9 +2054,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       return;
     }
     // A cancelled picker is not a failure and says nothing to the user.
-    if (picked == null || !mounted) return;
-    _pendingId = null;
-    _lastPhoto = null;
+    if (picked == null || !mounted || _submitting) return;
 
     final MealPhoto? photo;
     try {
@@ -1835,8 +2082,9 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       return;
     }
 
+    if (_submitting) return;
+    _pendingId = null;
     setState(() => _lastPhoto = photo);
-    // A photo replaces the previous batch, so the old controllers go with it.
     _resetAmountControllers();
 
     _bloc.add(
@@ -1877,10 +2125,19 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
               ),
+              ListTile(
+                title: const Text('AI 估算热量'),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  unawaited(_estimateRow(index, row));
+                },
+              ),
               for (var i = 0; i < row.resolved.candidates.length; i++)
                 ListTile(
                   title: Text(row.resolved.candidates[i].name ?? ''),
-                  subtitle: Text(_candidateInfo(context, row.resolved.candidates[i])),
+                  subtitle: Text(
+                    _candidateInfo(context, row.resolved.candidates[i]),
+                  ),
                   trailing: i == row.selectedIndex
                       ? const Icon(Icons.check)
                       : null,
@@ -1897,7 +2154,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
   String _candidateInfo(BuildContext context, MealEntity meal) {
     final base = meal.isLiquid ? 'ml' : 'g';
     final kcal = kcalForQuantity(100, base, meal);
-    final source = switch(meal.source) {
+    final source = switch (meal.source) {
       MealSourceEntity.fdc => '标准库',
       MealSourceEntity.off => 'Open Food Facts',
       MealSourceEntity.recipe => '食谱',
@@ -1905,10 +2162,149 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       MealSourceEntity.unknown => '其他',
     };
     return [
-      source, if (meal.brands?.isNotEmpty == true) meal.brands!,
-      if (kcal != null) '${EnergyDisplay.formatWithUnit(context,kcal)}/100 $base',
-      if (meal.servingQuantity != null) '每份 ${_oneDecimal(meal.servingQuantity!)} $base',
+      source,
+      if (meal.brands?.isNotEmpty == true) meal.brands!,
+      if (kcal != null)
+        '${EnergyDisplay.formatWithUnit(context, kcal)}/100 $base',
+      if (meal.servingQuantity != null)
+        '每份 ${_oneDecimal(meal.servingQuantity!)} $base',
     ].join(' · ');
+  }
+
+  ({MealEntity meal, double amount}) _compose(BulkAddRow row) {
+    final amount = double.tryParse(row.amountText.replaceAll(',', '.')) ?? 0;
+    final grams = convertQuantityToBaseUnit(
+      amount,
+      row.effectiveUnit,
+      row.meal!,
+    );
+    final item = _addonFoods[row.meal!.code];
+    if (item == null || item.addons.isEmpty) {
+      return (meal: row.meal!, amount: grams);
+    }
+    final selected = _selection(row, item);
+    return composeMealWithAddon(
+      item: item,
+      baseGrams: grams,
+      addon: selected.addon,
+      addonMultiplier: selected.multiplier,
+    );
+  }
+
+  ({String code, FoodAddonOption? addon, double multiplier}) _selection(
+    BulkAddRow row,
+    FoodLibraryItem item,
+  ) {
+    final old = _addonSelections[row.resolved.parsed];
+    if (old != null && old.code == item.id) return old;
+    final picked = selectMealAddon(
+      '${row.resolved.parsed.query} ${_textController.text}',
+      item.addons,
+    );
+    return _addonSelections[row.resolved.parsed] = (
+      code: item.id,
+      addon: picked.addon,
+      multiplier: picked.multiplier,
+    );
+  }
+
+  Widget _addonControls(BulkAddRow row) {
+    final item = _addonFoods[row.meal?.code];
+    if (item == null || item.addons.isEmpty) return const SizedBox.shrink();
+    final selected = _selection(row, item);
+    return Wrap(
+      spacing: 4,
+      children: [
+        for (final addon in item.addons)
+          ChoiceChip(
+            label: Text(addon.name),
+            selected: selected.addon?.id == addon.id,
+            onSelected: (_) => setState(
+              () => _addonSelections[row.resolved.parsed] = (
+                code: item.id,
+                addon: addon,
+                multiplier: selected.multiplier == 0 ? 1 : selected.multiplier,
+              ),
+            ),
+          ),
+        for (final entry in {
+          0.0: '不加料',
+          0.5: '半包 0.5x',
+          1.0: '整包 1x',
+          2.0: '2包',
+        }.entries)
+          ChoiceChip(
+            label: Text(entry.value),
+            selected: selected.multiplier == entry.key,
+            onSelected: (_) => setState(
+              () => _addonSelections[row.resolved.parsed] = (
+                code: item.id,
+                addon: entry.key == 0
+                    ? null
+                    : selected.addon ?? item.addons.first,
+                multiplier: entry.key,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _estimateRow(int index, BulkAddRow row) async {
+    if (_submitting || _estimating.contains(row.resolved.parsed)) return;
+    final controller = TextEditingController(
+      text: '${row.resolved.parsed.query} ${row.amountText} ${row.unit}',
+    );
+    final description = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('AI 估算热量'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('填写品牌、规格和份量。将发送至当前 AI 服务，结果仅供本次记餐核对。'),
+            Semantics(
+              identifier: 'bulk-estimate-description',
+              child: TextField(controller: controller, maxLines: 3),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, controller.text),
+            child: const Text('开始估算'),
+          ),
+        ],
+      ),
+    );
+    // Dialog removal animates after its future completes.
+    if (description == null || !mounted) return;
+    setState(() => _estimating.add(row.resolved.parsed));
+    final client = http.Client();
+    try {
+      final estimate = await AiMealNutritionEstimator(
+        locator<AiCredentialStorage>(),
+        client,
+      ).estimate(description);
+      if (mounted && !_submitting) {
+        _bloc.add(
+          EstimateRowEvent(index, row, estimate.meal, estimate.servingGrams),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    } finally {
+      client.close();
+      if (mounted) setState(() => _estimating.remove(row.resolved.parsed));
+    }
   }
 
   void _showQuickAdd() {
@@ -1917,7 +2313,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       isScrollControlled: true,
       showDragHandle: true,
       builder: (_) => QuickAddBottomSheet(
-        intakeType: _args.intakeTypeEntity,
+        intakeType: _selectedMealType ?? _args.intakeTypeEntity,
         day: _args.day,
         logTray: _args.logTray,
         // The reviewed rows join the list only when the batch is confirmed,
@@ -1934,7 +2330,11 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
   /// written — a half-logged meal with no rollback. Checking every row up
   /// front is what makes the batch all-or-nothing.
   Future<void> _onSubmitPressed(BulkAddLoadedState state) async {
-    if (_submitting || state != _bloc.state) return;
+    if (_submitting ||
+        state != _bloc.state ||
+        (_pendingId != null && !state.fullyReviewed)) {
+      return;
+    }
     // Validate the whole batch before writing any of it. addIntake parses
     // the amount with `double.parse` and no guard, so one bad row would
     // otherwise throw mid-loop and leave the rows before it already
@@ -1948,8 +2348,17 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
     // Indexed over `rows` rather than `loggableRows`, because the failures
     // are marked on the rows themselves and a filtered iterable cannot say
     // which row it came from.
+    if (state.rows.isNotEmpty &&
+        state.parseErrors.isEmpty &&
+        state.source != BulkAddReadSource.photo) {
+      unawaited(
+        RecentBulkTextStore.save(
+          _textController.text,
+        ).catchError((Object _) {}),
+      );
+    }
     final invalid = <int, BulkAddQuantityError>{};
-    final writes = <({BulkAddRow row, double amount})>[];
+    final writes = <({BulkAddRow row, MealEntity meal, double amount})>[];
     for (var index = 0; index < state.rows.length; index++) {
       final row = state.rows[index];
       if (!row.willBeLogged) continue;
@@ -1961,17 +2370,14 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       }
       // Cannot throw: `quantityError` returned null, which required this
       // same text to parse.
-      final quantity = double.parse(row.amountText.trim().replaceAll(',', '.'));
+
       // Store the value the intake is actually written with: nutriment
       // values are per gram/millilitre, so oz / fl.oz / serving have to be
       // converted first. Logging the raw amount stores 4 g for 4 oz.
       writes.add((
         row: row,
-        amount: convertQuantityToBaseUnit(
-          quantity,
-          row.effectiveUnit,
-          row.meal!,
-        ),
+        meal: _compose(row).meal,
+        amount: _compose(row).amount,
       ));
     }
 
@@ -2015,7 +2421,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       logTray.addAll([
         for (final write in writes)
           LogTrayItem(
-            meal: write.row.meal!,
+            meal: write.meal,
             unit: storedUnit(write.row.effectiveUnit),
             amount: write.amount,
             amountLabel:
@@ -2055,18 +2461,28 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
           // against. #864 decision 3.
           storedUnit(write.row.effectiveUnit),
           write.amount.toString(),
-          _args.intakeTypeEntity,
-          write.row.meal!,
+          _selectedMealType ?? _args.intakeTypeEntity,
+          write.meal,
           _args.day,
         );
       }
+
       if (pending != null && state.source == BulkAddReadSource.photo) {
         await PendingMealPhotoStore.saveBatch(
-          id: pending, imagePath: _args.initialPhotoPath!,
-          keys: [for (final w in writes) jsonEncode([
-            w.row.meal!.source.name, w.row.meal!.code, w.row.meal!.name,
-            w.amount, storedUnit(w.row.effectiveUnit),
-          ])],
+          id: pending,
+          imagePath: _args.initialPhotoPath!,
+          keys: [
+            for (final w in writes)
+              IdGenerator.getContentID(
+                jsonEncode([
+                  w.row.meal!.source.name,
+                  w.row.meal!.code,
+                  w.row.meal!.name,
+                  w.amount,
+                  storedUnit(w.row.effectiveUnit),
+                ]),
+              ),
+          ],
           complete: state.fullyReviewed,
           write: save,
         );
@@ -2080,8 +2496,15 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       if (!mounted) return;
       setState(() => _submitting = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(pending == null ? S.of(context).bulkAddSearchFailedLabel :
-            e is StateError ? e.message : '保存未完成，原图已保留。重试时会跳过已保存项。')),
+        SnackBar(
+          content: Text(
+            pending == null
+                ? S.of(context).bulkAddSearchFailedLabel
+                : e is StateError
+                ? e.message
+                : '保存未完成，原图已保留。重试时会跳过已保存项。',
+          ),
+        ),
       );
       return;
     }
@@ -2104,35 +2527,58 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
 class _ReadProgress extends StatefulWidget {
   final bool ownServer;
   final VoidCallback cancel;
-  const _ReadProgress({super.key,required this.ownServer,required this.cancel});
+  const _ReadProgress({
+    super.key,
+    required this.ownServer,
+    required this.cancel,
+  });
   @override
   State<_ReadProgress> createState() => _ReadProgressState();
 }
+
 class _ReadProgressState extends State<_ReadProgress> {
   int stage = 0;
   late final Timer first, slow;
   @override
   void initState() {
     super.initState();
-    first = Timer(const Duration(seconds:8),()=>setState(()=>stage=1));
-    slow = Timer(const Duration(seconds:20),()=>setState(()=>stage=2));
+
+    first = Timer(const Duration(seconds: 8), () => setState(() => stage = 1));
+    slow = Timer(const Duration(seconds: 20), () => setState(() => stage = 2));
   }
+
   @override
   void dispose() {
     first.cancel();
     slow.cancel();
     super.dispose();
   }
+
   @override
-  Widget build(BuildContext context) => Center(child: SingleChildScrollView(
-    child: Column(mainAxisSize: MainAxisSize.min, children: [
-      if (stage > 0) Text(stage == 1 ? '正在分析菜品与份量…' : '响应较慢，可以继续等待或取消',
-          textAlign:TextAlign.center),
-      if (widget.ownServer) OwnServerWaitIndicator(onCancel:widget.cancel)
-      else ...[
-        const CircularProgressIndicator(),
-        Semantics(identifier:'bulk-cancel-read',child: TextButton(
-            onPressed:widget.cancel,child:const Text('取消'))),
-      ],
-    ])));
+  Widget build(BuildContext context) => Center(
+    child: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (stage > 0)
+            Text(
+              stage == 1 ? '正在分析菜品与份量…' : '响应较慢，可以继续等待或取消',
+              textAlign: TextAlign.center,
+            ),
+          if (widget.ownServer)
+            OwnServerWaitIndicator(onCancel: widget.cancel)
+          else ...[
+            const CircularProgressIndicator(),
+            Semantics(
+              identifier: 'bulk-cancel-read',
+              child: TextButton(
+                onPressed: widget.cancel,
+                child: const Text('取消'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    ),
+  );
 }

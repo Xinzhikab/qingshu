@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:opennutritracker/features/add_meal/domain/entity/meal_portion_entity.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +8,7 @@ import 'package:opennutritracker/core/domain/entity/intake_type_entity.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_nutriments_entity.dart';
 import 'package:opennutritracker/features/add_meal/util/meal_relevance_ranker.dart';
+import 'package:opennutritracker/features/food_library/data/food_addon_option.dart';
 import 'package:opennutritracker/features/food_library/data/food_meal_slot_store.dart';
 import 'package:opennutritracker/features/food_library/data/food_photo_store.dart';
 import 'package:opennutritracker/features/food_library/data/food_visual_lookup.dart';
@@ -20,7 +22,8 @@ class FoodServingOption {
 
   Map<String, dynamic> toMap() => {'l': label, 'g': grams};
 
-  factory FoodServingOption.fromMap(Map<String, dynamic> map) => FoodServingOption(
+  factory FoodServingOption.fromMap(Map<String, dynamic> map) =>
+      FoodServingOption(
         label: (map['l'] ?? '1份').toString(),
         grams: (map['g'] as num?)?.toDouble() ?? 100.0,
       );
@@ -28,7 +31,9 @@ class FoodServingOption {
 
 /// 结构化微量元素解析与按比例放缩工具（兼容千分位逗号与中文前缀如「约1,000mg」）。
 class MicroDoseParser {
-  static final _numPattern = RegExp(r'(\d+(?:,\d+)*(?:\.\d+)?)\s*([a-zA-Zμµ%]+|[\u4e00-\u9fa5]+)?');
+  static final _numPattern = RegExp(
+    r'(\d+(?:,\d+)*(?:\.\d+)?)\s*([a-zA-Zμµ%]+|[\u4e00-\u9fa5]+)?',
+  );
 
   static ({double value, String unit})? parse(String raw) {
     final cleaned = raw.trim();
@@ -94,7 +99,9 @@ class FoodLibraryItem {
   final double? vitaminDUg100;
   final double? vitaminB12Ug100;
   final List<FoodServingOption> servings;
-  final Map<String, String> micronutrients; // 补给品微量元素/核心成分（如 维D: 2000 IU, Omega-3: 1000 mg）
+  final List<FoodAddonOption> addons; // 可选口味 / 调料包变体（如泡面料包、酱料包、蛋白粉口味）
+  final Map<String, String>
+  micronutrients; // 补给品微量元素/核心成分（如 维D: 2000 IU, Omega-3: 1000 mg）
   final double? microBaseGrams; // 显式记录 micronutrients 对应的基准克数（不随常用份量改动而漂移）
   final String? timingTag; // 补给品服用时机：练前/练中/练后/随餐/睡前
   final String? notes;
@@ -126,6 +133,7 @@ class FoodLibraryItem {
     this.vitaminDUg100,
     this.vitaminB12Ug100,
     this.servings = const [],
+    this.addons = const [],
     this.micronutrients = const {},
     this.microBaseGrams,
     this.timingTag,
@@ -134,6 +142,74 @@ class FoodLibraryItem {
     this.isCurated = false,
     this.isSupplement = false,
   });
+
+  FoodLibraryItem copyWith({
+    String? id,
+    String? name,
+    String? category,
+    String? brand,
+    String? barcode,
+    String? baseUnit,
+    double? kcal100,
+    double? protein100,
+    double? carbs100,
+    double? fat100,
+    double? fiber100,
+    double? sugars100,
+    double? saturatedFat100,
+    double? sodiumMg100,
+    double? potassiumMg100,
+    double? magnesiumMg100,
+    double? calciumMg100,
+    double? ironMg100,
+    double? zincMg100,
+    double? vitaminCMg100,
+    double? vitaminDUg100,
+    double? vitaminB12Ug100,
+    List<FoodServingOption>? servings,
+    List<FoodAddonOption>? addons,
+    Map<String, String>? micronutrients,
+    double? microBaseGrams,
+    String? timingTag,
+    String? notes,
+    bool? isUserCustom,
+    bool? isCurated,
+    bool? isSupplement,
+  }) {
+    return FoodLibraryItem(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      category: category ?? this.category,
+      brand: brand ?? this.brand,
+      barcode: barcode ?? this.barcode,
+      baseUnit: baseUnit ?? this.baseUnit,
+      kcal100: kcal100 ?? this.kcal100,
+      protein100: protein100 ?? this.protein100,
+      carbs100: carbs100 ?? this.carbs100,
+      fat100: fat100 ?? this.fat100,
+      fiber100: fiber100 ?? this.fiber100,
+      sugars100: sugars100 ?? this.sugars100,
+      saturatedFat100: saturatedFat100 ?? this.saturatedFat100,
+      sodiumMg100: sodiumMg100 ?? this.sodiumMg100,
+      potassiumMg100: potassiumMg100 ?? this.potassiumMg100,
+      magnesiumMg100: magnesiumMg100 ?? this.magnesiumMg100,
+      calciumMg100: calciumMg100 ?? this.calciumMg100,
+      ironMg100: ironMg100 ?? this.ironMg100,
+      zincMg100: zincMg100 ?? this.zincMg100,
+      vitaminCMg100: vitaminCMg100 ?? this.vitaminCMg100,
+      vitaminDUg100: vitaminDUg100 ?? this.vitaminDUg100,
+      vitaminB12Ug100: vitaminB12Ug100 ?? this.vitaminB12Ug100,
+      servings: servings ?? this.servings,
+      addons: addons ?? this.addons,
+      micronutrients: micronutrients ?? this.micronutrients,
+      microBaseGrams: microBaseGrams ?? this.microBaseGrams,
+      timingTag: timingTag ?? this.timingTag,
+      notes: notes ?? this.notes,
+      isUserCustom: isUserCustom ?? this.isUserCustom,
+      isCurated: isCurated ?? this.isCurated,
+      isSupplement: isSupplement ?? this.isSupplement,
+    );
+  }
 
   bool get isBrandItem =>
       !isUserCustom &&
@@ -175,10 +251,10 @@ class FoodLibraryItem {
   /// 微量元素对应的有效基准重量：优先显式 [microBaseGrams]，其次主份量，最后 100g/ml。
   double get effectiveMicroBaseGrams =>
       (microBaseGrams != null && microBaseGrams! > 0)
-          ? microBaseGrams!
-          : ((primaryServing != null && primaryServing!.grams > 0)
-              ? primaryServing!.grams
-              : 100.0);
+      ? microBaseGrams!
+      : ((primaryServing != null && primaryServing!.grams > 0)
+            ? primaryServing!.grams
+            : 100.0);
 
   /// 按当前食用量 [currentGrams] 与显式基准重量精确缩放微量元素剂量。
   Map<String, String> scaledMicronutrients(double currentGrams) {
@@ -245,7 +321,11 @@ class FoodLibraryItem {
         // 目标单位 mg
         if (u == 'g' || u == '克') {
           amountInTargetUnit = parsed.value * 1000.0;
-        } else if (u == 'ug' || u == 'µg' || u == 'μg' || u == 'mcg' || u == '微克') {
+        } else if (u == 'ug' ||
+            u == 'µg' ||
+            u == 'μg' ||
+            u == 'mcg' ||
+            u == '微克') {
           amountInTargetUnit = parsed.value / 1000.0;
         } else {
           amountInTargetUnit = parsed.value; // 默认 mg
@@ -262,9 +342,10 @@ class FoodLibraryItem {
     final brandLabel = (brand != null && brand!.isNotEmpty)
         ? '$brand · $category'
         : (isUserCustom
-            ? '我的食物库 · $category'
-            : (isSupplement ? '运动补给品 · $category' : '中国食物成分表 · $category'));
-    final resolvedSodiumMg100 = sodiumMg100 ??
+              ? '我的食物库 · $category'
+              : (isSupplement ? '运动补给品 · $category' : '中国食物成分表 · $category'));
+    final resolvedSodiumMg100 =
+        sodiumMg100 ??
         _extractMicroPer100(
           const ['钠', 'sodium'],
           exactSymbols: const ['na'],
@@ -281,6 +362,15 @@ class FoodLibraryItem {
       mealUnit: baseUnit,
       servingQuantity: hasServing ? primary.grams : 100,
       servingUnit: baseUnit,
+      portions: [
+        for (final serving in servings)
+          if (serving.grams.isFinite && serving.grams > 0)
+            MealPortionEntity(
+              label: serving.label,
+              gramWeight: serving.grams,
+              localized: true,
+            ),
+      ],
       servingSize: hasServing
           ? '${primary.label} (${primary.grams.round()}$baseUnit)'
           : '100$baseUnit',
@@ -294,80 +384,94 @@ class FoodLibraryItem {
         fiber100: fiber100,
         // MealNutrimentsEntity.sodium100 的存储单位即为 mg/100g，不可再除以 1000
         sodium100: resolvedSodiumMg100,
-        potassium100: potassiumMg100 ??
+        potassium100:
+            potassiumMg100 ??
             _extractMicroPer100(
               const ['钾', 'potassium'],
               exactSymbols: const ['k'],
               targetIsUg: false,
             ),
-        magnesium100: magnesiumMg100 ??
+        magnesium100:
+            magnesiumMg100 ??
             _extractMicroPer100(
               const ['镁', 'magnesium'],
               exactSymbols: const ['mg'],
               targetIsUg: false,
             ),
-        calcium100: calciumMg100 ??
+        calcium100:
+            calciumMg100 ??
             _extractMicroPer100(
               const ['钙', 'calcium'],
               exactSymbols: const ['ca'],
               excludeSubstrings: const ['胆钙化醇', '麦角钙化醇', '泛酸钙'],
               targetIsUg: false,
             ),
-        iron100: ironMg100 ??
+        iron100:
+            ironMg100 ??
             _extractMicroPer100(
               const ['铁', 'iron'],
               exactSymbols: const ['fe'],
               targetIsUg: false,
             ),
-        zinc100: zincMg100 ??
+        zinc100:
+            zincMg100 ??
             _extractMicroPer100(
               const ['锌', 'zinc'],
               exactSymbols: const ['zn'],
               targetIsUg: false,
             ),
-        vitaminC100: vitaminCMg100 ??
-            _extractMicroPer100(
-              const ['维c', '维生素c', 'vc', 'vitaminc'],
-              targetIsUg: false,
-            ),
-        vitaminD100: vitaminDUg100 ??
+        vitaminC100:
+            vitaminCMg100 ??
+            _extractMicroPer100(const [
+              '维c',
+              '维生素c',
+              'vc',
+              'vitaminc',
+            ], targetIsUg: false),
+        vitaminD100:
+            vitaminDUg100 ??
             _extractMicroPer100(
               const ['维d', '维生素d', 'vd', 'vitamind'],
               targetIsUg: true,
               isVitaminD: true,
             ),
-        vitaminB12100: vitaminB12Ug100 ??
-            _extractMicroPer100(
-              const ['维b12', '维生素b12', 'vb12', 'b12', 'vitaminb12'],
-              targetIsUg: true,
-            ),
+        vitaminB12100:
+            vitaminB12Ug100 ??
+            _extractMicroPer100(const [
+              '维b12',
+              '维生素b12',
+              'vb12',
+              'b12',
+              'vitaminb12',
+            ], targetIsUg: true),
       ),
       source: MealSourceEntity.custom,
     );
   }
 
   Map<String, dynamic> toMap() => {
-        'id': id,
-        'n': name,
-        'c': category,
-        if (brand != null && brand!.isNotEmpty) 'b': brand,
-        if (barcode != null && barcode!.isNotEmpty) 'bc': barcode,
-        'u': baseUnit,
-        'k': kcal100,
-        'p': protein100,
-        'ch': carbs100,
-        'f': fat100,
-        if (fiber100 != null) 'fb': fiber100,
-        if (sugars100 != null) 'su': sugars100,
-        if (saturatedFat100 != null) 'sf': saturatedFat100,
-        if (sodiumMg100 != null) 'na': sodiumMg100,
-        if (servings.isNotEmpty) 'sv': servings.map((s) => s.toMap()).toList(),
-        if (micronutrients.isNotEmpty) 'mi': micronutrients,
-        if (microBaseGrams != null && microBaseGrams! > 0) 'mb': microBaseGrams,
-        if (timingTag != null && timingTag!.isNotEmpty) 'tt': timingTag,
-        if (notes != null && notes!.isNotEmpty) 'nt': notes,
-        if (isSupplement) 'sup': true,
-      };
+    'id': id,
+    'n': name,
+    'c': category,
+    if (brand != null && brand!.isNotEmpty) 'b': brand,
+    if (barcode != null && barcode!.isNotEmpty) 'bc': barcode,
+    'u': baseUnit,
+    'k': kcal100,
+    'p': protein100,
+    'ch': carbs100,
+    'f': fat100,
+    if (fiber100 != null) 'fb': fiber100,
+    if (sugars100 != null) 'su': sugars100,
+    if (saturatedFat100 != null) 'sf': saturatedFat100,
+    if (sodiumMg100 != null) 'na': sodiumMg100,
+    if (servings.isNotEmpty) 'sv': servings.map((s) => s.toMap()).toList(),
+    if (addons.isNotEmpty) 'ad': addons.map((a) => a.toMap()).toList(),
+    if (micronutrients.isNotEmpty) 'mi': micronutrients,
+    if (microBaseGrams != null && microBaseGrams! > 0) 'mb': microBaseGrams,
+    if (timingTag != null && timingTag!.isNotEmpty) 'tt': timingTag,
+    if (notes != null && notes!.isNotEmpty) 'nt': notes,
+    if (isSupplement) 'sup': true,
+  };
 
   factory FoodLibraryItem.fromCustomMap(Map<String, dynamic> map) {
     final svRaw = map['sv'];
@@ -385,6 +489,16 @@ class FoodLibraryItem {
           grams: (map['sg'] as num).toDouble(),
         ),
       );
+    }
+    final adRaw = map['ad'];
+    final parsedAddons = <FoodAddonOption>[];
+    if (adRaw is List) {
+      for (final a in adRaw) {
+        if (a is Map<String, dynamic>) {
+          final parsed = FoodAddonOption.fromMap(a);
+          if (parsed.name.isNotEmpty) parsedAddons.add(parsed);
+        }
+      }
     }
     final miRaw = map['mi'];
     final parsedMicros = <String, String>{};
@@ -410,6 +524,7 @@ class FoodLibraryItem {
       saturatedFat100: (map['sf'] as num?)?.toDouble(),
       sodiumMg100: (map['na'] as num?)?.toDouble(),
       servings: parsedServings,
+      addons: parsedAddons,
       micronutrients: parsedMicros,
       microBaseGrams: (map['mb'] as num?)?.toDouble(),
       timingTag: map['tt']?.toString(),
@@ -515,9 +630,7 @@ class CnFoodDataSource {
       carbs100: 30,
       fat100: 0,
       sodiumMg100: 3000,
-      servings: [
-        FoodServingOption(label: '1袋', grams: 10),
-      ],
+      servings: [FoodServingOption(label: '1袋', grams: 10)],
       micronutrients: {'钠': '300mg', '钾': '150mg', '镁': '60mg'},
       timingTag: '练中',
       isSupplement: true,
@@ -532,9 +645,7 @@ class CnFoodDataSource {
       protein100: 0,
       carbs100: 0,
       fat100: 0,
-      servings: [
-        FoodServingOption(label: '1勺', grams: 5),
-      ],
+      servings: [FoodServingOption(label: '1勺', grams: 5)],
       micronutrients: {'肌酸': '5g'},
       microBaseGrams: 5,
       timingTag: '随餐',
@@ -550,9 +661,7 @@ class CnFoodDataSource {
       protein100: 85,
       carbs100: 0,
       fat100: 0,
-      servings: [
-        FoodServingOption(label: '1勺', grams: 7),
-      ],
+      servings: [FoodServingOption(label: '1勺', grams: 7)],
       micronutrients: {'BCAA': '5g'},
       microBaseGrams: 7,
       timingTag: '练中',
@@ -606,9 +715,7 @@ class CnFoodDataSource {
       protein100: 0,
       carbs100: 0,
       fat100: 0,
-      servings: [
-        FoodServingOption(label: '1粒', grams: 0.5),
-      ],
+      servings: [FoodServingOption(label: '1粒', grams: 0.5)],
       micronutrients: {'维D': '2000 IU'},
       microBaseGrams: 0.5,
       timingTag: '随餐',
@@ -643,9 +750,7 @@ class CnFoodDataSource {
       protein100: 0,
       carbs100: 0,
       fat100: 0,
-      servings: [
-        FoodServingOption(label: '1片', grams: 1.2),
-      ],
+      servings: [FoodServingOption(label: '1片', grams: 1.2)],
       micronutrients: {
         '维C': '100mg',
         '维D': '400 IU',
@@ -669,9 +774,7 @@ class CnFoodDataSource {
       protein100: 76,
       carbs100: 10,
       fat100: 2.5,
-      servings: [
-        FoodServingOption(label: '1勺', grams: 32),
-      ],
+      servings: [FoodServingOption(label: '1勺', grams: 32)],
       timingTag: '睡前',
       isSupplement: true,
       isCurated: true,
@@ -775,9 +878,7 @@ class CnFoodDataSource {
       calciumMg100: 18,
       ironMg100: 1.8,
       vitaminCMg100: 47,
-      servings: [
-        FoodServingOption(label: '1碗(约10颗)', grams: 150),
-      ],
+      servings: [FoodServingOption(label: '1碗(约10颗)', grams: 150)],
       isCurated: true,
     ),
     FoodLibraryItem(
@@ -814,9 +915,7 @@ class CnFoodDataSource {
       calciumMg100: 20,
       ironMg100: 0.4,
       vitaminCMg100: 33,
-      servings: [
-        FoodServingOption(label: '1个(去皮)', grams: 180),
-      ],
+      servings: [FoodServingOption(label: '1个(去皮)', grams: 180)],
       isCurated: true,
     ),
     FoodLibraryItem(
@@ -833,9 +932,7 @@ class CnFoodDataSource {
       calciumMg100: 27,
       ironMg100: 1.2,
       vitaminCMg100: 62,
-      servings: [
-        FoodServingOption(label: '1个(去皮)', grams: 85),
-      ],
+      servings: [FoodServingOption(label: '1个(去皮)', grams: 85)],
       isCurated: true,
     ),
     FoodLibraryItem(
@@ -865,7 +962,16 @@ class CnFoodDataSource {
     if (_containsAny(category, const ['谷', '薯', '主食', '面', '米', '豆'])) {
       mask |= _maskStaple;
     }
-    if (_containsAny(category, const ['肉', '禽', '蛋', '奶', '乳', '鱼', '虾', '水产'])) {
+    if (_containsAny(category, const [
+      '肉',
+      '禽',
+      '蛋',
+      '奶',
+      '乳',
+      '鱼',
+      '虾',
+      '水产',
+    ])) {
       mask |= _maskProtein;
     }
     if (_containsAny(category, const ['菜', '果', '菌', '藻', '蔬'])) {
@@ -894,10 +1000,12 @@ class CnFoodDataSource {
     );
   }
 
-  static final List<_CnFoodEntry> _builtInSupplementEntries =
-      builtInSupplements.map(_buildEntry).toList(growable: false);
-  static final List<_CnFoodEntry> _builtInFruitEntries =
-      builtInCommonFruits.map(_buildEntry).toList(growable: false);
+  static final List<_CnFoodEntry> _builtInSupplementEntries = builtInSupplements
+      .map(_buildEntry)
+      .toList(growable: false);
+  static final List<_CnFoodEntry> _builtInFruitEntries = builtInCommonFruits
+      .map(_buildEntry)
+      .toList(growable: false);
 
   List<_CnFoodEntry>? _assetEntries;
   Map<int, List<int>> _assetCharIndex = const {};
@@ -1033,15 +1141,18 @@ class CnFoodDataSource {
   ({
     Map<String, MealNutrimentsEntity> byCode,
     Map<String, MealNutrimentsEntity> byName,
-  })? _builtInNutrientMapsCache;
+  })?
+  _builtInNutrientMapsCache;
 
   /// 返回全量内置食物库（含中国食物成分表第6版 + 吃有数 + 精选水果 + 补给品）的微量元素回溯表，
   /// 按 ID 与规范名称缓存索引，供打卡页「今日营养素」和「今日饮食分析」零延迟补全历史餐食微量元素。
   Future<
-      ({
-        Map<String, MealNutrimentsEntity> byCode,
-        Map<String, MealNutrimentsEntity> byName,
-      })> getBuiltInNutrientMaps() async {
+    ({
+      Map<String, MealNutrimentsEntity> byCode,
+      Map<String, MealNutrimentsEntity> byName,
+    })
+  >
+  getBuiltInNutrientMaps() async {
     if (_builtInNutrientMapsCache != null) return _builtInNutrientMapsCache!;
     final assets = await _ensureAssetLoaded();
     final byCode = <String, MealNutrimentsEntity>{};
@@ -1070,10 +1181,9 @@ class CnFoodDataSource {
   /// 返回含自定义成分/活性成分（`micronutrients` 非空）的食物库条目映射表（用户自建优先于内置补给品），
   /// 供「今日营养素」与「今日饮食分析」汇总肌酸、Omega-3、咖啡因等非标准补剂活性成分。
   Future<
-      ({
-        Map<String, FoodLibraryItem> byCode,
-        Map<String, FoodLibraryItem> byName,
-      })> getActiveIngredientItemMaps() async {
+    ({Map<String, FoodLibraryItem> byCode, Map<String, FoodLibraryItem> byName})
+  >
+  getActiveIngredientItemMaps() async {
     final byCode = <String, FoodLibraryItem>{};
     final byName = <String, FoodLibraryItem>{};
     final customs = await getCustomFoods();
@@ -1273,14 +1383,14 @@ class CnFoodDataSource {
     final customs = await getCustomFoods();
     return customs
         .where(
-          (item) =>
-              item.id != excludeId && normalizeFoodName(item.name) == key,
+          (item) => item.id != excludeId && normalizeFoodName(item.name) == key,
         )
         .toList(growable: false);
   }
 
   /// 返回所有存在 2 条及以上同名自建食物的分组（key 为标准化名称）。
-  Future<Map<String, List<FoodLibraryItem>>> findDuplicateCustomNameGroups() async {
+  Future<Map<String, List<FoodLibraryItem>>>
+  findDuplicateCustomNameGroups() async {
     final customs = await getCustomFoods();
     final grouped = <String, List<FoodLibraryItem>>{};
     for (final item in customs) {
@@ -1352,27 +1462,47 @@ class CnFoodDataSource {
       for (final serving in keep.servings) serving.label.trim().toLowerCase(),
     };
     final additions = <FoodServingOption>[];
+    final addonNames = {
+      for (final addon in keep.addons) normalizeFoodName(addon.name),
+    };
+    final addonAdditions = <FoodAddonOption>[];
     for (final item in customs) {
-      if (!toRemove.contains(item.id) || item.baseUnit != keep.baseUnit) continue;
-      for (final serving in item.servings) {
-        final label = serving.label.trim().toLowerCase();
-        if (label.isEmpty || !serving.grams.isFinite || serving.grams <= 0) {
-          continue;
+      if (!toRemove.contains(item.id)) continue;
+      if (item.baseUnit == keep.baseUnit) {
+        for (final serving in item.servings) {
+          final label = serving.label.trim().toLowerCase();
+          if (label.isEmpty || !serving.grams.isFinite || serving.grams <= 0) {
+            continue;
+          }
+          if (labels.add(label)) additions.add(serving);
         }
-        if (labels.add(label)) additions.add(serving);
+      }
+      for (final addon in item.addons) {
+        final normAddon = normalizeFoodName(addon.name);
+        if (normAddon.isEmpty) continue;
+        if (addonNames.add(normAddon)) addonAdditions.add(addon);
       }
     }
-    if (additions.isNotEmpty) {
+    if (additions.isNotEmpty || addonAdditions.isNotEmpty) {
       final box = await _openCustomBox();
       final raw = box.get(targetKeep);
       if (raw == null) return 0;
       final data = jsonDecode(raw) as Map<String, dynamic>;
-      data['sv'] = [
-        for (final serving in [...keep.servings, ...additions]) serving.toMap(),
-      ];
-      // Adding a first serving must not rescale existing nutrient doses.
-      if (keep.servings.isEmpty && keep.micronutrients.isNotEmpty) {
-        data['mb'] = keep.effectiveMicroBaseGrams;
+      if (additions.isNotEmpty) {
+        data['sv'] = [
+          for (final serving in [...keep.servings, ...additions])
+            serving.toMap(),
+        ];
+        // Adding a first serving must not rescale existing nutrient doses.
+        if (keep.servings.isEmpty && keep.micronutrients.isNotEmpty) {
+          data['mb'] = keep.effectiveMicroBaseGrams;
+        }
+      }
+      if (addonAdditions.isNotEmpty) {
+        data['ad'] = [
+          for (final addon in [...keep.addons, ...addonAdditions])
+            addon.toMap(),
+        ];
       }
       await box.put(targetKeep, jsonEncode(data));
       _customCache = null;
@@ -1564,6 +1694,15 @@ class CnFoodDataSource {
     _usageCountsByName = byName;
   }
 
+  Map<String, int> get customUsageCounts => {
+    for (final item in _customCache ?? const <FoodLibraryItem>[])
+      item.id:
+          (_usageCountsById[item.id] ?? 0) >
+              (_usageCountsByName[item.name.trim().toLowerCase()] ?? 0)
+          ? _usageCountsById[item.id]!
+          : _usageCountsByName[item.name.trim().toLowerCase()] ?? 0,
+  };
+
   int _usageBoost(FoodLibraryItem item) {
     final byId = _usageCountsById[item.id] ?? 0;
     final byName = _usageCountsByName[item.name.trim().toLowerCase()] ?? 0;
@@ -1586,11 +1725,13 @@ class CnFoodDataSource {
     final hour = (now ?? DateTime.now()).hour;
     final isLateEvening = hour >= 21 || hour < 4;
     return switch (tag) {
-      '随餐' => mealType == IntakeTypeEntity.breakfast ||
-          mealType == IntakeTypeEntity.lunch ||
-          mealType == IntakeTypeEntity.dinner,
-      '睡前' => mealType == IntakeTypeEntity.snack ||
-          (isLateEvening && mealType == IntakeTypeEntity.dinner),
+      '随餐' =>
+        mealType == IntakeTypeEntity.breakfast ||
+            mealType == IntakeTypeEntity.lunch ||
+            mealType == IntakeTypeEntity.dinner,
+      '睡前' =>
+        mealType == IntakeTypeEntity.snack ||
+            (isLateEvening && mealType == IntakeTypeEntity.dinner),
       '练前' || '练中' || '练后' => mealType == IntakeTypeEntity.snack,
       _ => false,
     };
@@ -1603,16 +1744,18 @@ class CnFoodDataSource {
   /// - `useCounts`: 每条食物近 30 天使用次数（用于卡片轻量角标）
   /// - `byMealType`: 按早/午/晚/加餐分组的常吃榜单（手动打标置顶 + 该餐次历史高频 + 补剂 `timingTag` 适配）
   Future<
-      ({
-        List<FoodLibraryItem> recent,
-        List<FoodLibraryItem> frequent,
-        List<FoodLibraryItem> favorites,
-        Map<String, int> useCounts,
-        Map<IntakeTypeEntity, List<FoodLibraryItem>> byMealType,
-      })> buildCommonLayer(
+    ({
+      List<FoodLibraryItem> recent,
+      List<FoodLibraryItem> frequent,
+      List<FoodLibraryItem> favorites,
+      Map<String, int> useCounts,
+      Map<IntakeTypeEntity, List<FoodLibraryItem>> byMealType,
+    })
+  >
+  buildCommonLayer(
     List<({String? code, String name, DateTime at})> history, {
     List<({String? code, String name, DateTime at, IntakeTypeEntity mealType})>?
-        mealHistory,
+    mealHistory,
     Map<String, Set<IntakeTypeEntity>> manualMealSlots = const {},
     DateTime? now,
     int recentLimit = 8,
@@ -1672,7 +1815,8 @@ class CnFoodDataSource {
       if (nameKey.isNotEmpty) {
         countsByName[nameKey] = (countsByName[nameKey] ?? 0) + 1;
       }
-      final hit = (trimmedCode != null && trimmedCode.isNotEmpty
+      final hit =
+          (trimmedCode != null && trimmedCode.isNotEmpty
               ? byId[trimmedCode]
               : null) ??
           (nameKey.isNotEmpty ? byName[nameKey] : null);
@@ -1742,7 +1886,8 @@ class CnFoodDataSource {
     // 参与补剂 timingTag 自动浮出的候选集合：仅限用户自建、收藏或近 30 天实际用过的补剂
     final relevantSupplements = <String, FoodLibraryItem>{};
     for (final c in customEntries) {
-      if (c.item.isSupplement && (c.item.timingTag?.trim().isNotEmpty ?? false)) {
+      if (c.item.isSupplement &&
+          (c.item.timingTag?.trim().isNotEmpty ?? false)) {
         relevantSupplements[c.item.id] = c.item;
       }
     }
@@ -1771,8 +1916,9 @@ class CnFoodDataSource {
       pinned.sort((a, b) {
         final cCmp = (sc[b.id] ?? 0).compareTo(sc[a.id] ?? 0);
         if (cCmp != 0) return cCmp;
-        final totalCmp =
-            (countByItemId[b.id] ?? 0).compareTo(countByItemId[a.id] ?? 0);
+        final totalCmp = (countByItemId[b.id] ?? 0).compareTo(
+          countByItemId[a.id] ?? 0,
+        );
         if (totalCmp != 0) return totalCmp;
         final ta = sl[a.id] ?? latestByItemId[a.id] ?? DateTime(2000);
         final tb = sl[b.id] ?? latestByItemId[b.id] ?? DateTime(2000);
@@ -1803,8 +1949,9 @@ class CnFoodDataSource {
           final tb = sl[b.key] ?? DateTime(2000);
           final tCmp = tb.compareTo(ta);
           if (tCmp != 0) return tCmp;
-          return (countByItemId[b.key] ?? 0)
-              .compareTo(countByItemId[a.key] ?? 0);
+          return (countByItemId[b.key] ?? 0).compareTo(
+            countByItemId[a.key] ?? 0,
+          );
         });
       for (final entry in slotHistoryIds) {
         final item = matchedItems[entry.key];
@@ -1814,32 +1961,34 @@ class CnFoodDataSource {
       }
 
       // 3) 兼容补剂 timingTag 智能浮出（如睡前在 21:00 后/加餐、随餐在早午晚、练前练后在加餐）
-      final taggedSupplements = <FoodLibraryItem>[
-        for (final item in relevantSupplements.values)
-          if (!seen.contains(item.id) &&
-              matchesTimingTagForMeal(
-                item.timingTag,
-                slot,
-                now: effectiveNow,
-              ))
-            item,
-      ]..sort((a, b) {
-          if (isLateEvening) {
-            final aBed = a.timingTag?.trim() == '睡前';
-            final bBed = b.timingTag?.trim() == '睡前';
-            if (aBed != bBed) return bBed ? 1 : -1;
-          }
-          final aFav = favs.contains(a.id);
-          final bFav = favs.contains(b.id);
-          if (aFav != bFav) return bFav ? 1 : -1;
-          final cCmp =
-              (countByItemId[b.id] ?? 0).compareTo(countByItemId[a.id] ?? 0);
-          if (cCmp != 0) return cCmp;
-          if (a.isUserCustom != b.isUserCustom) {
-            return b.isUserCustom ? 1 : -1;
-          }
-          return a.name.compareTo(b.name);
-        });
+      final taggedSupplements =
+          <FoodLibraryItem>[
+            for (final item in relevantSupplements.values)
+              if (!seen.contains(item.id) &&
+                  matchesTimingTagForMeal(
+                    item.timingTag,
+                    slot,
+                    now: effectiveNow,
+                  ))
+                item,
+          ]..sort((a, b) {
+            if (isLateEvening) {
+              final aBed = a.timingTag?.trim() == '睡前';
+              final bBed = b.timingTag?.trim() == '睡前';
+              if (aBed != bBed) return bBed ? 1 : -1;
+            }
+            final aFav = favs.contains(a.id);
+            final bFav = favs.contains(b.id);
+            if (aFav != bFav) return bFav ? 1 : -1;
+            final cCmp = (countByItemId[b.id] ?? 0).compareTo(
+              countByItemId[a.id] ?? 0,
+            );
+            if (cCmp != 0) return cCmp;
+            if (a.isUserCustom != b.isUserCustom) {
+              return b.isUserCustom ? 1 : -1;
+            }
+            return a.name.compareTo(b.name);
+          });
       for (final item in taggedSupplements) {
         if (seen.add(item.id)) result.add(item);
       }
@@ -2048,8 +2197,9 @@ class CnFoodDataSource {
     scored.sort((a, b) {
       final byScore = b.score.compareTo(a.score);
       if (byScore != 0) return byScore;
-      final byLength =
-          (a.meal.name ?? '').length.compareTo((b.meal.name ?? '').length);
+      final byLength = (a.meal.name ?? '').length.compareTo(
+        (b.meal.name ?? '').length,
+      );
       return byLength != 0
           ? byLength
           : (a.meal.code ?? '').compareTo(b.meal.code ?? '');
@@ -2091,11 +2241,7 @@ class CnFoodDataSource {
     return penalty;
   }
 
-  static int _scoreQueryEntry(
-    _CnFoodEntry entry,
-    String q,
-    List<int> qUnits,
-  ) {
+  static int _scoreQueryEntry(_CnFoodEntry entry, String q, List<int> qUnits) {
     final nameLower = entry.nameLower;
     final tier = mealMatchTier(nameLower, q, baseName: entry.baseName);
     int rawScore;

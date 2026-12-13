@@ -1,4 +1,5 @@
 import 'package:logging/logging.dart';
+import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
 import 'package:opennutritracker/features/add_meal/domain/usecase/search_products_usecase.dart';
 import 'package:opennutritracker/features/add_meal/util/meal_relevance_ranker.dart';
@@ -90,7 +91,13 @@ class ResolveParsedMealsUseCase {
 
   final SearchProductsUseCase _searchProductsUseCase;
 
-  ResolveParsedMealsUseCase(this._searchProductsUseCase);
+  final Future<List<MealEntity>> Function(String)? localSearch;
+  final Duration remoteTimeout;
+  ResolveParsedMealsUseCase(
+    this._searchProductsUseCase, {
+    this.localSearch,
+    this.remoteTimeout = const Duration(seconds: 4),
+  });
 
   /// Resolves every item concurrently. The two sources are independent and
   /// each already degrades to local-only results on failure inside
@@ -106,7 +113,7 @@ class ResolveParsedMealsUseCase {
     Future<SearchProductsResult> Function() run,
   ) async {
     try {
-      return (await run()).meals;
+      return (await run().timeout(remoteTimeout)).meals;
     } catch (e, stackTrace) {
       _log.warning(
         'A food source failed during bulk resolution',
@@ -119,6 +126,49 @@ class ResolveParsedMealsUseCase {
 
   Future<ResolvedMealItem> _resolveOne(ParsedMealItem item) async {
     final query = item.query;
+    final chinese = RegExp(r'[一-龥]').hasMatch(query);
+    final counted = _isCounted(item);
+    var customIds = <String>{};
+    var usageCounts = <String, int>{};
+    if (chinese) {
+      try {
+        final customs = await CnFoodDataSource.instance.getCustomFoods();
+        customIds = customs.map((food) => food.id).toSet();
+        usageCounts = CnFoodDataSource.instance.customUsageCounts;
+      } catch (_) {
+        /* The local store may not be open yet. */
+      }
+    }
+    bool suffix(MealEntity meal) =>
+        isUserCustomSuffixMatch(meal, query, userCustomIds: customIds);
+    double confidence(MealEntity meal) =>
+        suffix(meal) ? 0.9 : scoreMealForResolution(meal, query);
+    List<MealEntity> rank(List<MealEntity> meals) => rankForResolution(
+      meals,
+      query,
+      counted: counted,
+      userCustomIds: customIds,
+      usageCounts: usageCounts,
+    );
+    var local = <MealEntity>[];
+    if (chinese) {
+      try {
+        local = localSearch != null
+            ? await localSearch!(query)
+            : (await _searchProductsUseCase.searchLocalFoods(query)).meals;
+      } catch (_) {
+        // An unopened store or a test double may have no local search.
+      }
+      final ranked = rank(local);
+      if (ranked.isNotEmpty && confidence(ranked.first) >= 0.50) {
+        return ResolvedMealItem(
+          parsed: item,
+          candidates: ranked,
+          selectedIndex: 0,
+          confidence: confidence(ranked.first),
+        );
+      }
+    }
 
     // Both entry points run in parallel. `searchFDCFoodByString` queries
     // Supabase despite the name, and `forResolution` asks for the page
@@ -146,15 +196,18 @@ class ResolveParsedMealsUseCase {
     // mergeAndRankMeals still does the work only it does: dedup across
     // sources, near-duplicate collapsing, and keeping the user's own
     // content in a tier above remote results.
-    final merged = mergeAndRankMeals(results[0], results[1], query);
+    final merged = mergeAndRankMeals(
+      [...results[0], ...local],
+      results[1],
+      query,
+    );
 
     // Then re-order within those tiers with the inflection-tolerant score.
     // The shared ranker scores `eggs` against `Egg` at exactly 0.0, and
     // this class auto-selects the top candidate, so its ordering alone is
     // not safe to log from. See resolver_relevance.dart.
-    final counted = _isCounted(item);
-    var ranked = rankForResolution(merged, query, counted: counted);
-    if (counted) {
+    var ranked = rank(merged);
+    if (counted && !chinese) {
       ranked = rankForResolution(
         await _withFullOffRecords(ranked, query),
         query,
@@ -203,15 +256,7 @@ class ResolveParsedMealsUseCase {
   /// which only ever said "2". A product whose full record has no serving
   /// either stays uncountable, and its row is held back exactly as before.
   ///
-  /// Only hits that could overtake the current first candidate are looked
-  /// up. A full record that declares a serving sorts at its text score
-  /// plus [detailedBonus], capped at 1.0 ([_scoreOnceDetailed]), so a hit
-  /// that does not beat the first candidate's sort score even then cannot
-  /// move it. Without the bonus the bound skipped a winner: a detailed
-  /// "Apple" with no serving sorts at 0.85 on `apple`, and thin "Apples"
-  /// at 0.833 is 0.863 once detailed. None when the first candidate is
-  /// the user's own, which no remote record outranks. A lookup that fails
-  /// leaves the thin hit where it was.
+  /// Only fetch hits whose detailed score could overtake the current leader.
   Future<List<MealEntity>> _withFullOffRecords(
     List<MealEntity> ranked,
     String query,
@@ -239,14 +284,17 @@ class ResolveParsedMealsUseCase {
     return [for (final meal in ranked) replacements[meal] ?? meal];
   }
 
-  /// What [meal] would score as a full record, which is what the resolver
-  /// clamps it to: one already at 1.0 gains nothing from the bonus.
-  static double _scoreOnceDetailed(MealEntity meal, String query) =>
-      (scoreMealForResolution(meal, query) + detailedBonus).clamp(0.0, 1.0);
+  static double _scoreOnceDetailed(MealEntity meal, String query) {
+    final score = scoreMealForResolution(meal, query);
+    final bonus = rankScoreForResolution(meal, query) - score;
+    return (score + detailedBonus).clamp(0.0, 1.0) + bonus;
+  }
 
   Future<MealEntity?> _fullOffRecord(MealEntity meal) async {
     try {
-      return await _searchProductsUseCase.fetchFullOffRecord(meal);
+      return await _searchProductsUseCase
+          .fetchFullOffRecord(meal)
+          .timeout(remoteTimeout);
     } catch (e, stackTrace) {
       _log.warning(
         'Could not fetch the full Open Food Facts record for ${meal.code}',

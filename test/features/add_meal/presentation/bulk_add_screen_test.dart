@@ -2831,6 +2831,11 @@ void main() {
         tester.state<NavigatorState>(find.byType(Navigator)).pushNamed('/bulk');
         await tester.pumpAndSettle();
 
+        await tester.drag(find.byType(ListView).first, const Offset(0, -220));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.widgetWithText(TextButton, l10nEn.quickAddCardLabel),
+        );
         await tester.tap(
           find.widgetWithText(TextButton, l10nEn.quickAddCardLabel),
         );

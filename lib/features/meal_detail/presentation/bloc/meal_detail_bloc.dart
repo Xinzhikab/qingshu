@@ -14,10 +14,14 @@ import 'package:opennutritracker/core/domain/entity/tracked_day_entity.dart';
 import 'package:opennutritracker/core/domain/usecase/add_intake_usecase.dart';
 import 'package:opennutritracker/core/domain/usecase/add_tracked_day_usecase.dart';
 import 'package:opennutritracker/core/domain/usecase/delete_intake_usecase.dart';
+import 'package:opennutritracker/core/domain/usecase/get_config_usecase.dart';
+import 'package:opennutritracker/core/domain/usecase/get_intake_usecase.dart';
 import 'package:opennutritracker/core/domain/usecase/get_kcal_goal_usecase.dart';
 import 'package:opennutritracker/core/domain/usecase/get_macro_goal_usecase.dart';
 import 'package:opennutritracker/core/domain/usecase/get_tracked_day_usecase.dart';
 import 'package:opennutritracker/core/domain/usecase/toggle_favourite_meal_usecase.dart';
+import 'package:opennutritracker/core/domain/usecase/update_intake_usecase.dart';
+import 'package:opennutritracker/core/utils/calc/day_boundary_calc.dart';
 import 'package:opennutritracker/core/utils/id_generator.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/tracked_day_lock.dart';
@@ -25,6 +29,7 @@ import 'package:opennutritracker/features/add_meal/data/repository/products_repo
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
 import 'package:opennutritracker/features/food_library/data/last_portion_store.dart';
 import 'package:opennutritracker/features/meal_detail/util/hydrate_off_meal.dart';
+import 'package:opennutritracker/features/meal_detail/util/intake_auto_merge_matcher.dart';
 import 'package:opennutritracker/features/meal_detail/util/meal_quantity_converter.dart';
 import 'package:opennutritracker/features/supplies/data/supplies_repository.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
@@ -52,9 +57,21 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
   /// 最近一次 `addIntake` 触发的日用库自动扣减明细，供食物库秒记等界面立即给出反馈。
   List<SupplyCheckInResult> lastSupplyDeductions = const [];
 
+  /// 最近一次 `addIntake` 若触发了同餐相同食物自动归并，记录合并后的汇总信息，
+  /// 供调用方可选提示「已合并」；每次 `addIntake` 开始时重置为 `null`。
+  ({String foodName, double totalAmount, String unit})? lastMergedIntake;
+
   /// Takes a stored intake back out when the tracked-day update after it
   /// fails (#1461). Left out where a test never fails that update.
   final DeleteIntakeUsecase? _deleteIntakeUsecase;
+  final GetIntakeUsecase? _getIntakeUsecase;
+  final UpdateIntakeUsecase? _updateIntakeUsecase;
+  final GetConfigUsecase? _getConfigUsecase;
+  final Future<List<SupplyCheckInResult>> Function(
+    MealEntity meal,
+    double quantity,
+    String unit,
+  )? _supplyCheckIn;
 
   MealDetailBloc(
     this._addIntakeUseCase,
@@ -66,8 +83,21 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
     this._remoteSearchCacheDataSource, {
     ToggleFavouriteMealUsecase? favourites,
     DeleteIntakeUsecase? deleteIntake,
+    GetIntakeUsecase? getIntake,
+    UpdateIntakeUsecase? updateIntake,
+    GetConfigUsecase? getConfig,
+    @visibleForTesting
+    Future<List<SupplyCheckInResult>> Function(
+      MealEntity meal,
+      double quantity,
+      String unit,
+    )? supplyCheckIn,
   }) : _favourites = favourites,
        _deleteIntakeUsecase = deleteIntake,
+       _getIntakeUsecase = getIntake,
+       _updateIntakeUsecase = updateIntake,
+       _getConfigUsecase = getConfig,
+       _supplyCheckIn = supplyCheckIn,
        super(
           MealDetailInitial(
             totalQuantityConverted: '100',
@@ -189,6 +219,7 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
     MealEntity meal,
     DateTime day,
   ) async {
+    lastMergedIntake = null;
     final quantity = double.parse(amountText.replaceAll(',', '.'));
 
     final selection = _selection;
@@ -221,17 +252,58 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
     // caller's retry starts from where the first attempt did instead of
     // logging the food a second time.
     await withTrackedDayLockOnProfile(() async {
-      await _addIntakeUseCase.addIntake(intakeEntity);
+      final updateIntake = _resolveUpdateIntakeUsecase();
+      final existing = updateIntake != null
+          ? await _findMergeTarget(intakeEntity, day)
+          : null;
+
+      IntakeEntity? mergedFrom;
+      double? mergedTotal;
+      if (existing != null && updateIntake != null) {
+        final mergedAmount = existing.amount + quantity;
+        final updated = await updateIntake.updateIntake(existing.id, {
+          'amount': mergedAmount,
+        });
+        if (updated != null) {
+          mergedFrom = existing;
+          mergedTotal = mergedAmount;
+        }
+      }
+
+      if (mergedFrom == null) {
+        await _addIntakeUseCase.addIntake(intakeEntity);
+      }
+
       TrackedDayEntity? before;
       try {
+        // Always add only the incremental delta (intakeEntity) to TrackedDay.
         await _updateTrackedDay(
           intakeEntity,
           day,
           onBefore: (totals) => before = totals,
         );
       } catch (e, st) {
-        await _rollBackIntake(intakeEntity, day, before, e, st);
+        if (mergedFrom != null && updateIntake != null) {
+          await _rollBackMergedIntake(
+            mergedFrom,
+            day,
+            before,
+            updateIntake,
+            e,
+            st,
+          );
+        } else {
+          await _rollBackIntake(intakeEntity, day, before, e, st);
+        }
         rethrow;
+      }
+
+      if (mergedFrom != null && mergedTotal != null) {
+        lastMergedIntake = (
+          foodName: mergedFrom.meal.name ?? meal.name ?? '',
+          totalAmount: mergedTotal,
+          unit: mergedFrom.unit,
+        );
       }
     });
     unawaited(_refreshCacheForSelectedMeal(meal));
@@ -253,12 +325,100 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
     final isToday =
         day.year == now.year && day.month == now.month && day.day == now.day;
     if (isToday) {
-      lastSupplyDeductions = await _autoCheckInSuppliesForLoggedMeal(
-        meal,
-        quantity,
-        unit,
+      final checkIn = _supplyCheckIn ?? _autoCheckInSuppliesForLoggedMeal;
+      lastSupplyDeductions = await checkIn(meal, quantity, unit);
+    }
+  }
+
+  GetIntakeUsecase? _resolveGetIntakeUsecase() =>
+      _getIntakeUsecase ??
+      (locator.isRegistered<GetIntakeUsecase>()
+          ? locator<GetIntakeUsecase>()
+          : null);
+
+  UpdateIntakeUsecase? _resolveUpdateIntakeUsecase() =>
+      _updateIntakeUsecase ??
+      (locator.isRegistered<UpdateIntakeUsecase>()
+          ? locator<UpdateIntakeUsecase>()
+          : null);
+
+  GetConfigUsecase? _resolveGetConfigUsecase() =>
+      _getConfigUsecase ??
+      (locator.isRegistered<GetConfigUsecase>()
+          ? locator<GetConfigUsecase>()
+          : null);
+
+  Future<IntakeEntity?> _findMergeTarget(
+    IntakeEntity incoming,
+    DateTime day,
+  ) async {
+    final getIntake = _resolveGetIntakeUsecase();
+    if (getIntake == null) return null;
+
+    var offsetHours = 0;
+    var offsetMinutes = 0;
+    final getConfig = _resolveGetConfigUsecase();
+    if (getConfig != null) {
+      try {
+        final config = await getConfig.getConfig();
+        offsetHours = config.dayStartOffsetHours;
+        offsetMinutes = config.dayStartOffsetMinutes;
+      } catch (e, st) {
+        log.warning(
+          'Could not read day boundary config for auto-merge; defaulting to 00:00',
+          e,
+          st,
+        );
+      }
+    }
+
+    final offsetTotalMinutes = DayBoundaryCalc.totalMinutesOf(
+      offsetHours,
+      offsetMinutes,
+    );
+    final logicalDay = DayBoundaryCalc.dayLabelOf(day, offsetTotalMinutes);
+
+    try {
+      final List<IntakeEntity> existingList;
+      switch (incoming.type) {
+        case IntakeTypeEntity.breakfast:
+          existingList = await getIntake.getBreakfastIntakeByDay(
+            logicalDay,
+            dayStartOffsetHours: offsetHours,
+            dayStartOffsetMinutes: offsetMinutes,
+          );
+        case IntakeTypeEntity.lunch:
+          existingList = await getIntake.getLunchIntakeByDay(
+            logicalDay,
+            dayStartOffsetHours: offsetHours,
+            dayStartOffsetMinutes: offsetMinutes,
+          );
+        case IntakeTypeEntity.dinner:
+          existingList = await getIntake.getDinnerIntakeByDay(
+            logicalDay,
+            dayStartOffsetHours: offsetHours,
+            dayStartOffsetMinutes: offsetMinutes,
+          );
+        case IntakeTypeEntity.snack:
+          existingList = await getIntake.getSnackIntakeByDay(
+            logicalDay,
+            dayStartOffsetHours: offsetHours,
+            dayStartOffsetMinutes: offsetMinutes,
+          );
+      }
+      for (final existing in existingList) {
+        if (IntakeAutoMergeMatcher.canMerge(existing, incoming)) {
+          return existing;
+        }
+      }
+    } catch (e, st) {
+      log.warning(
+        'Auto-merge lookup failed; falling back to inserting a new intake',
+        e,
+        st,
       );
     }
+    return null;
   }
 
   Future<List<SupplyCheckInResult>> _autoCheckInSuppliesForLoggedMeal(
@@ -424,6 +584,38 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
       await _deleteIntakeUsecase?.deleteIntake(intakeEntity);
     } catch (e, st) {
       log.severe('Rolling back a failed intake save failed', e, st);
+    }
+  }
+
+  /// Undoes a failed auto-merge write: reconciles the day's totals back to
+  /// [before] and restores [existing.id] to its original [existing.amount]
+  /// without ever deleting the pre-existing row.
+  Future<void> _rollBackMergedIntake(
+    IntakeEntity existing,
+    DateTime day,
+    TrackedDayEntity? before,
+    UpdateIntakeUsecase updateIntake,
+    Object error,
+    StackTrace stackTrace,
+  ) async {
+    log.warning(
+      'Tracked-day update failed after auto-merge; restoring original intake amount',
+      error,
+      stackTrace,
+    );
+    try {
+      if (before != null) {
+        await _addTrackedDayUsecase.reconcileDayTracked(
+          day,
+          before.caloriesTracked,
+          before.carbsTracked ?? 0,
+          before.fatTracked ?? 0,
+          before.proteinTracked ?? 0,
+        );
+      }
+      await updateIntake.updateIntake(existing.id, {'amount': existing.amount});
+    } catch (e, st) {
+      log.severe('Rolling back a failed auto-merged intake failed', e, st);
     }
   }
 

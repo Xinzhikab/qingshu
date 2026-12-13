@@ -37,6 +37,7 @@ List<int> snapshot({
   int count = 4,
   bool invalid = false,
   bool duplicate = false,
+  bool wallpaper = false,
 }) {
   final bytes = utf8.encode(
     jsonEncode({
@@ -44,7 +45,7 @@ List<int> snapshot({
       'appVersion': 'test',
       'deviceId': 'test',
       'exportedAt': '2026-01-01T00:00:00Z',
-      'totalRecords': count,
+      'totalRecords': count + (wallpaper ? 1 : 0),
       'collections': {
         'water_intake': [
           {'id': 'a', 'payload': jsonEncode(water('a', 300))},
@@ -64,6 +65,17 @@ List<int> snapshot({
               'tierToSupplyId': {},
             }),
           },
+          if (wallpaper)
+            {
+              'id': 'wallpaper_config',
+              'payload': jsonEncode({
+                'wallpaperBlur': 0,
+                'glassBlur': 0,
+                'cardOpacity': 0.8,
+                'navOpacity': 0.8,
+                'overlayOpacity': 0.2,
+              }),
+            },
         ],
       },
     }),
@@ -276,6 +288,20 @@ void main() {
           ),
         );
         original();
+      },
+    );
+    test(
+      'late metadata failure preserves favorites in memory and Hive',
+      () async {
+        final foods = CnFoodDataSource.instance;
+        await foods.setFavoriteIds({'original'});
+        final wallpaper = await Hive.openBox<String>('WallpaperSettingsBox');
+        await wallpaper.put('config_v1', '{');
+        await expectLater(restore(snapshot(wallpaper: true)), throwsStateError);
+        original();
+        expect(await foods.getFavoriteIds(), {'original'});
+        foods.resetForTest();
+        expect(await foods.getFavoriteIds(), {'original'});
       },
     );
     test(

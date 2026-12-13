@@ -1,21 +1,27 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
+import 'package:opennutritracker/features/food_library/data/food_addon_option.dart';
 
-/// 每种食物上次记录的数量 + 单位记录（S2「记住上次份量」）。
+/// 每种食物上次记录的数量 + 单位 + 可选口味/调料包记忆（S2「记住上次份量」）。
 class LastPortionRecord {
   final double amount;
   final String unit;
   final int updatedAtMs;
   final bool isBaseAmount;
+  final String? addonId;
+  final double addonMultiplier;
 
   const LastPortionRecord({
     required this.amount,
     required this.unit,
     required this.updatedAtMs,
     this.isBaseAmount = false,
+    this.addonId,
+    this.addonMultiplier = 1.0,
   });
 
   String get formattedAmount {
@@ -24,31 +30,70 @@ class LastPortionRecord {
     return two != '0' ? two : amount.toString();
   }
 
-  Map<String, dynamic> toMap() => {
-    'amount': amount,
-    'rawInput': !isBaseAmount,
-    'unit': unit,
-    'updatedAtMs': updatedAtMs,
-  };
+  /// 根据当前食物挂载的口味列表安全解析上次选中的调料包；若口味已删或未选，返回 `null`。
+  FoodAddonOption? resolveAddon(List<FoodAddonOption> available) {
+    final targetId = addonId?.trim();
+    if (targetId == null || targetId.isEmpty || available.isEmpty) return null;
+    for (final opt in available) {
+      if (opt.id == targetId) return opt;
+    }
+    return null;
+  }
 
-  factory LastPortionRecord.fromMap(Map<String, dynamic> map) =>
-      LastPortionRecord(
-        isBaseAmount: map['rawInput'] != true,
-        amount: (map['amount'] as num?)?.toDouble() ?? 100.0,
-        unit: (map['unit'] as String?) ?? 'g',
-        updatedAtMs: (map['updatedAtMs'] as num?)?.toInt() ?? 0,
-      );
+  double get effectiveAddonMultiplier =>
+      (addonMultiplier.isFinite && addonMultiplier > 0)
+          ? addonMultiplier
+          : 1.0;
+
+  Map<String, dynamic> toMap() => {
+        'amount': amount,
+        'rawInput': !isBaseAmount,
+        'unit': unit,
+        'updatedAtMs': updatedAtMs,
+        if (addonId != null && addonId!.trim().isNotEmpty) ...{
+          'addonId': addonId!.trim(),
+          'addonMult': effectiveAddonMultiplier,
+        },
+      };
+
+  factory LastPortionRecord.fromMap(Map<String, dynamic> map) {
+    final rawAddonId = map['addonId']?.toString().trim();
+    final rawMult = (map['addonMult'] as num?)?.toDouble() ?? 1.0;
+    return LastPortionRecord(
+      isBaseAmount: map['rawInput'] != true,
+      amount: (map['amount'] as num?)?.toDouble() ?? 100.0,
+      unit: (map['unit'] as String?) ?? 'g',
+      updatedAtMs: (map['updatedAtMs'] as num?)?.toInt() ?? 0,
+      addonId: (rawAddonId != null && rawAddonId.isNotEmpty)
+          ? rawAddonId
+          : null,
+      addonMultiplier: (rawMult.isFinite && rawMult > 0) ? rawMult : 1.0,
+    );
+  }
 }
 
-/// 轻量级 Hive 存储：按食物唯一标识记住上次选用的份量与单位，下次打开自动预填。
+/// 轻量级 Hive 存储：按食物唯一标识记住上次选用的份量、单位与可选口味/调料包，下次打开自动预填。
 class LastPortionStore {
   static const _boxName = 'LastPortionBox';
   static Box<String>? _box;
+  static Future<void> _writeQueue = Future<void>.value();
 
   static Future<Box<String>> _openBox() async {
     if (_box != null && _box!.isOpen) return _box!;
     _box = await Hive.openBox<String>(_boxName);
     return _box!;
+  }
+
+  static Future<void> _enqueueWrite(Future<void> Function() task) {
+    final next = _writeQueue.then((_) => task()).catchError((_) {});
+    _writeQueue = next;
+    return next;
+  }
+
+  @visibleForTesting
+  static void resetForTest({Box<String>? box}) {
+    _box = box;
+    _writeQueue = Future<void>.value();
   }
 
   static String keyForMeal(MealEntity meal) {
@@ -68,28 +113,59 @@ class LastPortionStore {
     required double amount,
     required String unit,
     String? fallbackNameKey,
-  }) async {
+    String? addonId,
+    double addonMultiplier = 1.0,
+    bool setAddon = false,
+  }) {
     if (key.isEmpty || !amount.isFinite || amount <= 0 || unit.trim().isEmpty) {
-      return;
+      return Future<void>.value();
     }
-    try {
-      final box = await _openBox();
-      final payload = jsonEncode(
-        LastPortionRecord(
-          amount: amount,
-          unit: unit.trim(),
-          updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-        ).toMap(),
-      );
-      await box.put(key, payload);
-      if (fallbackNameKey != null &&
-          fallbackNameKey.isNotEmpty &&
-          fallbackNameKey != key) {
-        await box.put(fallbackNameKey, payload);
+    return _enqueueWrite(() async {
+      try {
+        final box = await _openBox();
+        String? resolvedAddonId;
+        double resolvedAddonMult = 1.0;
+        if (setAddon) {
+          final trimmed = addonId?.trim();
+          if (trimmed != null && trimmed.isNotEmpty) {
+            resolvedAddonId = trimmed;
+            resolvedAddonMult =
+                (addonMultiplier.isFinite && addonMultiplier > 0)
+                    ? addonMultiplier
+                    : 1.0;
+          }
+        } else {
+          // 保留既有口味记忆，防止无口味感知的旧调用方（如 MealDetailBloc）覆盖清空
+          final existingRaw = box.get(key);
+          if (existingRaw != null && existingRaw.isNotEmpty) {
+            try {
+              final existing = LastPortionRecord.fromMap(
+                jsonDecode(existingRaw) as Map<String, dynamic>,
+              );
+              resolvedAddonId = existing.addonId;
+              resolvedAddonMult = existing.effectiveAddonMultiplier;
+            } catch (_) {}
+          }
+        }
+        final payload = jsonEncode(
+          LastPortionRecord(
+            amount: amount,
+            unit: unit.trim(),
+            updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+            addonId: resolvedAddonId,
+            addonMultiplier: resolvedAddonMult,
+          ).toMap(),
+        );
+        await box.put(key, payload);
+        if (fallbackNameKey != null &&
+            fallbackNameKey.isNotEmpty &&
+            fallbackNameKey != key) {
+          await box.put(fallbackNameKey, payload);
+        }
+      } catch (_) {
+        // 份量记忆为增强体验，写入失败不影响正常记餐
       }
-    } catch (_) {
-      // 份量记忆为增强体验，写入失败不影响正常记餐
-    }
+    });
   }
 
   static Future<LastPortionRecord?> load(

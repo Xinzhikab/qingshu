@@ -234,10 +234,7 @@ class HealthPackageService implements HealthService {
   }) async {
     List<ExternalWorkout> sessions;
     try {
-      sessions = await _workoutReader.readExerciseSessions(
-        from: from,
-        to: to,
-      );
+      sessions = await _workoutReader.readExerciseSessions(from: from, to: to);
     } on PlatformException catch (e) {
       if (e.code == 'permission_denied' &&
           await _workoutReader.hasActiveCaloriesReadPermission()) {
@@ -248,11 +245,13 @@ class HealthPackageService implements HealthService {
       rethrow;
     }
     if (sessions.isEmpty) return const <ExternalWorkout>[];
-    final calorieRecords = !sessions.first.canReadTotal ? const <HealthDataPoint>[] : await _health.getHealthDataFromTypes(
-      types: const [_androidEnergyType],
-      startTime: from,
-      endTime: to,
-    );
+    final calorieRecords = !sessions.first.canReadTotal
+        ? const <HealthDataPoint>[]
+        : await _health.getHealthDataFromTypes(
+            types: const [_androidEnergyType],
+            startTime: from,
+            endTime: to,
+          );
     List<HealthDataPoint> activeRecords = const <HealthDataPoint>[];
     if (await _workoutReader.hasActiveCaloriesReadPermission()) {
       try {
@@ -262,7 +261,9 @@ class HealthPackageService implements HealthService {
           endTime: to,
         );
       } catch (error) {
-        _log.fine('Could not read fallback active calories for sessions: $error');
+        _log.fine(
+          'Could not read fallback active calories for sessions: $error',
+        );
       }
     }
     return [

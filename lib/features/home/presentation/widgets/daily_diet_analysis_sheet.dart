@@ -1,3 +1,4 @@
+import 'package:auto_size_text/auto_size_text.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
@@ -878,13 +879,16 @@ class _InsightCard extends StatelessWidget {
             children: [
               Icon(icon, size: 18, color: accent),
               const SizedBox(width: 6),
-              Text(
+              Expanded(child: AutoSizeText(
                 title,
+                maxLines: 1,
+                minFontSize: 12,
+                overflow: TextOverflow.ellipsis,
                 style: text.titleSmall?.copyWith(
                   color: palette.textStrong,
                   fontWeight: FontWeight.w700,
                 ),
-              ),
+              )),
             ],
           ),
           const SizedBox(height: 10),

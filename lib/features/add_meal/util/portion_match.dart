@@ -24,6 +24,7 @@
 library;
 
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_portion_entity.dart';
+import 'chinese_meal_text.dart';
 
 /// A parenthetical: "1 cup (8 fl oz)".
 final _parenthetical = RegExp(r'\([^)]*\)');
@@ -43,7 +44,24 @@ const _minTermLength = 3;
 /// plural rules, which is the same reason this file holds no word list.
 const _maxInflection = 2;
 
-Set<String> _words(String text) => text
+String _expand(String text) {
+  var result = text;
+  for (final entry in chinesePortions.entries) {
+    for (final word in entry.value) {
+      if (RegExp(r'[一-龥]').hasMatch(word)
+          ? text.contains(word)
+          : RegExp(
+              r'\b' + RegExp.escape(word) + r'\b',
+              caseSensitive: false,
+            ).hasMatch(text)) {
+        result += ' ${entry.key} ';
+      }
+    }
+  }
+  return result;
+}
+
+Set<String> _words(String text) => _expand(text)
     .toLowerCase()
     .split(_nonLetter)
     .where((w) => w.length >= _minTermLength)

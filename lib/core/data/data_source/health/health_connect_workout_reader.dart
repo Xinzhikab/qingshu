@@ -86,7 +86,14 @@ class ExternalWeightRecord {
   DateTime get localReading {
     if (offsetSeconds == null) return time.toLocal();
     final wall = time.toUtc().add(Duration(seconds: offsetSeconds!));
-    return DateTime(wall.year, wall.month, wall.day, wall.hour, wall.minute, wall.second);
+    return DateTime(
+      wall.year,
+      wall.month,
+      wall.day,
+      wall.hour,
+      wall.minute,
+      wall.second,
+    );
   }
 
   const ExternalWeightRecord({
@@ -201,7 +208,8 @@ class HealthConnectWorkoutReader {
     final grantedList =
         (raw['granted'] as List<dynamic>?)?.whereType<String>().toSet() ??
         const <String>{};
-    final grantedCount = (raw['grantedCount'] as num?)?.toInt() ?? grantedList.length;
+    final grantedCount =
+        (raw['grantedCount'] as num?)?.toInt() ?? grantedList.length;
     final totalCount = (raw['totalCount'] as num?)?.toInt() ?? 12;
     return HealthPermissionStatus(
       grantedCount: grantedCount,
@@ -229,12 +237,14 @@ class HealthConnectWorkoutReader {
       },
     );
     if (raw == null) return const HealthTodaySnapshot(failed: true);
-    raw.removeWhere((key, _) => switch (key) {
-      'steps' => !prefs.readSteps,
-      'hydrationMl' => !prefs.readHydration,
-      _ when key.startsWith('latest') => !prefs.readWeight,
-      _ => !prefs.readActiveCalories,
-    });
+    raw.removeWhere(
+      (key, _) => switch (key) {
+        'steps' => !prefs.readSteps,
+        'hydrationMl' => !prefs.readHydration,
+        _ when key.startsWith('latest') => !prefs.readWeight,
+        _ => !prefs.readActiveCalories,
+      },
+    );
     final weightMillis = (raw['latestWeightMillis'] as num?)?.toInt();
     return HealthTodaySnapshot(
       activeCaloriesKcal: (raw['activeCaloriesKcal'] as num?)?.toDouble(),
@@ -257,13 +267,11 @@ class HealthConnectWorkoutReader {
     required DateTime from,
     required DateTime to,
   }) async {
-    final rows = await _methodChannel.invokeListMethod<dynamic>(
-      'readWeightRecords',
-      <String, dynamic>{
-        'fromMillis': from.millisecondsSinceEpoch,
-        'toMillis': to.millisecondsSinceEpoch,
-      },
-    );
+    final rows = await _methodChannel
+        .invokeListMethod<dynamic>('readWeightRecords', <String, dynamic>{
+          'fromMillis': from.millisecondsSinceEpoch,
+          'toMillis': to.millisecondsSinceEpoch,
+        });
     if (rows == null) return const <ExternalWeightRecord>[];
     final out = <ExternalWeightRecord>[];
     for (final row in rows) {
@@ -362,13 +370,11 @@ class HealthConnectWorkoutReader {
     required DateTime from,
     required DateTime to,
   }) async {
-    final sessions = await _methodChannel.invokeListMethod<dynamic>(
-      'readExerciseSessions',
-      <String, dynamic>{
-        'fromMillis': from.millisecondsSinceEpoch,
-        'toMillis': to.millisecondsSinceEpoch,
-      },
-    );
+    final sessions = await _methodChannel
+        .invokeListMethod<dynamic>('readExerciseSessions', <String, dynamic>{
+          'fromMillis': from.millisecondsSinceEpoch,
+          'toMillis': to.millisecondsSinceEpoch,
+        });
     if (sessions == null) return const <ExternalWorkout>[];
 
     final workouts = <ExternalWorkout>[];

@@ -11,7 +11,7 @@ import 'package:opennutritracker/features/webdav/data/webdav_sync_service.dart';
 
 /// 轻数云端同步与全量快照管理页（Cloudflare Workers + D1）：
 /// - 空间登录/注册（默认接入已部署的 Cloudflare Workers 专线域名）
-/// - 自动/手动双向增量同步（13 类全量数据 + LWW 多设备合并）
+/// - 自动/手动双向增量同步（13 类全量数据 + 多设备三方合并）
 /// - 手动/每日自动全量压缩快照备份与历史版本一键恢复
 /// - 结伴今日饮食快照共享与一键 AI 分析
 class CloudSyncPage extends StatefulWidget {
