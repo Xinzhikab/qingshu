@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:opennutritracker/core/utils/plaintext_destination_guard.dart';
+import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
 
 import 'package:http/http.dart' as http;
 import 'package:opennutritracker/core/domain/entity/intake_entity.dart';
@@ -80,12 +82,12 @@ class DailyDietSnapshot {
   Map<String, List<String>> get mealGroupsForDisplay {
     if (syncedMealGroups != null) return syncedMealGroups!;
     List<String> fmt(List<IntakeEntity> list) => list.map((e) {
-          final name = e.meal.name?.trim() ?? '未知食物';
-          final amt = e.amount == e.amount.roundToDouble()
-              ? e.amount.round().toString()
-              : e.amount.toStringAsFixed(1);
-          return '$name $amt${e.unit}（${e.totalKcal.round()}千卡，蛋白${e.totalProteinsGram.toStringAsFixed(1)}g）';
-        }).toList();
+      final name = e.meal.name?.trim() ?? '未知食物';
+      final amt = e.amount == e.amount.roundToDouble()
+          ? e.amount.round().toString()
+          : e.amount.toStringAsFixed(1);
+      return '$name $amt${e.unit}（${e.totalKcal.round()}千卡，蛋白${e.totalProteinsGram.toStringAsFixed(1)}g）';
+    }).toList();
     return {
       '早餐': fmt(breakfast),
       '午餐': fmt(lunch),
@@ -141,15 +143,18 @@ class DailyDietSnapshot {
     }
   }
 
-  static List<({
-    String key,
-    String label,
-    double val,
-    double ref,
-    double? ul,
-    String unit,
-    bool isLimit,
-  })> _buildCnMicroDefs(NutrientPanelTotals totals, UserEntity? user) {
+  static List<
+    ({
+      String key,
+      String label,
+      double val,
+      double ref,
+      double? ul,
+      String unit,
+      bool isLimit,
+    })
+  >
+  _buildCnMicroDefs(NutrientPanelTotals totals, UserEntity? user) {
     double cnRef(String key, double fallback) =>
         DailyNutrientPanel.defaultReferenceFor(
           key,
@@ -161,18 +166,114 @@ class DailyDietSnapshot {
         getUpperLimitFor(key, standard: DriStandard.cn2023);
 
     return [
-      (key: NutrientPanelKeys.fiber, label: '膳食纤维', val: totals.fiberG, ref: cnRef(NutrientPanelKeys.fiber, 25.0), ul: null, unit: 'g', isLimit: false),
-      (key: NutrientPanelKeys.sodium, label: '钠', val: totals.sodiumMg, ref: cnRef(NutrientPanelKeys.sodium, 2000.0), ul: null, unit: 'mg', isLimit: true),
-      (key: NutrientPanelKeys.saturatedFat, label: '饱和脂肪', val: totals.saturatedFatG, ref: DailyNutrientPanel.defaultSaturatedFatRefG, ul: null, unit: 'g', isLimit: true),
-      (key: NutrientPanelKeys.sugar, label: '糖', val: totals.sugarG, ref: DailyNutrientPanel.defaultSugarRefG, ul: null, unit: 'g', isLimit: true),
-      (key: NutrientPanelKeys.calcium, label: '钙', val: totals.calciumMg, ref: cnRef(NutrientPanelKeys.calcium, 800.0), ul: cnUl(NutrientPanelKeys.calcium), unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.iron, label: '铁', val: totals.ironMg, ref: cnRef(NutrientPanelKeys.iron, 12.0), ul: cnUl(NutrientPanelKeys.iron), unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.zinc, label: '锌', val: totals.zincMg, ref: cnRef(NutrientPanelKeys.zinc, 12.5), ul: cnUl(NutrientPanelKeys.zinc), unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.potassium, label: '钾', val: totals.potassiumMg, ref: cnRef(NutrientPanelKeys.potassium, 2000.0), ul: null, unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.magnesium, label: '镁', val: totals.magnesiumMg, ref: cnRef(NutrientPanelKeys.magnesium, 330.0), ul: null, unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.vitaminC, label: '维生素C', val: totals.vitaminCMg, ref: cnRef(NutrientPanelKeys.vitaminC, 100.0), ul: cnUl(NutrientPanelKeys.vitaminC), unit: 'mg', isLimit: false),
-      (key: NutrientPanelKeys.vitaminD, label: '维生素D', val: totals.vitaminDMcg, ref: cnRef(NutrientPanelKeys.vitaminD, 10.0), ul: cnUl(NutrientPanelKeys.vitaminD), unit: 'µg', isLimit: false),
-      (key: NutrientPanelKeys.vitaminB12, label: '维生素B12', val: totals.vitaminB12Mcg, ref: cnRef(NutrientPanelKeys.vitaminB12, 2.4), ul: null, unit: 'µg', isLimit: false),
+      (
+        key: NutrientPanelKeys.fiber,
+        label: '膳食纤维',
+        val: totals.fiberG,
+        ref: cnRef(NutrientPanelKeys.fiber, 25.0),
+        ul: null,
+        unit: 'g',
+        isLimit: false,
+      ),
+      (
+        key: NutrientPanelKeys.sodium,
+        label: '钠',
+        val: totals.sodiumMg,
+        ref: cnRef(NutrientPanelKeys.sodium, 2000.0),
+        ul: null,
+        unit: 'mg',
+        isLimit: true,
+      ),
+      (
+        key: NutrientPanelKeys.saturatedFat,
+        label: '饱和脂肪',
+        val: totals.saturatedFatG,
+        ref: DailyNutrientPanel.defaultSaturatedFatRefG,
+        ul: null,
+        unit: 'g',
+        isLimit: true,
+      ),
+      (
+        key: NutrientPanelKeys.sugar,
+        label: '糖',
+        val: totals.sugarG,
+        ref: DailyNutrientPanel.defaultSugarRefG,
+        ul: null,
+        unit: 'g',
+        isLimit: true,
+      ),
+      (
+        key: NutrientPanelKeys.calcium,
+        label: '钙',
+        val: totals.calciumMg,
+        ref: cnRef(NutrientPanelKeys.calcium, 800.0),
+        ul: cnUl(NutrientPanelKeys.calcium),
+        unit: 'mg',
+        isLimit: false,
+      ),
+      (
+        key: NutrientPanelKeys.iron,
+        label: '铁',
+        val: totals.ironMg,
+        ref: cnRef(NutrientPanelKeys.iron, 12.0),
+        ul: cnUl(NutrientPanelKeys.iron),
+        unit: 'mg',
+        isLimit: false,
+      ),
+      (
+        key: NutrientPanelKeys.zinc,
+        label: '锌',
+        val: totals.zincMg,
+        ref: cnRef(NutrientPanelKeys.zinc, 12.5),
+        ul: cnUl(NutrientPanelKeys.zinc),
+        unit: 'mg',
+        isLimit: false,
+      ),
+      (
+        key: NutrientPanelKeys.potassium,
+        label: '钾',
+        val: totals.potassiumMg,
+        ref: cnRef(NutrientPanelKeys.potassium, 2000.0),
+        ul: null,
+        unit: 'mg',
+        isLimit: false,
+      ),
+      (
+        key: NutrientPanelKeys.magnesium,
+        label: '镁',
+        val: totals.magnesiumMg,
+        ref: cnRef(NutrientPanelKeys.magnesium, 330.0),
+        ul: null,
+        unit: 'mg',
+        isLimit: false,
+      ),
+      (
+        key: NutrientPanelKeys.vitaminC,
+        label: '维生素C',
+        val: totals.vitaminCMg,
+        ref: cnRef(NutrientPanelKeys.vitaminC, 100.0),
+        ul: cnUl(NutrientPanelKeys.vitaminC),
+        unit: 'mg',
+        isLimit: false,
+      ),
+      (
+        key: NutrientPanelKeys.vitaminD,
+        label: '维生素D',
+        val: totals.vitaminDMcg,
+        ref: cnRef(NutrientPanelKeys.vitaminD, 10.0),
+        ul: cnUl(NutrientPanelKeys.vitaminD),
+        unit: 'µg',
+        isLimit: false,
+      ),
+      (
+        key: NutrientPanelKeys.vitaminB12,
+        label: '维生素B12',
+        val: totals.vitaminB12Mcg,
+        ref: cnRef(NutrientPanelKeys.vitaminB12, 2.4),
+        ul: null,
+        unit: 'µg',
+        isLimit: false,
+      ),
     ];
   }
 
@@ -189,12 +290,39 @@ class DailyDietSnapshot {
       final now = DateTime.now();
       final futures = <Future<List<IntakeEntity>>>[];
       for (int d = 0; d < 7; d++) {
-        final day = DateTime(now.year, now.month, now.day)
-            .subtract(Duration(days: d));
-        futures.add(getIntake.getBreakfastIntakeByDay(day, dayStartOffsetHours: offsetH, dayStartOffsetMinutes: offsetM));
-        futures.add(getIntake.getLunchIntakeByDay(day, dayStartOffsetHours: offsetH, dayStartOffsetMinutes: offsetM));
-        futures.add(getIntake.getDinnerIntakeByDay(day, dayStartOffsetHours: offsetH, dayStartOffsetMinutes: offsetM));
-        futures.add(getIntake.getSnackIntakeByDay(day, dayStartOffsetHours: offsetH, dayStartOffsetMinutes: offsetM));
+        final day = DateTime(
+          now.year,
+          now.month,
+          now.day,
+        ).subtract(Duration(days: d));
+        futures.add(
+          getIntake.getBreakfastIntakeByDay(
+            day,
+            dayStartOffsetHours: offsetH,
+            dayStartOffsetMinutes: offsetM,
+          ),
+        );
+        futures.add(
+          getIntake.getLunchIntakeByDay(
+            day,
+            dayStartOffsetHours: offsetH,
+            dayStartOffsetMinutes: offsetM,
+          ),
+        );
+        futures.add(
+          getIntake.getDinnerIntakeByDay(
+            day,
+            dayStartOffsetHours: offsetH,
+            dayStartOffsetMinutes: offsetM,
+          ),
+        );
+        futures.add(
+          getIntake.getSnackIntakeByDay(
+            day,
+            dayStartOffsetHours: offsetH,
+            dayStartOffsetMinutes: offsetM,
+          ),
+        );
       }
       final lists = await Future.wait(futures);
       return [for (final l in lists) ...l];
@@ -228,10 +356,12 @@ class DailyDietSnapshot {
         'totalMeals': total,
         'isLowerBound': total > 0 && covered < total,
         'sources': sources
-            .map((c) => {
-                  'name': c.name,
-                  'amount': double.parse(c.amount.toStringAsFixed(2)),
-                })
+            .map(
+              (c) => {
+                'name': c.name,
+                'amount': double.parse(c.amount.toStringAsFixed(2)),
+              },
+            )
             .toList(),
       });
     }
@@ -248,10 +378,12 @@ class DailyDietSnapshot {
     return base;
   }
 
-  Future<Map<String,dynamic>> nutritionContext({bool includeWeek = false}) async {
-    final base = <String,dynamic>{};
+  Future<Map<String, dynamic>> nutritionContext({
+    bool includeWeek = false,
+  }) async {
+    final base = <String, dynamic>{};
     final allIntakes = [...breakfast, ...lunch, ...dinner, ...snack];
-    if (allIntakes.isEmpty) {
+    if (allIntakes.isEmpty && (!includeWeek || syncedMealGroups != null)) {
       base['micronutrients'] = syncedMicronutrients ?? const [];
       base['activeSupplements'] = syncedActiveSupplements ?? const [];
       return base;
@@ -278,10 +410,12 @@ class DailyDietSnapshot {
         'unit': sup.unit,
         'isLimit': sup.isLimit,
         'sources': sup.contributors
-            .map((c) => {
-                  'name': c.name,
-                  'amount': double.parse(c.amount.toStringAsFixed(2)),
-                })
+            .map(
+              (c) => {
+                'name': c.name,
+                'amount': double.parse(c.amount.toStringAsFixed(2)),
+              },
+            )
             .toList(),
       });
     }
@@ -319,9 +453,9 @@ class DailyDietSnapshot {
         final key = entry.key.toString();
         final list = entry.value is List
             ? (entry.value as List)
-                .map((e) => e?.toString().trim() ?? '')
-                .where((s) => s.isNotEmpty)
-                .toList()
+                  .map((e) => e?.toString().trim() ?? '')
+                  .where((s) => s.isNotEmpty)
+                  .toList()
             : <String>[];
         meals[key] = list;
       }
@@ -377,10 +511,10 @@ class DailyDietSnapshot {
     final period = now.hour < 10
         ? '上午'
         : now.hour < 14
-            ? '中午'
-            : now.hour < 18
-                ? '下午'
-                : '晚上';
+        ? '中午'
+        : now.hour < 18
+        ? '下午'
+        : '晚上';
 
     final groups = mealGroupsForDisplay;
     String fmtGroup(String label) {
@@ -449,6 +583,171 @@ class DailyDietAiException implements Exception {
 /// 今日饮食分析服务：优先调用用户已配置的 AI 模型（DeepSeek / OpenAI / Anthropic / 自建等）
 /// 给出结构化中文营养点评与下一餐建议；未配置 AI 时提供本地即时评估兜底。
 class DailyDietAnalysisService {
+  static Uri normalizeEndpoint(String endpoint) {
+    final uri = Uri.parse(endpoint);
+    final path = uri.path.replaceFirst(RegExp(r'/+$'), '');
+    if (path.endsWith('/chat/completions')) return uri;
+    return uri.replace(
+      path: path.isEmpty ? '/v1/chat/completions' : '$path/chat/completions',
+    );
+  }
+
+  static Future<Map<String, dynamic>> prepareContext(
+    DailyDietSnapshot snapshot, {
+    bool partner = false,
+  }) async {
+    var data = <String, dynamic>{};
+    try {
+      data = await snapshot.nutritionContext(includeWeek: !partner);
+    } catch (_) {}
+    if (partner) return data;
+    try {
+      final user = await locator<GetUserUsecase>().getUserData();
+      data['userGoal'] = switch (user.goal.name) {
+        'loseWeight' => '减脂',
+        'gainWeight' => '增肌',
+        _ => '维持',
+      };
+    } catch (_) {}
+    try {
+      final foods = await CnFoodDataSource.instance.getCustomFoods();
+      final common = <FoodLibraryItem>[];
+      final counts = <String, int>{};
+      try {
+        final recent = await locator<GetIntakeUsecase>().getRecentIntake();
+        final layer = await CnFoodDataSource.instance.buildCommonLayer([
+          for (final intake in recent)
+            (
+              code: intake.meal.code,
+              name: intake.meal.name ?? '',
+              at: intake.dateTime,
+            ),
+        ]);
+        common.addAll([...layer.frequent, ...layer.recent]);
+        counts.addAll(layer.useCounts);
+      } catch (_) {}
+      counts.addAll(CnFoodDataSource.instance.customUsageCounts);
+      final sorted =
+          {
+              for (final food in [...common, ...foods]) food.id: food,
+            }.values.toList()
+            ..sort((a, b) => (counts[b.id] ?? 0).compareTo(counts[a.id] ?? 0));
+      data['usualFoods'] = [
+        for (final food in sorted.take(10))
+          {
+            'name': food.name,
+            'servingGrams': food.servingGrams,
+            'kcal100': food.kcal100,
+            'protein100': food.protein100,
+            'flavours': food.addons.map((a) => a.name).toList(),
+          },
+      ];
+    } catch (_) {}
+    return data;
+  }
+
+  static String enhancedContext(Map<String, dynamic> data) {
+    final week = data['weeklyMicronutrients'];
+    return [
+      if (data['userGoal'] != null) '用户目标：${data['userGoal']}',
+      nutritionPrompt(data),
+      if (week is List && week.isNotEmpty)
+        '近 7 天微量元素日均趋势（仅已记录数据）：\n${nutritionPrompt({'micronutrients': week})}',
+      if (data['usualFoods'] is List)
+        '常吃自建食物 Top 10：${jsonEncode(data['usualFoods'])}',
+    ].join('\n');
+  }
+
+  static Future<({String raw, String label})> _invoke(
+    String userPrompt, {
+    String? system,
+    http.Client? client,
+  }) async {
+    if (!locator.isRegistered<AiCredentialStorage>()) {
+      throw const DailyDietAiException(
+        '请先在设置 → AI 助手配置 AI',
+        missingConfig: true,
+      );
+    }
+    final storage = locator<AiCredentialStorage>();
+    final selection = await storage.readSelection();
+    if (selection == null || !await storage.isEnabled()) {
+      throw const DailyDietAiException(
+        '请先在设置 → AI 助手配置并启用 AI',
+        missingConfig: true,
+      );
+    }
+    final model = AiModelCatalogue.resolve(
+      selection.provider,
+      selection.modelId,
+    );
+    final modelId = model?.id ?? selection.modelId;
+    if (modelId == null ||
+        (selection.provider != AiProvider.ownServer &&
+            (selection.apiKey?.trim().isEmpty ?? true))) {
+      throw const DailyDietAiException('请检查 AI 模型和密钥设置', missingConfig: true);
+    }
+    final actual = client ?? http.Client();
+    try {
+      final raw = selection.provider == AiProvider.anthropic
+          ? await _callAnthropic(
+              selection,
+              modelId,
+              userPrompt,
+              system: system,
+              client: actual,
+            )
+          : await _callOpenAiCompatible(
+              selection,
+              modelId,
+              userPrompt,
+              system: system,
+              client: actual,
+            );
+      return (raw: raw, label: '${selection.provider.name} 营养分析');
+    } on DailyDietAiException {
+      rethrow;
+    } catch (_) {
+      throw const DailyDietAiException('AI 服务暂时不可用，请稍后重试');
+    } finally {
+      if (client == null) actual.close();
+    }
+  }
+
+  static Future<String> askFollowUp(
+    DailyDietSnapshot snapshot, {
+    required String question,
+    DailyDietAnalysisResult? priorAnalysis,
+    Map<String, dynamic>? nutrition,
+    String? subjectName,
+    http.Client? client,
+  }) async {
+    if (question.trim().isEmpty) throw const DailyDietAiException('请输入想问的问题');
+    final data =
+        nutrition ??
+        await prepareContext(snapshot, partner: subjectName != null);
+    final reply = await _invoke(
+      '${snapshot.toPromptSummary(subjectName: subjectName)}\n${enhancedContext(data)}\n'
+      '此前点评：${priorAnalysis?.headline ?? ""}\n'
+      '此前建议：${priorAnalysis?.nextMealAdvice.join('；') ?? ""}\n用户追问：${question.trim()}',
+      system:
+          '$_systemPrompt\n本次为追问，仅返回 JSON {"answer":"80–180字中文可执行答复"}。'
+          '保留未知不等于零规则，不凭缺值推荐补剂剂量，优先常吃食物与剩余预算。',
+      client: client,
+    );
+    try {
+      final start = reply.raw.indexOf('{'), end = reply.raw.lastIndexOf('}');
+      final map = jsonDecode(reply.raw.substring(start, end + 1));
+      final answer = map['answer'];
+      if (answer is String &&
+          answer.trim().isNotEmpty &&
+          answer.length <= 2000) {
+        return answer.trim();
+      }
+    } catch (_) {}
+    throw const DailyDietAiException('无法解析追问答复，请重试');
+  }
+
   static const _systemPrompt = '''
 你是一位务实、贴心的中文注册营养师与运动饮食顾问。
 请根据用户今日的饮食记录、热量剩余、三大营养素（蛋白质/碳水/脂肪）、已记录微量元素（膳食纤维/钠/饱和脂肪/糖/钙/铁/锌/钾/镁/维生素C/维生素D/维生素B12）、补剂活性成分（如肌酸/Omega-3/咖啡因等）、饮水与运动情况，输出简洁、可执行、符合中国日常饮食习惯的点评。
@@ -466,10 +765,26 @@ class DailyDietAnalysisService {
 2. 若提供了「今日已记录微量元素」或「今日补剂与活性成分」，请结合高钠/高糖/高饱和脂肪、膳食纤维、维C/维D/钙/铁/锌/镁以及肌酸/Omega-3/咖啡因上限等实际有数值的项目做精准点评；未列出或未标注的微量元素可能只是普通家常菜未记录，切勿武断判为严重缺乏。未知不等于零，≥ 表示仅为已记录下界。未列出、未知、未标注覆盖率或覆盖不完整的项目不得据此扣分、推断不足或推荐补剂剂量。明确零值仅代表记录值。已超过 UL 时可温和提示核对。
 3. 每条建议控制在 18-45 字，直接讲重点，不要空泛说教。
 4. highlights、gaps、next_meal_advice 各给 2-3 条。
+5. next_meal_advice 优先用常吃自建食物 Top 10 中的真实食物和具体份量拼配下一餐，结合目标、当前时段、剩余热量与蛋白缺口。没有列表则给常见食物建议，不捏造个人偏好。
 ''';
 
+  /// 统一清洗 IEEE-754 浮点误差与无意义尾零：
+  /// - 0 < |v| < 0.1 时保留最多 3 位小数（如 0.018 -> 0.018）；
+  /// - 其余保留最多 2 位小数并去掉尾零与尾点（如 7.240000000000001 -> 7.24，83.99999999999999 -> 84，25.0 -> 25）。
+  static String formatCleanNumber(num value) {
+    if (!value.isFinite) return '0';
+    final abs = value.abs();
+    final raw = (abs > 0 && abs < 0.1)
+        ? value.toStringAsFixed(3)
+        : value.toStringAsFixed(2);
+    final trimmed = raw
+        .replaceFirst(RegExp(r'0+$'), '')
+        .replaceFirst(RegExp(r'\.$'), '');
+    return trimmed == '-0' ? '0' : trimmed;
+  }
+
   static ({List<String> micros, List<String> supplements, bool incomplete})
-      formatNutrition(Map<String, dynamic> data) {
+  formatNutrition(Map<String, dynamic> data) {
     final micros = <String>[];
     final supplements = <String>[];
     var incomplete = false;
@@ -483,17 +798,24 @@ class DailyDietAnalysisService {
         final unit = row['unit'] ?? '';
         final covered = row['coveredMeals'];
         final total = row['totalMeals'];
-        final known = covered is int && total is int && total > 0 &&
-            covered >= 0 && covered <= total;
+        final known =
+            covered is int &&
+            total is int &&
+            total > 0 &&
+            covered >= 0 &&
+            covered <= total;
         final lower = row['isLowerBound'] == true || (known && covered < total);
         final value = row['value'];
-        final valid = value is num && value.isFinite && value >= 0 &&
+        final valid =
+            value is num &&
+            value.isFinite &&
+            value >= 0 &&
             !(known && covered == 0);
         if (!valid || lower || (micro && !known)) incomplete = true;
         final line = StringBuffer('$label：');
         if (valid) {
           if (lower) line.write('≥');
-          line.write('$value$unit');
+          line.write('${formatCleanNumber(value)}$unit');
         } else {
           line.write('未知');
         }
@@ -505,16 +827,21 @@ class DailyDietAnalysisService {
         final ref = row['reference'];
         if (ref is num && ref > 0) {
           line.write(row['isLimit'] == true ? ' / 上限 ' : ' / 参考 ');
-          line.write('$ref$unit');
+          line.write('${formatCleanNumber(ref)}$unit');
         }
         final ul = row['ul'];
-        if (ul is num && ul > 0) line.write(' / UL $ul$unit');
+        if (ul is num && ul > 0) {
+          line.write(' / UL ${formatCleanNumber(ul)}$unit');
+        }
         if (valid && row['exceedsUl'] == true) line.write('（已超过 UL）');
         (micro ? micros : supplements).add(line.toString());
       }
     }
-    return (micros: micros, supplements: supplements,
-        incomplete: incomplete || micros.isEmpty);
+    return (
+      micros: micros,
+      supplements: supplements,
+      incomplete: incomplete || micros.isEmpty,
+    );
   }
 
   static String nutritionPrompt(Map<String, dynamic> data) {
@@ -531,59 +858,34 @@ class DailyDietAnalysisService {
   static Future<DailyDietAnalysisResult> analyzeWithAi(
     DailyDietSnapshot snapshot, {
     String? subjectName,
-    Future<Map<String,dynamic>>? nutrition,
+    Future<Map<String, dynamic>>? nutrition,
+    http.Client? client,
   }) async {
-    final storage = locator<AiCredentialStorage>();
-    final selection = await storage.readSelection();
-    if (selection == null) {
-      throw const DailyDietAiException(
-        '尚未配置 AI 引擎，前往「我的 → AI 识餐引擎」填入 Key 即可开启深度点评',
-        missingConfig: true,
-      );
-    }
-    if (selection.provider != AiProvider.ownServer &&
-        (selection.apiKey == null || selection.apiKey!.trim().isEmpty)) {
-      throw const DailyDietAiException(
-        '当前 AI 引擎未填写 API Key，配置后即可获得个性化饮食分析',
-        missingConfig: true,
-      );
-    }
-
-    final resolvedModel =
-        AiModelCatalogue.resolve(selection.provider, selection.modelId);
-    final modelId = resolvedModel?.id ?? selection.modelId;
-    if (modelId == null || modelId.isEmpty) {
-      throw const DailyDietAiException(
-        '未找到可用的 AI 模型，请检查 AI 设置',
-        missingConfig: true,
-      );
-    }
-
     final targetDesc = (subjectName != null && subjectName.trim().isNotEmpty)
         ? '我对象（${subjectName.trim()}）今天'
         : '我今天';
-    final microSection = '\n${nutritionPrompt(await (nutrition ?? snapshot.nutritionContext()))}';
+    final microSection =
+        '\n${enhancedContext(await (nutrition ?? prepareContext(snapshot, partner: subjectName != null)))}';
     final userPrompt =
         '请分析$targetDesc的饮食数据并按 JSON 格式返回：\n\n${snapshot.toPromptSummary(subjectName: subjectName)}$microSection';
-    final raw = selection.provider == AiProvider.anthropic
-        ? await _callAnthropic(selection, modelId, userPrompt)
-        : await _callOpenAiCompatible(selection, modelId, userPrompt);
-
-    final providerLabel = switch (selection.provider) {
-      AiProvider.deepseek => 'DeepSeek 营养分析',
-      AiProvider.openai => 'OpenAI 营养分析',
-      AiProvider.anthropic => 'Claude 营养分析',
-      AiProvider.openrouter => 'OpenRouter 营养分析',
-      AiProvider.ownServer => '自建 AI 营养分析',
-    };
-
-    return _parseAiJson(raw, providerLabel);
+    final reply = await _invoke(userPrompt, client: client);
+    return _parseAiJson(reply.raw, reply.label);
   }
 
   static DailyDietAnalysisResult buildLocalFallback(
     DailyDietSnapshot s, {
     String? subjectName,
+    Map<String, dynamic>? nutrition,
+    DateTime? nowOverride,
   }) {
+    final now = nowOverride ?? DateTime.now();
+    final expected = now.hour < 11
+        ? 0.15
+        : now.hour < 15
+        ? 0.4
+        : now.hour < 19
+        ? 0.65
+        : 0.85;
     final who = (subjectName != null && subjectName.trim().isNotEmpty)
         ? subjectName.trim()
         : '今天';
@@ -591,16 +893,38 @@ class DailyDietAnalysisService {
     final gaps = <String>[];
     final advice = <String>[];
 
-    final kcalRatio =
-        s.totalKcalDaily <= 0 ? 0.0 : s.totalKcalSupplied / s.totalKcalDaily;
-    final proteinRatio =
-        s.proteinGoal <= 0 ? 0.0 : s.proteinIntake / s.proteinGoal;
+    final kcalRatio = s.totalKcalDaily <= 0
+        ? 0.0
+        : s.totalKcalSupplied / s.totalKcalDaily;
+    final proteinRatio = s.proteinGoal <= 0
+        ? 0.0
+        : s.proteinIntake / s.proteinGoal;
     final carbsRatio = s.carbsGoal <= 0 ? 0.0 : s.carbsIntake / s.carbsGoal;
     final fatRatio = s.fatGoal <= 0 ? 0.0 : s.fatIntake / s.fatGoal;
-    final waterRatio =
-        s.waterGoalMl <= 0 ? 0.0 : s.waterMlToday / s.waterGoalMl;
+    final waterRatio = s.waterGoalMl <= 0
+        ? 0.0
+        : s.waterMlToday / s.waterGoalMl;
 
     int score = 78;
+    final micros = nutrition?['micronutrients'];
+    if (micros is List) {
+      for (final row in micros.whereType<Map>()) {
+        final value = row['value'], ref = row['reference'], ul = row['ul'];
+        if (value is! num || !value.isFinite) continue;
+        if ((row['isLimit'] == true && ref is num && value >= ref) ||
+            row['exceedsUl'] == true ||
+            (ul is num && value > ul)) {
+          gaps.add('${row['label'] ?? row['key']}已达上限或超过 UL，请核对记录并减少额外补充');
+        } else if (row['key'] == 'fiber' &&
+            ref is num &&
+            value < ref * expected &&
+            row['coveredMeals'] is int &&
+            row['coveredMeals'] == row['totalMeals'] &&
+            row['isLowerBound'] != true) {
+          gaps.add('已完整记录的膳食纤维偏低，下一餐可搭配蔬菜与全谷物');
+        }
+      }
+    }
 
     if (s.totalMealCount == 0) {
       return DailyDietAnalysisResult(
@@ -608,7 +932,8 @@ class DailyDietAnalysisService {
         headline: '$who还没有饮食记录，先从一顿优质蛋白加复合碳水开始吧',
         highlights: const ['今日热量预算充足，可以按节奏稳步安排三餐'],
         gaps: [
-          if (waterRatio < 0.3)
+          ...gaps,
+          if (waterRatio < expected)
             '当前饮水 ${s.waterMlToday}ml，记得先喝一杯温水唤醒代谢'
           else
             '目前饮水进度不错，别忘了同步记录第一餐',
@@ -622,7 +947,9 @@ class DailyDietAnalysisService {
       );
     }
 
-    if (s.totalKcalLeft >= 0 && kcalRatio >= 0.4 && kcalRatio <= 1.05) {
+    if (s.totalKcalLeft >= 0 &&
+        kcalRatio >= expected * 0.75 &&
+        kcalRatio <= 1.05) {
       highlights.add(
         '热量节奏控制平稳，已摄入 ${s.totalKcalSupplied.round()} 千卡，剩余 ${s.totalKcalLeft.round()} 千卡',
       );
@@ -638,8 +965,12 @@ class DailyDietAnalysisService {
       );
       score += 6;
     } else {
-      final proteinGap = (s.proteinGoal - s.proteinIntake).clamp(0, 300).round();
-      gaps.add('蛋白质还差约 ${proteinGap}g 达标，当前完成 ${(proteinRatio * 100).round()}%');
+      final proteinGap = (s.proteinGoal - s.proteinIntake)
+          .clamp(0, 300)
+          .round();
+      gaps.add(
+        '蛋白质还差约 ${proteinGap}g 达标，当前完成 ${(proteinRatio * 100).round()}%',
+      );
       score -= 4;
     }
 
@@ -650,12 +981,14 @@ class DailyDietAnalysisService {
       highlights.add('脂肪比例克制，没有明显油腻负担');
     }
 
-    if (waterRatio >= 0.75) {
+    if (waterRatio >= expected) {
       highlights.add('饮水达标度很好（${s.waterMlToday}ml / ${s.waterGoalMl}ml）');
       score += 4;
     } else {
-      final waterGap = (s.waterGoalMl - s.waterMlToday).clamp(0, 5000);
-      gaps.add('今日饮水还差 ${waterGap}ml，分次小口补水更舒服');
+      final waterGap = (s.waterGoalMl * expected - s.waterMlToday)
+          .clamp(0, 5000)
+          .round();
+      gaps.add('按当前时段可再补水 ${waterGap}ml，分次小口饮用');
     }
 
     if (s.totalKcalBurned > 0) {
@@ -683,21 +1016,17 @@ class DailyDietAnalysisService {
         advice.add('碳水还有余量，可搭配 1 根玉米或 150g 红薯提升饱腹感');
       }
     } else if (remKcal < 300) {
-      advice.add(
-        '剩余 $remKcal 千卡适合轻加餐：1 杯无糖希腊酸奶 / 1 勺乳清蛋白 / 2 个鸡蛋白都很合适',
-      );
+      advice.add('剩余 $remKcal 千卡适合轻加餐：1 杯无糖希腊酸奶 / 1 勺乳清蛋白 / 2 个鸡蛋白都很合适');
     } else {
-      advice.add(
-        '剩余 $remKcal 千卡：推荐一份均衡正餐（1 掌心优质蛋白 + 2 拳蔬菜 + 1 拳主食）',
-      );
+      advice.add('剩余 $remKcal 千卡：推荐一份均衡正餐（1 掌心优质蛋白 + 2 拳蔬菜 + 1 拳主食）');
     }
 
     final clampedScore = score.clamp(45, 96);
     final headline = s.totalKcalLeft < 0
         ? '$who热量略有超标，晚间以高蛋白轻蔬菜收尾更稳妥'
         : proteinRatio >= 0.8
-            ? '$who营养结构不错，热量与蛋白质节奏都在轨道上'
-            : '$who热量控制平稳，下一餐重点补足优质蛋白质就更均衡了';
+        ? '$who营养结构不错，热量与蛋白质节奏都在轨道上'
+        : '$who热量控制平稳，下一餐重点补足优质蛋白质就更均衡了';
 
     return DailyDietAnalysisResult(
       score: clampedScore,
@@ -713,16 +1042,21 @@ class DailyDietAnalysisService {
   static Future<String> _callOpenAiCompatible(
     AiSelection selection,
     String modelId,
-    String userPrompt,
-  ) async {
+    String userPrompt, {
+    String? system,
+    required http.Client client,
+  }) async {
     final uri = switch (selection.provider) {
-      AiProvider.deepseek =>
-        Uri.parse('https://api.deepseek.com/v1/chat/completions'),
-      AiProvider.openai =>
-        Uri.parse('https://api.openai.com/v1/chat/completions'),
-      AiProvider.openrouter =>
-        Uri.parse('https://openrouter.ai/api/v1/chat/completions'),
-      AiProvider.ownServer => Uri.parse(selection.endpoint ?? ''),
+      AiProvider.deepseek => Uri.parse(
+        'https://api.deepseek.com/v1/chat/completions',
+      ),
+      AiProvider.openai => Uri.parse(
+        'https://api.openai.com/v1/chat/completions',
+      ),
+      AiProvider.openrouter => Uri.parse(
+        'https://openrouter.ai/api/v1/chat/completions',
+      ),
+      AiProvider.ownServer => normalizeEndpoint(selection.endpoint ?? ''),
       AiProvider.anthropic => throw StateError('handled separately'),
     };
 
@@ -735,13 +1069,26 @@ class DailyDietAnalysisService {
     final body = jsonEncode({
       'model': modelId,
       'temperature': 0.4,
+      if (selection.provider == AiProvider.openrouter &&
+          AiModelCatalogue.resolve(
+                selection.provider,
+                selection.modelId,
+              )?.providers !=
+              null)
+        'provider': {
+          'only': AiModelCatalogue.resolve(
+            selection.provider,
+            selection.modelId,
+          )!.providers,
+          'allow_fallbacks': false,
+        },
       'messages': [
-        {'role': 'system', 'content': _systemPrompt},
+        {'role': 'system', 'content': system ?? _systemPrompt},
         {'role': 'user', 'content': userPrompt},
       ],
     });
 
-    final resp = await http
+    final resp = await GuardedPlaintextClient(client)
         .post(uri, headers: headers, body: body)
         .timeout(const Duration(seconds: 35));
 
@@ -762,10 +1109,12 @@ class DailyDietAnalysisService {
   static Future<String> _callAnthropic(
     AiSelection selection,
     String modelId,
-    String userPrompt,
-  ) async {
+    String userPrompt, {
+    String? system,
+    required http.Client client,
+  }) async {
     final uri = Uri.parse('https://api.anthropic.com/v1/messages');
-    final resp = await http
+    final resp = await GuardedPlaintextClient(client)
         .post(
           uri,
           headers: {
@@ -776,7 +1125,7 @@ class DailyDietAnalysisService {
           body: jsonEncode({
             'model': modelId,
             'max_tokens': 1024,
-            'system': _systemPrompt,
+            'system': system ?? _systemPrompt,
             'messages': [
               {'role': 'user', 'content': userPrompt},
             ],
