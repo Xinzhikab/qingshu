@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:opennutritracker/core/domain/entity/app_theme_entity.dart';
 import 'package:opennutritracker/core/domain/entity/body_weight_unit_entity.dart';
-import 'package:opennutritracker/core/domain/usecase/delete_all_user_data_usecase.dart';
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/presentation/widgets/section_group.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
@@ -26,6 +25,7 @@ import 'package:opennutritracker/features/settings/presentation/screens/wallpape
 import 'package:opennutritracker/features/settings/presentation/widgets/accent_colour_screen.dart';
 import 'package:opennutritracker/features/settings/presentation/widgets/app_update_dialog.dart';
 import 'package:opennutritracker/features/settings/presentation/widgets/export_import_dialog.dart';
+import 'package:opennutritracker/features/settings/presentation/widgets/reset_profile_dialog.dart';
 import 'package:opennutritracker/features/webdav/presentation/webdav_sync_page.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -53,7 +53,7 @@ const List<_QuickAccentOption> _quickAccentOptions = [
 /// 4. 记录与显示偏好（营养条、先拍后记、日界线内联调节）
 /// 5. 数据与云同步（Health Connect、轻数云同步、WebDAV、本地导入导出）
 /// 6. 应用与关于（检查更新、内联关于信息与 GitHub 主页）
-/// 7. 危险操作隔离区（清空全部本地数据）
+/// 7. 危险操作隔离区（重置当前档案）
 class CleanSettingsScreen extends StatefulWidget {
   const CleanSettingsScreen({super.key});
 
@@ -248,44 +248,6 @@ class _CleanSettingsScreenState extends State<CleanSettingsScreen> {
     HapticFeedback.lightImpact();
     final uri = Uri.parse(_githubUrl);
     await launchUrl(uri, mode: LaunchMode.externalApplication);
-  }
-
-  Future<void> _confirmClearAll() async {
-    HapticFeedback.mediumImpact();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) {
-        final ctxScheme = Theme.of(ctx).colorScheme;
-        return AlertDialog(
-          title: const Text('清空全部本地数据'),
-          content: const Text(
-            '将删除所有饮食、运动、体重和设置记录且无法恢复，建议先导出备份。确定继续吗？',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              style: FilledButton.styleFrom(
-                backgroundColor: ctxScheme.error,
-                foregroundColor: ctxScheme.onError,
-                minimumSize: const Size(88, 42),
-              ),
-              child: const Text('确认清空'),
-            ),
-          ],
-        );
-      },
-    );
-    if (ok == true) {
-      await locator<DeleteAllUserDataUsecase>().deleteAll();
-      locator<HomeBloc>().add(const LoadItemsEvent());
-      locator<ProfileBloc>().add(LoadProfileEvent());
-      reloadDiaryAndTrends();
-      _showToast('已清空全部本地数据');
-    }
   }
 
   @override
@@ -673,16 +635,16 @@ class _CleanSettingsScreenState extends State<CleanSettingsScreen> {
                 child: _SettingsNavRow(
                   icon: Icons.delete_forever_outlined,
                   iconColor: scheme.error,
-                  title: '清空全部本地数据',
+                  title: '重置当前档案',
                   titleColor: scheme.error,
-                  subtitle: '删除全部饮食、运动与体重记录，建议先导出备份',
+                  subtitle: '删除当前档案记录及设备共享 AI 凭据，建议先备份',
                   palette: palette,
                   trailing: Icon(
                     Icons.warning_amber_rounded,
                     size: 19,
                     color: scheme.error.withValues(alpha: 0.78),
                   ),
-                  onTap: _confirmClearAll,
+                  onTap: () => showResetProfileDialog(context),
                 ),
               ),
               const SizedBox(height: Dimens.spacing16),

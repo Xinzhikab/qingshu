@@ -222,6 +222,17 @@ double _formMismatchPenalty(MealEntity meal, String query) {
     }
   }
 
+  final base = name.split(_aliasGroupPattern).first;
+  for (final forms in [
+    ['生', '熟'], ['干制', '鲜'], ['脱水', '鲜'],
+    ['红烧', '油炸', '清蒸', '水煮', '煎', '烧烤'],
+  ]) {
+    if (forms.any((f) => query.contains(f) && !base.contains(f)) &&
+        forms.any((f) => base.contains(f) && !query.contains(f))) {
+      penalty += 0.4;
+      break;
+    }
+  }
   return penalty;
 }
 
@@ -290,45 +301,28 @@ double rankScoreForResolution(
   bool counted = false,
 }) {
   final score = scoreMealForResolution(meal, query);
-  return counted && cannotHonourCount(meal) ? score - noPortionsPenalty : score;
+  final raw = meal.name?.trim() ?? '';
+  final primary = raw.split(_bracketStartPattern).first.trim();
+  final chinese = RegExp(r'[一-龥]').hasMatch(query);
+  final exact = primary == query.trim() || raw == query.trim();
+  final own = meal.source == MealSourceEntity.custom ||
+      meal.source == MealSourceEntity.recipe;
+  final alias = _aliasGroupPattern.allMatches(raw).any(
+    (m) => m.group(1)!.split(_aliasSplitPattern).contains(query.trim()),
+  );
+  // Keep source preferences smaller than the missing-portion penalty.
+  final bonus = chinese && !own && exact ? 0.08
+      : chinese && !own && alias ? 0.045
+      : own && score >= 0.9 ? 0.015 : 0.0;
+  return score + bonus -
+      (counted && cannotHonourCount(meal) ? noPortionsPenalty : 0);
 }
-
-/// Re-orders [meals] for the resolver, **preserving the own-content tier**
-/// that `mergeAndRankMeals` established — the user's own custom meals and
-/// recipes stay ahead of remote results regardless of score, and only the
-/// order *within* each tier is recomputed.
-///
-/// Equal scores are broken by the length of the description, then by the
-/// number of labelled portions, and then the sort is stable, so what is
-/// left of a tie keeps the order the shared ranker left it in — see
-/// [_sorted].
-///
-/// [counted] is true when the item gave a number with no weight to read
-/// it as — `2 Eier`, or `3 serving` — and then a record that cannot
-/// honour it sorts [noPortionsPenalty] lower ([rankScoreForResolution]).
-/// 自定义食物/食谱只有在文本高度匹配（>= 0.85）时才优先置顶；
-/// 模糊弱匹配放回普通池按真实相关性公平竞争，避免「一句话记」被无关自建项误命中。
-const _ownPriorityFloor = 0.85;
 
 List<MealEntity> rankForResolution(
   List<MealEntity> meals,
   String query, {
   bool counted = false,
-}) {
-  final own = <MealEntity>[];
-  final rest = <MealEntity>[];
-  for (final meal in meals) {
-    final isOwn =
-        meal.source == MealSourceEntity.custom ||
-        meal.source == MealSourceEntity.recipe;
-    if (isOwn && scoreMealForResolution(meal, query) >= _ownPriorityFloor) {
-      own.add(meal);
-    } else {
-      rest.add(meal);
-    }
-  }
-  return [..._sorted(own, query, counted), ..._sorted(rest, query, counted)];
-}
+}) => _sorted(meals, query, counted);
 
 /// Highest score first; among equal scores, the shortest description
 /// first, then the most labelled portions; stable after that.

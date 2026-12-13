@@ -35,7 +35,7 @@ void main() {
 
     setUp(() async {
       TestWidgetsFlutterBinding.ensureInitialized();
-      tempDir = await Directory.systemTemp.createTemp('cn_food_dup_test_');
+      tempDir = Directory.systemTemp.createTempSync('cn_food_dup_test_');
       Hive.init(tempDir.path);
       final suffix = DateTime.now().microsecondsSinceEpoch;
       customBox = await Hive.openBox<String>('custom_food_test_$suffix');
@@ -135,6 +135,48 @@ void main() {
       final withNumber =
           await CnFoodDataSource.instance.suggestUniqueCustomName('钙片');
       expect(withNumber, equals('钙片（2）'));
+    });
+
+    test('merge keeps primary and appends only new valid labels', () async {
+      final db = CnFoodDataSource.instance;
+      await db.upsertCustomFood(_custom(id: 'keep', name: '牛奶', servings: const [
+        FoodServingOption(label: '1杯', grams: 200),
+      ]));
+      await db.upsertCustomFood(_custom(id: 'dup', name: '牛奶', servings: const [
+        FoodServingOption(label: ' 1杯 ', grams: 240),
+        FoodServingOption(label: '半杯', grams: 100),
+        FoodServingOption(label: '半杯', grams: 100),
+      ]));
+      await db.mergeDuplicateCustomFood(keepId: 'keep', removeIds: ['dup']);
+      final item = (await db.getCustomFoods()).single;
+      expect(item.servings.map((s) => s.grams), [200, 100]);
+    });
+
+    test('first inherited serving preserves nutrient basis', () async {
+      final db = CnFoodDataSource.instance;
+      await db.upsertCustomFood(_custom(
+        id: 'keep', name: '粉', micronutrients: {'钙': '20mg'},
+      ));
+      await db.upsertCustomFood(_custom(id: 'dup', name: '粉', servings: const [
+        FoodServingOption(label: '1勺', grams: 10),
+      ]));
+      await db.mergeDuplicateCustomFood(keepId: 'keep', removeIds: ['dup']);
+      final item = (await db.getCustomFoods()).single;
+      expect(item.servingGrams, 10);
+      expect(item.effectiveMicroBaseGrams, 100);
+    });
+
+    test('frequent favourite alias cannot outrank exact name', () async {
+      final db = CnFoodDataSource.instance;
+      const names = ['测试果', '青果[测试果]', '测试果汁', '鲜测试果'];
+      for (final name in names) {
+        await db.upsertCustomFood(_custom(id: name, name: name));
+      }
+      await db.toggleFavorite(names[1]);
+      db.updateUsageCounts(byId: {names[1]: 50}, byName: {});
+      addTearDown(() => db.updateUsageCounts(byId: {}, byName: {}));
+      expect((await db.browse(query: names.first)).map((e) => e.name), names);
+      expect((await db.search(names.first)).map((e) => e.name), names);
     });
 
     test('mergeDuplicateCustomFood keeps survivor, transfers favorite, removes others',

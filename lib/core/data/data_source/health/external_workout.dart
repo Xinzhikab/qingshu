@@ -24,7 +24,12 @@ class ExternalWorkout {
   /// app, …). Provenance only; never used for matching.
   final String? sourceAppName;
 
+  final String? selfPackage;
+  final bool canReadTotal;
+
   const ExternalWorkout({
+    this.selfPackage,
+    this.canReadTotal = true,
     required this.id,
     required this.start,
     required this.end,

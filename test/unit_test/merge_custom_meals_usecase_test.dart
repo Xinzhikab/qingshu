@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:opennutritracker/core/data/data_source/custom_meal_data_source.dart';
@@ -35,6 +37,7 @@ MealNutrimentsDBO _nutriments({double kcal = 100, double protein = 5}) =>
 MealDBO _customMeal({
   required String code,
   required String name,
+  double? serving,
   double kcal = 100,
 }) =>
     MealDBO(
@@ -46,7 +49,7 @@ MealDBO _customMeal({
       url: null,
       mealQuantity: '100',
       mealUnit: 'g',
-      servingQuantity: null,
+      servingQuantity: serving,
       servingUnit: 'g',
       servingSize: null,
       nutriments: _nutriments(kcal: kcal),
@@ -76,9 +79,15 @@ void main() {
     late Box<ProfileDBO> profileBox;
     late MergeCustomMealsUseCase usecase;
 
+    late Directory temp;
+    tearDownAll(() async {
+      await Hive.close();
+      await temp.delete(recursive: true);
+    });
     setUpAll(() {
       TestWidgetsFlutterBinding.ensureInitialized();
-      Hive.init('.');
+      temp = Directory.systemTemp.createTempSync('merge_meals_');
+      Hive.init(temp.path);
       registerHiveAdaptersOnce();
     });
 
@@ -117,6 +126,13 @@ void main() {
       await trackedDayBox.deleteFromDisk();
       await favouriteBox.deleteFromDisk();
       await profileBox.deleteFromDisk();
+    });
+
+    test('inherits a compatible serving into an empty legacy slot', () async {
+      await customBox.add(_customMeal(code: 'W', name: 'Apple'));
+      await customBox.add(_customMeal(code: 'L', name: 'Apple', serving: 85));
+      await usecase.merge(loserKey: 'L', winnerKey: 'W');
+      expect(customBox.values.single.servingQuantity, 85);
     });
 
     // #1307: a merge leaves no favourite on a meal it removed.

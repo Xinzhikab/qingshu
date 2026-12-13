@@ -147,8 +147,6 @@ class HealthPackageService implements HealthService {
     if (_platform != HealthTargetPlatform.android || windows.isEmpty) {
       return const <String, double>{};
     }
-    final hasActivePerm = await _workoutReader.hasActiveCaloriesReadPermission();
-    if (!hasActivePerm) return const <String, double>{};
     return await _workoutReader.readDailyActiveCalories(windows);
   }
 
@@ -250,7 +248,7 @@ class HealthPackageService implements HealthService {
       rethrow;
     }
     if (sessions.isEmpty) return const <ExternalWorkout>[];
-    final calorieRecords = await _health.getHealthDataFromTypes(
+    final calorieRecords = !sessions.first.canReadTotal ? const <HealthDataPoint>[] : await _health.getHealthDataFromTypes(
       types: const [_androidEnergyType],
       startTime: from,
       endTime: to,
@@ -278,12 +276,14 @@ class HealthPackageService implements HealthService {
               androidWorkoutEnergyKcal(
                 start: session.start,
                 end: session.end,
+                selfPackage: session.selfPackage,
                 sourceName: session.sourceAppName ?? '',
                 calorieRecords: calorieRecords,
               ) ??
               androidWorkoutEnergyKcal(
                 start: session.start,
                 end: session.end,
+                selfPackage: session.selfPackage,
                 sourceName: session.sourceAppName ?? '',
                 calorieRecords: activeRecords,
               ),
@@ -315,10 +315,16 @@ class HealthPackageService implements HealthService {
     required DateTime start,
     required DateTime end,
     required String sourceName,
+    String? selfPackage,
     required List<HealthDataPoint> calorieRecords,
   }) {
     final kcalBySource = <String, double>{};
     for (final record in calorieRecords) {
+      if (selfPackage != null &&
+          (record.sourceId == selfPackage ||
+              record.sourceName == selfPackage)) {
+        continue;
+      }
       if (record.dateFrom.isBefore(start) || !record.dateFrom.isBefore(end)) {
         continue;
       }

@@ -194,6 +194,7 @@ class MainActivity : FlutterFragmentActivity() {
                                 applicationContext,
                                 from,
                                 to,
+                                call.argument<List<String>>("metrics").orEmpty().toSet(),
                             )
                         }
                     }

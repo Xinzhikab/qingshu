@@ -27,6 +27,7 @@ class DiaryLoadedState extends DiaryState {
   /// Logical "today" for this load so day-boundary or midnight shifts always
   /// emit a new state even when [trackedDayMap] and [daysWithEntries] match.
   final DateTime? currentDay;
+  final int dayStartOffsetTotalMinutes;
 
   const DiaryLoadedState(
     this.trackedDayMap,
@@ -35,6 +36,7 @@ class DiaryLoadedState extends DiaryState {
     this.showActivityTracking = true,
     this.daysWithEntries = const {},
     this.currentDay,
+    this.dayStartOffsetTotalMinutes = 0,
   });
 
   @override
@@ -45,5 +47,6 @@ class DiaryLoadedState extends DiaryState {
         showActivityTracking,
         daysWithEntries,
         currentDay,
+        dayStartOffsetTotalMinutes,
       ];
 }

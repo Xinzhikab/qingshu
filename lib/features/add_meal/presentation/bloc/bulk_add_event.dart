@@ -83,6 +83,8 @@ class ReadMealPhotoFailedEvent extends BulkAddEvent {
 /// gave up on never appear under something they typed later. The server
 /// finishes the work regardless, and for a model that was loading that is
 /// no loss — the next request finds it warm. #1148.
+class SwitchToTextEvent extends BulkAddEvent { const SwitchToTextEvent(); }
+
 class CancelBulkReadEvent extends BulkAddEvent {
   const CancelBulkReadEvent();
 }
@@ -111,10 +113,11 @@ class ChangeRowUnitEvent extends BulkAddEvent {
   final int rowIndex;
   final String unit;
 
-  const ChangeRowUnitEvent(this.rowIndex, this.unit);
+  final bool keepTotal;
+  const ChangeRowUnitEvent(this.rowIndex, this.unit, {this.keepTotal = false});
 
   @override
-  List<Object?> get props => [rowIndex, unit];
+  List<Object?> get props => [rowIndex, unit, keepTotal];
 }
 
 class ToggleRowSkippedEvent extends BulkAddEvent {

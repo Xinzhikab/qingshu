@@ -76,14 +76,62 @@ object HealthConnectWorkoutReader {
         )
     }
 
-    /**
-     * Reads a live snapshot of today's metrics (plus latest weight/body fat
-     * within the past 365 days) for every metric whose permission is granted.
-     */
+    private suspend fun externalActive(
+        client: HealthConnectClient,
+        range: TimeRangeFilter,
+        self: String,
+    ): Double {
+        val metric = ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL
+        val result = client.aggregate(AggregateRequest(metrics = setOf(metric), timeRangeFilter = range))
+        val others = result.dataOrigins.filterNot { it.packageName == self }.toSet()
+        // An empty filter would include our own manual exports again.
+        if (others.isEmpty()) return 0.0
+        val external = if (others.size == result.dataOrigins.size) result else
+            client.aggregate(AggregateRequest(metrics = setOf(metric), timeRangeFilter = range, dataOriginFilter = others))
+        return external[metric]?.inKilocalories ?: 0.0
+    }
+
+    private data class TotalEnergy(val kcal: Double, val coveredMs: Long, val source: String?)
+
+    private suspend fun externalTotal(
+        client: HealthConnectClient, range: TimeRangeFilter,
+        from: Long, to: Long, self: String,
+    ): TotalEnergy {
+        val intervals = mutableListOf<Pair<Long, Long>>()
+        val origins = mutableSetOf<androidx.health.connect.client.records.metadata.DataOrigin>()
+        var token: String? = null
+        do {
+            val page = client.readRecords(ReadRecordsRequest(
+                recordType = TotalCaloriesBurnedRecord::class,
+                timeRangeFilter = range, pageToken = token,
+            ))
+            for (r in page.records) {
+                if (r.metadata.dataOrigin.packageName == self) continue
+                val start = maxOf(from, r.startTime.toEpochMilli())
+                val end = minOf(to, r.endTime.toEpochMilli())
+                if (end <= start) continue
+                origins.add(r.metadata.dataOrigin)
+                intervals.add(start to end)
+            }
+            token = page.pageToken
+        } while (token != null)
+        if (origins.isEmpty()) return TotalEnergy(0.0, 0L, null)
+        var cursor = from
+        var covered = 0L
+        for ((start, end) in intervals.sortedBy { it.first }) {
+            covered += (end - maxOf(start, cursor)).coerceAtLeast(0L)
+            cursor = maxOf(cursor, end)
+        }
+        val metric = TotalCaloriesBurnedRecord.ENERGY_TOTAL
+        val result = client.aggregate(AggregateRequest(metrics = setOf(metric), timeRangeFilter = range, dataOriginFilter = origins))
+        return TotalEnergy(result[metric]?.inKilocalories ?: 0.0, covered, origins.singleOrNull()?.packageName)
+    }
+
     suspend fun readTodaySnapshot(
         context: Context,
         fromMillis: Long,
         toMillis: Long,
+        metrics: Set<String>,
     ): Map<String, Any?> {
         val client = HealthConnectClient.getOrCreate(context)
         val granted = client.permissionController.getGrantedPermissions()
@@ -98,18 +146,17 @@ object HealthConnectWorkoutReader {
         var totalCaloriesCoveredSec = 0L
         var steps: Long? = null
         var hydrationMl: Double? = null
+        var latestWeightSource: String? = null
         var latestWeightKg: Double? = null
         var latestWeightMillis: Long? = null
         var latestBodyFatPct: Double? = null
 
         val aggregateMetrics = mutableSetOf<androidx.health.connect.client.aggregate.AggregateMetric<*>>()
-        val canReadActive = granted.contains(HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class))
-        val canReadTotal = granted.contains(HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class))
-        val canReadSteps = granted.contains(HealthPermission.getReadPermission(StepsRecord::class))
-        val canReadHydration = granted.contains(HealthPermission.getReadPermission(HydrationRecord::class))
+        val canReadActive = "energy" in metrics && granted.contains(HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class))
+        val canReadTotal = "energy" in metrics && granted.contains(HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class))
+        val canReadSteps = "steps" in metrics && granted.contains(HealthPermission.getReadPermission(StepsRecord::class))
+        val canReadHydration = "hydration" in metrics && granted.contains(HealthPermission.getReadPermission(HydrationRecord::class))
 
-        if (canReadActive) aggregateMetrics.add(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)
-        if (canReadTotal) aggregateMetrics.add(TotalCaloriesBurnedRecord.ENERGY_TOTAL)
         if (canReadSteps) aggregateMetrics.add(StepsRecord.COUNT_TOTAL)
         if (canReadHydration) aggregateMetrics.add(HydrationRecord.VOLUME_TOTAL)
 
@@ -120,12 +167,6 @@ object HealthConnectWorkoutReader {
                     timeRangeFilter = todayRange,
                 ),
             )
-            if (canReadActive) {
-                activeKcal = agg[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories ?: 0.0
-            }
-            if (canReadTotal) {
-                totalKcal = agg[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories ?: 0.0
-            }
             if (canReadSteps) {
                 steps = agg[StepsRecord.COUNT_TOTAL] ?: 0L
             }
@@ -134,36 +175,25 @@ object HealthConnectWorkoutReader {
             }
         }
 
-        // When ActiveCalories is 0 but TotalCalories > 0, inspect TotalCalories
-        // records to know their source and covered duration (continuous all-day
-        // BMR+active stream vs. discrete workout-only writes).
-        if (canReadTotal && (activeKcal == null || activeKcal == 0.0) && (totalKcal ?: 0.0) > 0.0 && toMillis > fromMillis) {
-            var pageToken: String? = null
-            do {
-                val res = client.readRecords(
-                    ReadRecordsRequest(
-                        recordType = TotalCaloriesBurnedRecord::class,
-                        timeRangeFilter = todayRange,
-                        pageToken = pageToken,
-                    ),
-                )
-                for (r in res.records) {
-                    if (totalCaloriesSource == null) {
-                        totalCaloriesSource = r.metadata.dataOrigin.packageName
-                    }
-                    val sec = (r.endTime.epochSecond - r.startTime.epochSecond).coerceAtLeast(0L)
-                    totalCaloriesCoveredSec += sec
-                }
-                pageToken = res.pageToken
-            } while (pageToken != null)
+        if (canReadActive && toMillis > fromMillis) {
+            activeKcal = externalActive(client, todayRange, context.packageName)
+        }
+        if (canReadTotal && (activeKcal ?: 0.0) <= 0 && toMillis > fromMillis) {
+            val total = externalTotal(client, todayRange, fromMillis, toMillis, context.packageName)
+            totalKcal = total.kcal
+            totalCaloriesSource = total.source
+            totalCaloriesCoveredSec = total.coveredMs / 1000
+            if (total.coveredMs > 0 && total.coveredMs < (toMillis - fromMillis) * 0.45) {
+                activeKcal = total.kcal
+            }
         }
 
         val yearRange = TimeRangeFilter.between(
-            Instant.ofEpochMilli(toMillis).minusSeconds(365L * 86400L),
+            Instant.ofEpochMilli(toMillis).minusSeconds(30L * 86400L),
             Instant.ofEpochMilli(toMillis),
         )
 
-        if (granted.contains(HealthPermission.getReadPermission(WeightRecord::class))) {
+        if ("weight" in metrics && granted.contains(HealthPermission.getReadPermission(WeightRecord::class))) {
             var latest: WeightRecord? = null
             var pageToken: String? = null
             do {
@@ -180,12 +210,13 @@ object HealthConnectWorkoutReader {
                 pageToken = res.pageToken
             } while (pageToken != null)
             if (latest != null) {
+                latestWeightSource = if (latest.metadata.dataOrigin.packageName == context.packageName) "轻数" else latest.metadata.dataOrigin.packageName
                 latestWeightKg = latest.weight.inKilograms
                 latestWeightMillis = latest.time.toEpochMilli()
             }
         }
 
-        if (granted.contains(HealthPermission.getReadPermission(BodyFatRecord::class))) {
+        if ("weight" in metrics && granted.contains(HealthPermission.getReadPermission(BodyFatRecord::class))) {
             var latest: BodyFatRecord? = null
             var pageToken: String? = null
             do {
@@ -213,6 +244,7 @@ object HealthConnectWorkoutReader {
             "totalCaloriesCoveredSec" to totalCaloriesCoveredSec,
             "steps" to steps,
             "hydrationMl" to hydrationMl,
+            "latestWeightSource" to latestWeightSource,
             "latestWeightKg" to latestWeightKg,
             "latestWeightMillis" to latestWeightMillis,
             "latestBodyFatPct" to latestBodyFatPct,
@@ -255,6 +287,7 @@ object HealthConnectWorkoutReader {
                         "uuid" to r.metadata.id,
                         "kg" to r.weight.inKilograms,
                         "timeMillis" to r.time.toEpochMilli(),
+                        "offsetSeconds" to r.zoneOffset?.totalSeconds,
                         "sourceName" to r.metadata.dataOrigin.packageName,
                     ),
                 )
@@ -523,27 +556,12 @@ object HealthConnectWorkoutReader {
         return records.size
     }
 
-    /**
-     * Whether both grants a workout import reads with are held:
-     * `READ_EXERCISE` for the sessions and `READ_TOTAL_CALORIES_BURNED` for
-     * their energy. The health plugin answers the same question in a
-     * coroutine with no exception handler, so a Health Connect that refuses
-     * the call (rate limited, updating, dead) takes the process down; here the
-     * failure reaches the caller's catch instead.
-     */
+    // Daily energy works independently of exercise-session access.
     suspend fun hasWorkoutReadPermissions(context: Context): Boolean {
         val client = HealthConnectClient.getOrCreate(context)
         val granted = client.permissionController.getGrantedPermissions()
-        val activeCaloriesPermission =
-            HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class)
-        if (granted.contains(activeCaloriesPermission)) {
-            return true
-        }
-        val legacyNeeded = setOf(
-            HealthPermission.getReadPermission(ExerciseSessionRecord::class),
-            HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
-        )
-        return granted.containsAll(legacyNeeded)
+        return HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class) in granted ||
+            HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class) in granted
     }
 
     /**
@@ -583,62 +601,14 @@ object HealthConnectWorkoutReader {
                 Instant.ofEpochMilli(fromMillis),
                 Instant.ofEpochMilli(toMillis),
             )
-            var kcal = 0.0
-            if (canReadActive) {
-                val response = client.aggregate(
-                    AggregateRequest(
-                        metrics = setOf(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL),
-                        timeRangeFilter = range,
-                    ),
-                )
-                kcal = response[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]
-                    ?.inKilocalories ?: 0.0
-            }
-
-            // Fallback: some devices/apps only write discrete workout energy into
-            // TotalCaloriesBurnedRecord (not ActiveCaloriesBurnedRecord). If the
-            // covered duration is < 45% of elapsed window time, treat it as pure
-            // workout/active energy rather than an all-day BMR stream.
-            if (kcal <= 0.0 && canReadTotal) {
-                val totalResp = client.aggregate(
-                    AggregateRequest(
-                        metrics = setOf(TotalCaloriesBurnedRecord.ENERGY_TOTAL),
-                        timeRangeFilter = range,
-                    ),
-                )
-                val totalKcal = totalResp[TotalCaloriesBurnedRecord.ENERGY_TOTAL]
-                    ?.inKilocalories ?: 0.0
-                if (totalKcal > 0.0) {
-                    var coveredSec = 0L
-                    var pageToken: String? = null
-                    do {
-                        val recs = client.readRecords(
-                            ReadRecordsRequest(
-                                recordType = TotalCaloriesBurnedRecord::class,
-                                timeRangeFilter = range,
-                                pageToken = pageToken,
-                            ),
-                        )
-                        for (r in recs.records) {
-                            coveredSec += (r.endTime.epochSecond - r.startTime.epochSecond)
-                                .coerceAtLeast(0L)
-                        }
-                        pageToken = recs.pageToken
-                    } while (pageToken != null)
-
-                    val elapsedSec = ((toMillis - fromMillis) / 1000L).coerceAtLeast(1L)
-                    if (coveredSec > 0L && coveredSec.toDouble() / elapsedSec.toDouble() < 0.45) {
-                        kcal = totalKcal
-                    }
+            var kcal = if (canReadActive) externalActive(client, range, context.packageName) else 0.0
+            if (kcal <= 0 && canReadTotal) {
+                val total = externalTotal(client, range, fromMillis, toMillis, context.packageName)
+                if (total.coveredMs > 0 && total.coveredMs < (toMillis - fromMillis) * 0.45) {
+                    kcal = total.kcal
                 }
             }
-
-            results.add(
-                mapOf(
-                    "dayKey" to dayKey,
-                    "kcal" to kcal,
-                ),
-            )
+            results.add(mapOf("dayKey" to dayKey, "kcal" to kcal))
         }
         return results
     }
@@ -660,6 +630,8 @@ object HealthConnectWorkoutReader {
             Instant.ofEpochMilli(toMillis),
         )
 
+        val grants = client.permissionController.getGrantedPermissions()
+        if (HealthPermission.getReadPermission(ExerciseSessionRecord::class) !in grants) return emptyList()
         val sessions = mutableListOf<Map<String, Any?>>()
         var pageToken: String? = null
         do {
@@ -671,9 +643,12 @@ object HealthConnectWorkoutReader {
                 ),
             )
             for (record in response.records) {
+                if (record.metadata.dataOrigin.packageName == context.packageName) continue
                 sessions.add(
                     mapOf(
                         "uuid" to record.metadata.id,
+                        "selfPackage" to context.packageName,
+                        "canReadTotal" to (HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class) in grants),
                         "activityTypeName" to exerciseTypeName(record.exerciseType),
                         "startMillis" to record.startTime.toEpochMilli(),
                         "endMillis" to record.endTime.toEpochMilli(),

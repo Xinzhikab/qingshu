@@ -210,7 +210,7 @@ class DailyDietSnapshot {
     final defs = _buildCnMicroDefs(totals, user);
     final list = <Map<String, dynamic>>[];
     for (final m in defs) {
-      if (m.val <= 0) continue;
+      if (!m.val.isFinite || m.val < 0) continue;
       final sources = totals.contributorsByKey[m.key] ?? const [];
       final covered = totals.coveredMealCountByKey[m.key] ?? 0;
       final total = totals.totalMealCount;
@@ -218,7 +218,7 @@ class DailyDietSnapshot {
       list.add({
         'key': m.key,
         'label': m.label,
-        'value': double.parse(m.val.toStringAsFixed(2)),
+        'value': covered > 0 ? m.val : null,
         'reference': m.ref,
         if (m.ul != null) 'ul': m.ul,
         'exceedsUl': exceedsUl,
@@ -244,6 +244,12 @@ class DailyDietSnapshot {
     String? ownerDisplayName,
   }) async {
     final base = toSyncJson(ownerDisplayName: ownerDisplayName);
+    base.addAll(await nutritionContext(includeWeek: true));
+    return base;
+  }
+
+  Future<Map<String,dynamic>> nutritionContext({bool includeWeek = false}) async {
+    final base = <String,dynamic>{};
     final allIntakes = [...breakfast, ...lunch, ...dinner, ...snack];
     if (allIntakes.isEmpty) {
       base['micronutrients'] = syncedMicronutrients ?? const [];
@@ -264,10 +270,10 @@ class DailyDietSnapshot {
 
     final supList = <Map<String, dynamic>>[];
     for (final sup in totals.activeSupplements) {
-      if (sup.amount <= 0) continue;
+      if (!sup.amount.isFinite || sup.amount < 0) continue;
       supList.add({
         'name': sup.name,
-        'value': double.parse(sup.amount.toStringAsFixed(2)),
+        'value': sup.amount,
         'reference': sup.reference,
         'unit': sup.unit,
         'isLimit': sup.isLimit,
@@ -286,6 +292,7 @@ class DailyDietSnapshot {
     base['annotatedMealCount'] = totals.annotatedMealCount;
     base['totalMealCount'] = totals.totalMealCount;
 
+    if (!includeWeek) return base;
     final weekIntakes = await _tryLoadLastSevenDaysIntakes();
     if (weekIntakes.isNotEmpty) {
       final weeklyTotals = NutrientPanelTotals.fromIntakes(
@@ -456,123 +463,75 @@ class DailyDietAnalysisService {
 }
 要求：
 1. score 为 0-100 整数；若今天还没记录任何餐食，score 给 60 左右并给出开餐建议。
-2. 若提供了「今日已记录微量元素」或「今日补剂与活性成分」，请结合高钠/高糖/高饱和脂肪、膳食纤维、维C/维D/钙/铁/锌/镁以及肌酸/Omega-3/咖啡因上限等实际有数值的项目做精准点评；未列出或未标注的微量元素可能只是普通家常菜未记录，切勿武断判为严重缺乏。
+2. 若提供了「今日已记录微量元素」或「今日补剂与活性成分」，请结合高钠/高糖/高饱和脂肪、膳食纤维、维C/维D/钙/铁/锌/镁以及肌酸/Omega-3/咖啡因上限等实际有数值的项目做精准点评；未列出或未标注的微量元素可能只是普通家常菜未记录，切勿武断判为严重缺乏。未知不等于零，≥ 表示仅为已记录下界。未列出、未知、未标注覆盖率或覆盖不完整的项目不得据此扣分、推断不足或推荐补剂剂量。明确零值仅代表记录值。已超过 UL 时可温和提示核对。
 3. 每条建议控制在 18-45 字，直接讲重点，不要空泛说教。
 4. highlights、gaps、next_meal_advice 各给 2-3 条。
 ''';
 
-  static Future<String> _buildMicronutrientPromptSection(
-    DailyDietSnapshot snapshot,
-  ) async {
-    final allIntakes = [
-      ...snapshot.breakfast,
-      ...snapshot.lunch,
-      ...snapshot.dinner,
-      ...snapshot.snack,
-    ];
-    if (allIntakes.isEmpty) {
-      // 结伴云端快照场景：直接复用已同步过来的微量元素与补剂汇总
-      final syncedM = snapshot.syncedMicronutrients ?? const [];
-      final syncedS = snapshot.syncedActiveSupplements ?? const [];
-      if (syncedM.isEmpty && syncedS.isEmpty) return '';
-      String fmtSynced(num v, String unit) =>
-          '${v.toDouble().toStringAsFixed(v >= 10 ? 0 : 1)}$unit';
-      final buf = StringBuffer();
-      if (syncedM.isNotEmpty) {
-        final lines = syncedM.map((m) {
-          final label = (m['label'] ?? m['key'] ?? '微量元素').toString();
-          final unit = (m['unit'] ?? '').toString();
-          final val = (m['value'] as num?) ?? 0;
-          final ref = m['reference'] as num?;
-          final refPrefix = m['isLimit'] == true ? '上限' : '参考';
-          final refStr = ref != null ? ' / $refPrefix ${fmtSynced(ref, unit)}' : '';
-          return '- $label：${fmtSynced(val, unit)}$refStr';
-        }).join('\n');
-        buf.write('\n今日已记录微量元素：\n$lines\n');
+  static ({List<String> micros, List<String> supplements, bool incomplete})
+      formatNutrition(Map<String, dynamic> data) {
+    final micros = <String>[];
+    final supplements = <String>[];
+    var incomplete = false;
+    for (final key in ['micronutrients', 'activeSupplements']) {
+      final rows = data[key];
+      if (rows is! List) continue;
+      for (final row in rows.whereType<Map>()) {
+        final micro = key == 'micronutrients';
+        final label = row['label'] ?? row['name'] ?? row['key'];
+        if (label == null) continue;
+        final unit = row['unit'] ?? '';
+        final covered = row['coveredMeals'];
+        final total = row['totalMeals'];
+        final known = covered is int && total is int && total > 0 &&
+            covered >= 0 && covered <= total;
+        final lower = row['isLowerBound'] == true || (known && covered < total);
+        final value = row['value'];
+        final valid = value is num && value.isFinite && value >= 0 &&
+            !(known && covered == 0);
+        if (!valid || lower || (micro && !known)) incomplete = true;
+        final line = StringBuffer('$label：');
+        if (valid) {
+          if (lower) line.write('≥');
+          line.write('$value$unit');
+        } else {
+          line.write('未知');
+        }
+        if (known) {
+          line.write('（$covered/$total 项有数据）');
+        } else if (micro) {
+          line.write('（覆盖率未知）');
+        }
+        final ref = row['reference'];
+        if (ref is num && ref > 0) {
+          line.write(row['isLimit'] == true ? ' / 上限 ' : ' / 参考 ');
+          line.write('$ref$unit');
+        }
+        final ul = row['ul'];
+        if (ul is num && ul > 0) line.write(' / UL $ul$unit');
+        if (valid && row['exceedsUl'] == true) line.write('（已超过 UL）');
+        (micro ? micros : supplements).add(line.toString());
       }
-      if (syncedS.isNotEmpty) {
-        final supLines = syncedS.map((s) {
-          final name = (s['name'] ?? '补剂').toString();
-          final unit = (s['unit'] ?? '').toString();
-          final val = (s['value'] as num?) ?? 0;
-          final ref = s['reference'] as num?;
-          final refPrefix = s['isLimit'] == true ? '上限' : '参考';
-          final refStr = (ref != null && ref > 0)
-              ? ' / $refPrefix ${fmtSynced(ref, unit)}'
-              : '';
-          return '- $name：${fmtSynced(val, unit)}$refStr';
-        }).join('\n');
-        buf.write('\n今日补剂与活性成分：\n$supLines\n');
-      }
-      return buf.toString();
     }
-    final user = await DailyDietSnapshot._tryLoadUser();
-    final fallbacks = await DailyNutrientPanel.loadCustomFallbackMaps();
-    final activeItems = await DailyNutrientPanel.loadActiveIngredientMaps();
-    final totals = NutrientPanelTotals.fromIntakes(
-      allIntakes,
-      fallbackByCode: fallbacks.byCode,
-      fallbackByName: fallbacks.byName,
-      activeItemByCode: activeItems.byCode,
-      activeItemByName: activeItems.byName,
-    );
+    return (micros: micros, supplements: supplements,
+        incomplete: incomplete || micros.isEmpty);
+  }
 
-    String fmtVal(double v, String unit) =>
-        '${v.toStringAsFixed(v >= 10 ? 0 : 1)}$unit';
-
-    final items = DailyDietSnapshot._buildCnMicroDefs(totals, user);
-
-    final lines = <String>[];
-    for (final item in items) {
-      if (item.val <= 0) continue;
-      final refPrefix = item.isLimit ? '上限' : '中国DRIs参考';
-      final covered = totals.coveredMealCountByKey[item.key] ?? 0;
-      final total = totals.totalMealCount;
-      final lowerPrefix = (total > 0 && covered < total) ? '≥' : '';
-      final covText = (total > 0 && covered < total)
-          ? ' [仅$covered/$total项有数据]'
-          : '';
-      final ulText = (item.ul != null && item.val > item.ul!)
-          ? ' 【已超UL上限 ${fmtVal(item.ul!, item.unit)}】'
-          : '';
-      final sources = totals.contributorsByKey[item.key];
-      final sourceText = (sources != null && sources.isNotEmpty)
-          ? '（主要来源：${sources.map((c) => '${c.name} ${fmtVal(c.amount, item.unit)}').join('、')}）'
-          : '';
-      lines.add(
-        '- ${item.label}：$lowerPrefix${fmtVal(item.val, item.unit)} / $refPrefix ${fmtVal(item.ref, item.unit)}$ulText$covText$sourceText',
-      );
-    }
-
-    final supLines = <String>[];
-    for (final sup in totals.activeSupplements) {
-      if (sup.amount <= 0) continue;
-      final refText = (sup.reference != null && sup.reference! > 0)
-          ? ' / ${sup.isLimit ? '上限' : '参考'} ${fmtVal(sup.reference!, sup.unit)}'
-          : '';
-      final sourceText = sup.contributors.isNotEmpty
-          ? '（来源：${sup.contributors.map((c) => '${c.name} ${fmtVal(c.amount, sup.unit)}').join('、')}）'
-          : '';
-      supLines.add(
-        '- ${sup.name}：${fmtVal(sup.amount, sup.unit)}$refText$sourceText',
-      );
-    }
-
-    final buf = StringBuffer();
-    if (lines.isNotEmpty) {
-      buf.write(
-        '\n今日已记录微量元素（已匹配 ${totals.annotatedMealCount}/${totals.totalMealCount} 项餐食，未列出项代表暂未标注）：\n${lines.join('\n')}\n',
-      );
-    }
-    if (supLines.isNotEmpty) {
-      buf.write('\n今日补剂与活性成分：\n${supLines.join('\n')}\n');
-    }
-    return buf.toString();
+  static String nutritionPrompt(Map<String, dynamic> data) {
+    final info = formatNutrition(data);
+    return [
+      if (info.micros.isNotEmpty) '今日已记录微量元素：',
+      ...info.micros,
+      if (info.supplements.isNotEmpty) '今日补剂与活性成分：',
+      ...info.supplements,
+      if (info.incomplete) '数据不完整，未知或仅有下界的项目不得据此扣分。',
+    ].join('\n');
   }
 
   static Future<DailyDietAnalysisResult> analyzeWithAi(
     DailyDietSnapshot snapshot, {
     String? subjectName,
+    Future<Map<String,dynamic>>? nutrition,
   }) async {
     final storage = locator<AiCredentialStorage>();
     final selection = await storage.readSelection();
@@ -603,7 +562,7 @@ class DailyDietAnalysisService {
     final targetDesc = (subjectName != null && subjectName.trim().isNotEmpty)
         ? '我对象（${subjectName.trim()}）今天'
         : '我今天';
-    final microSection = await _buildMicronutrientPromptSection(snapshot);
+    final microSection = '\n${nutritionPrompt(await (nutrition ?? snapshot.nutritionContext()))}';
     final userPrompt =
         '请分析$targetDesc的饮食数据并按 JSON 格式返回：\n\n${snapshot.toPromptSummary(subjectName: subjectName)}$microSection';
     final raw = selection.provider == AiProvider.anthropic

@@ -67,6 +67,10 @@ class _TrendsView extends StatelessWidget {
         if (state is! TrendsLoaded) {
           return const Center(child: CircularProgressIndicator());
         }
+        final today = DateTime.now();
+        final weights = state.weight
+            .where((e) => inTrendWindow(e.date, today, state.windowDays))
+            .toList();
         return ListView(
           padding: const EdgeInsets.fromLTRB(
               Dimens.spacing16, Dimens.spacing8, Dimens.spacing16, 116),
@@ -82,7 +86,7 @@ class _TrendsView extends StatelessWidget {
             const SizedBox(height: Dimens.spacing12),
             _TrendInsightBanner(
               days: state.days,
-              weightEntries: state.weight,
+              weightEntries: weights,
               bodyWeightUnit: state.bodyWeightUnit,
               targetWeightKg: state.targetWeightKg,
               rangeDays: state.windowDays,
@@ -90,7 +94,7 @@ class _TrendsView extends StatelessWidget {
             ),
             const SizedBox(height: Dimens.spacing12),
             _WeightCard(
-              entries: state.weight,
+              entries: weights,
               bodyWeightUnit: state.bodyWeightUnit,
               targetWeightKg: state.targetWeightKg,
               rangeDays: state.windowDays,
@@ -195,7 +199,14 @@ class _RangeSelector extends StatelessWidget {
   }
 }
 
-/// 阶段趋势暖心小结卡（借鉴 MacroFactor + 薄荷健康：用 7 日平滑趋势与缓冲区间解读数据，减少焦虑）
+bool _isolated(List<FlSpot> spots, int i) =>
+    (i == 0 || spots[i - 1].isNull()) &&
+    (i == spots.length - 1 || spots[i + 1].isNull());
+
+BudgetStats _budget(List<TrackedDayEntity> days) => BudgetStats(
+  days.map((d) => (intake: d.caloriesTracked, goal: d.calorieGoal)),
+);
+
 class _TrendInsightBanner extends StatelessWidget {
   final List<TrackedDayEntity> days;
   final List<WeightLogEntity> weightEntries;
@@ -235,22 +246,16 @@ class _TrendInsightBanner extends StatelessWidget {
     // 1. 7 日平滑趋势体重
     final maSeries = WeightMovingAverage(windowDays: 7).compute(weightEntries);
     final latestMaKg = maSeries.isNotEmpty ? maSeries.last.weightKg : null;
-    final prevMaKg = maSeries.length >= 2
-        ? maSeries[math.max(0, maSeries.length - 8)].weightKg
-        : null;
+    final prevMaKg = maSeries.length >= 2 ? maSeries.first.weightKg : null;
     final maDeltaKg =
         (latestMaKg != null && prevMaKg != null) ? latestMaKg - prevMaKg : null;
-
-    // 2. 饮食记录天数 & 缓冲区间内达标天数（目标 +100 kcal 缓冲，不制造焦虑）
-    final loggedDays = days.where((d) => d.caloriesTracked > 0).toList();
-    final onBudgetDays = loggedDays.where((d) {
-      if (d.calorieGoal <= 0) return true;
-      return d.caloriesTracked <= d.calorieGoal + 100;
-    }).length;
-    final avgProtein = loggedDays.isEmpty
-        ? 0.0
-        : loggedDays.fold<double>(0, (s, d) => s + (d.proteinTracked ?? 0)) /
-            loggedDays.length;
+    final loggedDays = days;
+    final stats = _budget(days);
+    final onBudgetDays = stats.onBudget;
+    final budgetNote = stats.eligible == 0
+        ? ''
+        : '（有目标的 ${stats.eligible} 天中 $onBudgetDays 天在预算内）';
+    final avgProtein = knownMean(days.map((d) => d.proteinTracked));
 
     // 3. 拼装温和、说人话的一句话结论
     final String headline;
@@ -266,7 +271,7 @@ class _TrendInsightBanner extends StatelessWidget {
       if (movingTowardGoal) {
         headline = '趋势稳步向目标靠拢';
         detail = loggedDays.isNotEmpty
-            ? '7 日平滑趋势正在朝目标方向推进，已记录 ${loggedDays.length} 天饮食（$onBudgetDays 天在舒适预算内），继续保持这个节奏就好。'
+            ? '7 日平滑趋势正在朝目标方向推进，已记录 ${loggedDays.length} 天饮食$budgetNote。'
             : '7 日平滑趋势正稳步向目标靠近，保持当前作息与节奏即可。';
       } else if (tinyFluctuation) {
         headline = '近期体重平稳，短期小波动很正常';
@@ -274,14 +279,15 @@ class _TrendInsightBanner extends StatelessWidget {
       } else {
         headline = '近期趋势略有起伏，微调即可回归节奏';
         detail = loggedDays.isNotEmpty
-            ? '已记录 ${loggedDays.length} 天饮食（$onBudgetDays 天在预算内），接下来几天略微控制晚餐碳水或增加一点步行就能平滑拉回。'
+            ? '已记录 ${loggedDays.length} 天饮食$budgetNote，继续观察接下来的变化。'
             : '可以连续记几天饮食和体重，帮你更准确地找到热量平衡点。';
       }
     } else if (loggedDays.isNotEmpty) {
-      final rate = onBudgetDays / loggedDays.length;
-      headline = rate >= 0.7 ? '饮食节奏很稳，状态在线' : '保持记录本身就是很大的进步';
-      detail =
-          '本周期已记录 ${loggedDays.length} 天，其中 $onBudgetDays 天在舒适预算内，日均蛋白质约 ${avgProtein.round()}g。';
+      headline = (stats.rate ?? 0) >= 0.7
+          ? '饮食节奏很稳，状态在线'
+          : '保持记录本身就是很大的进步';
+      final proteinNote = avgProtein == null ? '' : '，日均蛋白质约 ${avgProtein.round()}g';
+      detail = '本周期已记录 ${loggedDays.length} 天$budgetNote$proteinNote。';
     } else {
       headline = '持续记录体重，趋势会越来越清晰';
       detail = '建议每周称重 3~4 次，7 日平滑曲线会自动滤掉日常水分波动。';
@@ -290,9 +296,9 @@ class _TrendInsightBanner extends StatelessWidget {
     final chips = <(String, Color)>[
       if (latestMaKg != null)
         ('7日趋势 ${_toUnit(latestMaKg).toStringAsFixed(1)} $_unitLabel', scheme.primary),
-      if (loggedDays.isNotEmpty)
-        ('预算内 $onBudgetDays/${loggedDays.length} 天', palette.proteinColor),
-      if (avgProtein >= 10)
+      if (stats.eligible > 0)
+        ('预算内 $onBudgetDays/${stats.eligible} 天', palette.proteinColor),
+      if (avgProtein != null && avgProtein >= 10)
         ('日均蛋白 ${avgProtein.round()}g', palette.carbsColor),
     ];
 
@@ -383,17 +389,16 @@ class _StreakCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
-    final errorColor = Theme.of(context).colorScheme.error;
     final text = Theme.of(context).textTheme;
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final windowStart =
         DateTime(today.year, today.month, today.day - (rangeDays - 1));
     final weekEnd = today;
-    final weekStart = weekEnd.subtract(const Duration(days: 6));
+    final weekStart = shiftDay(weekEnd, -6);
 
     bool onTrack(TrackedDayEntity d) =>
-        d.getCalendarDayRatingColor(context) != errorColor;
+        withinBudget(d.caloriesTracked, d.calorieGoal);
 
     final onTrackDays = <DateTime>{
       for (final d in days)
@@ -407,8 +412,7 @@ class _StreakCard extends StatelessWidget {
     final priorOnTrack = priorWeek.where(onTrack).toList();
     final thisWeek = onTrackDays
         .where((day) =>
-            day.isAfter(weekStart.subtract(const Duration(days: 1))) &&
-            day.isBefore(weekEnd.add(const Duration(days: 1))))
+            !day.isBefore(weekStart) && !day.isAfter(weekEnd))
         .length;
     final delta = priorOnTrack.isNotEmpty
         ? thisWeek - priorOnTrack.length
@@ -524,36 +528,17 @@ class _CaloriesTrendCardState extends State<_CaloriesTrendCard> {
       for (final d in days) DateTime(d.day.year, d.day.month, d.day.day): d
     };
     final spots = <FlSpot>[];
-    final goals = <double>[];
-    final loggedValues = <double>[];
-    var onBudgetDays = 0;
-
+    final stats = _budget(days);
     for (int i = 0; i < rangeDays; i++) {
-      final day = today.subtract(Duration(days: rangeDays - 1 - i));
-      final d = byDay[DateTime(day.year, day.month, day.day)];
-      final tracked = d?.caloriesTracked ?? 0;
-      final converted = EnergyDisplay.convert(context, tracked);
-      spots.add(FlSpot(i.toDouble(), converted));
-      if (tracked > 0) {
-        loggedValues.add(converted);
-        if (d != null &&
-            (d.calorieGoal <= 0 || tracked <= d.calorieGoal + 100)) {
-          onBudgetDays++;
-        }
-      }
-      if (d != null && d.calorieGoal > 0) {
-        goals.add(EnergyDisplay.convert(context, d.calorieGoal));
-      }
+      final d = byDay[shiftDay(today, i + 1 - rangeDays)];
+      spots.add(d == null
+          ? FlSpot.nullSpot
+          : FlSpot(i.toDouble(), EnergyDisplay.convert(context, d.caloriesTracked)));
     }
-
-    final avgGoal =
-        goals.isEmpty ? 0.0 : goals.reduce((a, b) => a + b) / goals.length;
-    final avgLogged = loggedValues.isEmpty
-        ? 0.0
-        : loggedValues.reduce((a, b) => a + b) / loggedValues.length;
-    final diffVsGoal = avgGoal > 0 && loggedValues.isNotEmpty
-        ? (avgLogged - avgGoal).round()
-        : null;
+    final avgGoal = EnergyDisplay.convert(context, stats.meanGoal ?? 0);
+    final avgLogged = EnergyDisplay.convert(context, stats.meanIntake ?? 0);
+    final delta = stats.meanDifference;
+    final diffVsGoal = delta == null ? null : EnergyDisplay.displayValue(context, delta);
     final maxTracked = spots.fold<double>(0, (m, s) => s.y > m ? s.y : m);
     final maxY =
         [maxTracked, avgGoal].reduce((a, b) => a > b ? a : b) * 1.18 + 1;
@@ -570,7 +555,7 @@ class _CaloriesTrendCardState extends State<_CaloriesTrendCard> {
     if (diffVsGoal == null) {
       balanceText = null;
       balanceColor = palette.textMuted;
-    } else if (diffVsGoal.abs() <= 100) {
+    } else if (balancedKcal(delta!)) {
       balanceText = '日均基本持平';
       balanceColor = accent;
     } else if (diffVsGoal < 0) {
@@ -583,28 +568,29 @@ class _CaloriesTrendCardState extends State<_CaloriesTrendCard> {
 
     // Apple Health 风格原位头部切换：选中某天时直接替换右上角数值，不额外插入条幅、零跳动
     final DateTime? selDay = activeX != null
-        ? today.subtract(Duration(days: rangeDays - 1 - activeX))
+        ? shiftDay(today, activeX + 1 - rangeDays)
         : null;
-    final int? selVal = activeX != null ? spots[activeX].y.round() : null;
+    final selected = byDay[selDay];
+    final selVal = selected == null
+        ? null
+        : EnergyDisplay.displayValue(context, selected.caloriesTracked);
     final String? selStatus;
     final Color selStatusColor;
-    if (selVal == null || avgGoal <= 0) {
+    if (selected == null || selected.calorieGoal <= 0) {
       selStatus = null;
       selStatusColor = palette.textMuted;
-    } else if (selVal == 0) {
-      selStatus = '未记录';
-      selStatusColor = palette.textMuted;
-    } else if (selVal <= avgGoal + 100) {
+    } else if (withinBudget(selected.caloriesTracked, selected.calorieGoal)) {
       selStatus = '舒适预算内';
       selStatusColor = accent;
     } else {
-      selStatus = '略高 +${(selVal - avgGoal).round()}';
+      final excess = selected.caloriesTracked - selected.calorieGoal;
+      selStatus = '略高 +${EnergyDisplay.displayValue(context, excess)}';
       selStatusColor = palette.fatColor;
     }
 
     final headerRightValue = selDay != null && selVal != null
         ? '${selDay.month}/${selDay.day} · $selVal $unit'
-        : (loggedValues.isNotEmpty ? '日均 ${avgLogged.round()} $unit' : null);
+        : (days.isNotEmpty ? '日均 ${avgLogged.round()} $unit' : null);
     final headerRightBadge = selDay != null ? selStatus : balanceText;
     final headerRightBadgeColor = selDay != null ? selStatusColor : balanceColor;
 
@@ -627,9 +613,10 @@ class _CaloriesTrendCardState extends State<_CaloriesTrendCard> {
                           style: text.titleMedium),
                       const SizedBox(height: 2),
                       Text(
-                        loggedValues.isEmpty
+                        days.isEmpty
                             ? '本周期暂无饮食记录'
-                            : '已记 ${loggedValues.length}/$rangeDays 天 · 预算内 $onBudgetDays 天',
+                            : '已记 ${days.length}/$rangeDays 天'
+                                '${stats.eligible == 0 ? "" : " · 预算内 ${stats.onBudget}/${stats.eligible} 天"}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style:
@@ -687,7 +674,7 @@ class _CaloriesTrendCardState extends State<_CaloriesTrendCard> {
             label: S.of(context).trendsCaloriesLabel,
             child: SizedBox(
               height: 165,
-              child: LineChart(
+              child: days.isEmpty ? const SizedBox.shrink() : LineChart(
                 LineChartData(
                   minX: 0,
                   maxX: (rangeDays - 1).toDouble(),
@@ -732,8 +719,7 @@ class _CaloriesTrendCardState extends State<_CaloriesTrendCard> {
                           if (idx < 0 || idx >= rangeDays) {
                             return const SizedBox.shrink();
                           }
-                          final day = today
-                              .subtract(Duration(days: rangeDays - 1 - idx));
+                          final day = shiftDay(today, idx + 1 - rangeDays);
                           return Padding(
                             padding: const EdgeInsets.only(top: 6),
                             child: Text(
@@ -807,9 +793,10 @@ class _CaloriesTrendCardState extends State<_CaloriesTrendCard> {
                       color: accent,
                       barWidth: 2.8,
                       dotData: FlDotData(
-                        show: rangeDays <= 14 || activeX != null,
+                        show: true,
                         checkToShowDot: (spot, _) =>
-                            rangeDays <= 14 || spot.x.round() == activeX,
+                            rangeDays <= 14 || spot.x.round() == activeX ||
+                            _isolated(spots, spot.x.round()),
                         getDotPainter: (spot, percent, bar, index) {
                           final isSelected =
                               activeX != null && spot.x.round() == activeX;
@@ -898,10 +885,10 @@ class _WaterTrendCardState extends State<_WaterTrendCard> {
     var loggedDays = 0;
     var reachedGoalDays = 0;
     for (int i = 0; i < rangeDays; i++) {
-      final day = today.subtract(Duration(days: rangeDays - 1 - i));
-      final ml = widget.waterByDay[DateTime(day.year, day.month, day.day)] ?? 0;
-      spots.add(FlSpot(i.toDouble(), _toUnit(ml)));
-      if (ml > 0) {
+      final day = shiftDay(today, i + 1 - rangeDays);
+      final ml = widget.waterByDay[day];
+      spots.add(ml == null ? FlSpot.nullSpot : FlSpot(i.toDouble(), _toUnit(ml)));
+      if (ml != null) {
         sum += ml;
         loggedDays++;
         if (goalMl > 0 && ml >= goalMl) reachedGoalDays++;
@@ -920,9 +907,10 @@ class _WaterTrendCardState extends State<_WaterTrendCard> {
             : null;
 
     final DateTime? selDay = activeX != null
-        ? today.subtract(Duration(days: rangeDays - 1 - activeX))
+        ? shiftDay(today, activeX + 1 - rangeDays)
         : null;
-    final int? selVal = activeX != null ? spots[activeX].y.round() : null;
+    final int? selVal = activeX != null && spots[activeX].isNotNull()
+        ? spots[activeX].y.round() : null;
     final int? selPct =
         (selVal != null && goal > 0) ? ((selVal / goal) * 100).round() : null;
 
@@ -973,7 +961,7 @@ class _WaterTrendCardState extends State<_WaterTrendCard> {
                       Text(
                         selDay != null && selVal != null
                             ? '${selDay.month}/${selDay.day} · $selVal $unitStr'
-                            : (widget.usesImperialUnits
+                            : loggedDays == 0 ? '—' : (widget.usesImperialUnits
                                 ? S.of(context).waterChipLabelFlOz(
                                     _toUnit(avgMl).round(), goal.round())
                                 : S.of(context).waterChipLabel(avgMl, goalMl)),
@@ -1013,7 +1001,7 @@ class _WaterTrendCardState extends State<_WaterTrendCard> {
             label: S.of(context).trendsWaterLabel,
             child: SizedBox(
               height: 155,
-              child: LineChart(
+              child: loggedDays == 0 ? const SizedBox.shrink() : LineChart(
                 LineChartData(
                   minX: 0,
                   maxX: (rangeDays - 1).toDouble(),
@@ -1046,8 +1034,7 @@ class _WaterTrendCardState extends State<_WaterTrendCard> {
                           if (idx < 0 || idx >= rangeDays) {
                             return const SizedBox.shrink();
                           }
-                          final day = today
-                              .subtract(Duration(days: rangeDays - 1 - idx));
+                          final day = shiftDay(today, idx + 1 - rangeDays);
                           return Padding(
                             padding: const EdgeInsets.only(top: 6),
                             child: Text(
@@ -1111,9 +1098,10 @@ class _WaterTrendCardState extends State<_WaterTrendCard> {
                       color: color,
                       barWidth: 2.8,
                       dotData: FlDotData(
-                        show: rangeDays <= 14 || activeX != null,
+                        show: true,
                         checkToShowDot: (spot, _) =>
-                            rangeDays <= 14 || spot.x.round() == activeX,
+                            rangeDays <= 14 || spot.x.round() == activeX ||
+                            _isolated(spots, spot.x.round()),
                         getDotPainter: (spot, percent, bar, index) {
                           final isSelected =
                               activeX != null && spot.x.round() == activeX;
@@ -1162,20 +1150,19 @@ class _MacrosTrendCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     // 只统计有饮食记录的天数，避免在「近一月/近90天」下被未记录的 0 天稀释成假低值
-    final loggedDays = days.where((d) => d.caloriesTracked > 0).toList();
-    final denom = loggedDays.isEmpty ? 1 : loggedDays.length;
+    final loggedDays = days;
+    double? avgOf(double? Function(TrackedDayEntity) pick) =>
+        knownMean(days.map(pick));
 
-    double avgOf(double? Function(TrackedDayEntity) pick) {
-      if (loggedDays.isEmpty) return 0;
-      return loggedDays.fold<double>(0, (s, d) => s + (pick(d) ?? 0)) / denom;
-    }
-
-    final carbsIn = avgOf((d) => d.carbsTracked);
-    final carbsGoal = avgOf((d) => d.carbsGoal);
-    final fatIn = avgOf((d) => d.fatTracked);
-    final fatGoal = avgOf((d) => d.fatGoal);
-    final proteinIn = avgOf((d) => d.proteinTracked);
-    final proteinGoal = avgOf((d) => d.proteinGoal);
+    final carbs = avgOf((d) => d.carbsTracked);
+    final fat = avgOf((d) => d.fatTracked);
+    final protein = avgOf((d) => d.proteinTracked);
+    final carbsIn = carbs ?? 0.0;
+    final fatIn = fat ?? 0.0;
+    final proteinIn = protein ?? 0.0;
+    final carbsGoal = avgOf((d) => d.carbsGoal) ?? 0.0;
+    final fatGoal = avgOf((d) => d.fatGoal) ?? 0.0;
+    final proteinGoal = avgOf((d) => d.proteinGoal) ?? 0.0;
 
     final totalMacroKcal = carbsIn * 4 + proteinIn * 4 + fatIn * 9;
     final carbsPct = totalMacroKcal > 0 ? (carbsIn * 4 / totalMacroKcal * 100).round() : 0;
@@ -1183,9 +1170,9 @@ class _MacrosTrendCard extends StatelessWidget {
     final fatPct = totalMacroKcal > 0 ? (100 - carbsPct - proteinPct).clamp(0, 100) : 0;
 
     final rows = [
-      (S.of(context).carbsLabel, carbsIn, carbsGoal, palette.carbs, carbsPct),
-      (S.of(context).proteinLabel, proteinIn, proteinGoal, palette.protein, proteinPct),
-      (S.of(context).fatLabel, fatIn, fatGoal, palette.fat, fatPct),
+      (S.of(context).carbsLabel, carbs, carbsGoal, palette.carbs, carbsPct),
+      (S.of(context).proteinLabel, protein, proteinGoal, palette.protein, proteinPct),
+      (S.of(context).fatLabel, fat, fatGoal, palette.fat, fatPct),
     ];
 
     return AppCard(
@@ -1207,7 +1194,7 @@ class _MacrosTrendCard extends StatelessWidget {
               ),
             ],
           ),
-          if (totalMacroKcal > 0) ...[
+          if (totalMacroKcal > 0 && carbs != null && protein != null && fat != null) ...[
             const SizedBox(height: 12),
             ClipRRect(
               borderRadius: BorderRadius.circular(99),
@@ -1260,7 +1247,7 @@ class _MacrosTrendCard extends StatelessWidget {
                 ),
                 const SizedBox(width: Dimens.spacing8),
                 Text(
-                  goal > 0
+                  intake == null ? '—' : goal > 0
                       ? '${intake.round()} / ${goal.round()} g (${((intake / goal) * 100).round()}%)'
                       : '${intake.round()} g',
                   style: text.bodySmall?.copyWith(
@@ -1274,7 +1261,7 @@ class _MacrosTrendCard extends StatelessWidget {
             ClipRRect(
               borderRadius: BorderRadius.circular(8),
               child: LinearProgressIndicator(
-                value: goal <= 0 ? 0 : (intake / goal).clamp(0.0, 1.0),
+                value: intake == null || goal <= 0 ? 0 : (intake / goal).clamp(0.0, 1.0),
                 minHeight: 8,
                 backgroundColor: palette.surfaceMuted,
                 valueColor: AlwaysStoppedAnimation(color),
@@ -1447,9 +1434,14 @@ class _WeightCardState extends State<_WeightCard> {
             ),
           ),
           const SizedBox(height: 6),
-          _buildLegend(context),
+          if (entries.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 24),
+              child: Center(child: Text('本周期暂无体重记录')),
+            ),
+          if (entries.length > 1) _buildLegend(context),
           const SizedBox(height: 4),
-          WeightTrendChart(
+          if (entries.isNotEmpty) WeightTrendChart(
             entries: entries,
             bodyWeightUnit: bodyWeightUnit,
             targetWeightKg: targetWeightKg,
@@ -1536,14 +1528,7 @@ class _WeightCardState extends State<_WeightCard> {
         ? UnitCalc.kgToJin(kg)
         : (isLb ? UnitCalc.kgToLbs(kg) : kg);
 
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final windowStart =
-        DateTime(today.year, today.month, today.day - (rangeDays - 1));
-    final inWindow = entries
-        .where((e) => !e.date.isBefore(windowStart) && !e.date.isAfter(today))
-        .toList();
-    final scope = inWindow.isNotEmpty ? inWindow : entries;
+    final scope = entries;
 
     final maSeries = WeightMovingAverage(windowDays: 7).compute(entries);
     final trendVal = maSeries.isNotEmpty
@@ -1593,7 +1578,7 @@ class _WeightCardState extends State<_WeightCard> {
       child: Row(
         children: [
           metricCol(
-            '7日趋势',
+            maSeries.isEmpty ? '最近记录' : '7日趋势',
             '${trendVal.toStringAsFixed(1)} $unit',
             scheme.primary,
           ),

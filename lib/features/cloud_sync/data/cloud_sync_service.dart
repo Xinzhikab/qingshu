@@ -44,8 +44,8 @@ class CloudSyncStatusInfo {
         lastRevision: (map['lastRevision'] as num?)?.toInt() ?? 0,
         recordCount: (map['recordCount'] as num?)?.toInt() ?? 0,
         snapshotCount: (map['snapshotCount'] as num?)?.toInt() ?? 0,
-        todaySnapshotUpdatedAt:
-            (map['todaySnapshotUpdatedAt'] as num?)?.toInt(),
+        todaySnapshotUpdatedAt: (map['todaySnapshotUpdatedAt'] as num?)
+            ?.toInt(),
       );
 }
 
@@ -117,9 +117,106 @@ class CloudSyncService {
   static final ValueNotifier<CloudSyncRuntimeState> runtimeState =
       ValueNotifier<CloudSyncRuntimeState>(const CloudSyncRuntimeState());
 
+  static bool _restoring = false;
+
+  static Future<({int cursor, bool reset, List<CloudSyncRemoteRecord> records})>
+  pullPages(
+    int start,
+    Future<Map<String, dynamic>> Function(int cursor) fetch,
+  ) async {
+    var cursor = start;
+    final pulledAll = <CloudSyncRemoteRecord>[];
+    var serverLastRev = cursor;
+    var serverWasReset = false;
+
+    while (true) {
+      final pullData = await fetch(cursor);
+      if (pullData['lastRevision'] is! int || pullData['hasMore'] is! bool) {
+        throw const CloudSyncException('云端分页信息不完整，已停止同步');
+      }
+      serverLastRev = pullData['lastRevision'] as int;
+
+      // 若云端版本小于本机游标（例如切换了新 NAS 服务器或重建了库），
+      // 自动归零游标并触发全量推送，避免本地旧基线导致漏传
+      if (serverLastRev < 0 || (serverWasReset && cursor > serverLastRev)) {
+        throw const CloudSyncException('云端版本异常，请稍后重试');
+      }
+      if (cursor > serverLastRev) {
+        serverWasReset = true;
+        cursor = 0;
+        pulledAll.clear();
+        if (serverLastRev == 0) {
+          break;
+        }
+        continue;
+      }
+
+      var pageMax = cursor;
+      final rawList = pullData['records'];
+      if (rawList is! List) throw const CloudSyncException('云端记录列表缺失');
+      for (final item in rawList) {
+        if (item is! Map<String, dynamic> ||
+            item['recordId'] is! String ||
+            item['collection'] is! String ||
+            item['revision'] is! int ||
+            (item['deleted'] != true && item['payload'] == null)) {
+          throw const CloudSyncException('云端记录格式异常，已停止同步');
+        }
+        final row = CloudSyncRemoteRecord.fromJson(item);
+        if (row.revision <= cursor ||
+            row.revision > serverLastRev ||
+            row.recordId.trim().isEmpty ||
+            row.collection.trim().isEmpty) {
+          throw const CloudSyncException('云端记录版本或标识异常');
+        }
+        if (row.revision > pageMax) pageMax = row.revision;
+        pulledAll.add(row);
+      }
+      final hasMore = pullData['hasMore'] == true;
+      final next = pullData['cursorRevision'] as int? ?? pageMax;
+      if (next != pageMax ||
+          (hasMore && next == cursor) ||
+          (rawList.isEmpty && serverLastRev > cursor)) {
+        throw const CloudSyncException('云端分页进度异常，已停止同步');
+      }
+      cursor = next;
+      if (!hasMore) break;
+    }
+
+    return (cursor: cursor, reset: serverWasReset, records: pulledAll);
+  }
+
+  static Future<int> pushConfirmed({
+    required List<CloudSyncChangeItem> changes,
+    required Future<Map<String, dynamic>> Function(List<CloudSyncChangeItem>)
+    send,
+    required Future<void> Function() commit,
+    int chunkSize = _pushChunkSize,
+  }) async {
+    if (chunkSize <= 0) throw ArgumentError.value(chunkSize);
+    var applied = 0;
+    for (var i = 0; i < changes.length; i += chunkSize) {
+      final chunk = changes.sublist(
+        i,
+        (i + chunkSize).clamp(0, changes.length),
+      );
+      final result = await send(chunk);
+      if (result['applied'] != chunk.length || result['skipped'] != 0) {
+        throw const CloudSyncException('部分记录未确认，未推进同步进度，请重试');
+      }
+      applied += chunk.length;
+    }
+    await commit();
+    return applied;
+  }
+
   static Future<CloudSyncRunResult>? _inFlightFuture;
 
-  static Uri _uri(CloudSyncConfig cfg, String path, [Map<String, String>? query]) {
+  static Uri _uri(
+    CloudSyncConfig cfg,
+    String path, [
+    Map<String, String>? query,
+  ]) {
     final base = Uri.parse(cfg.effectiveServerUrl);
     return base.replace(
       path: path,
@@ -183,7 +280,8 @@ class CloudSyncService {
     final data = _parseJsonOrThrow(resp, fallbackError: '云端空间认证失败');
     final isNew = data['isNew'] == true;
     final resolvedAccountId = (data['accountId'] ?? draft.accountId).toString();
-    final switchedServerOrAccount = current.accountId != resolvedAccountId ||
+    final switchedServerOrAccount =
+        current.accountId != resolvedAccountId ||
         current.effectiveServerUrl != draft.effectiveServerUrl;
     final serverRev = (data['lastRevision'] as num?)?.toInt() ?? 0;
     final needResetCursor =
@@ -267,7 +365,11 @@ class CloudSyncService {
   /// 查询云端账号空间状态（记录数、快照数、共享码、最新修订号）。
   static Future<CloudSyncStatusInfo> fetchStatus([CloudSyncConfig? cfg]) async {
     final config = cfg ?? await CloudSyncConfigStorage.read();
-    final data = await _authedRequest(config, method: 'GET', path: '/v1/status');
+    final data = await _authedRequest(
+      config,
+      method: 'GET',
+      path: '/v1/status',
+    );
     final info = CloudSyncStatusInfo.fromJson(data);
     if (info.partnerShareCode.isNotEmpty &&
         info.partnerShareCode != config.partnerShareCode) {
@@ -279,7 +381,7 @@ class CloudSyncService {
   }
 
   /// 核心双向增量同步流水线：
-  /// 1. Pull 云端 revision > lastRevision 的全部记录并按 LWW 合并到本地
+  /// 1. Pull 云端 revision > lastRevision 的全部记录并按基线、当前本地和远端内容进行三方合并
   /// 2. Diff 本地全量记录与同步基线，分批 Push 增量变更到云端
   /// 3. 顺带上传本人今日饮食快照（供结伴秒拉）
   /// 4. 若开启每日自动快照且今天尚未留存，自动生成一份全量压缩快照
@@ -287,20 +389,23 @@ class CloudSyncService {
     bool silent = false,
     bool forceFullPush = false,
   }) async {
+    if (_restoring) throw const CloudSyncException('正在恢复快照，请稍后同步');
     final running = _inFlightFuture;
     if (running != null) {
       if (!forceFullPush) {
-        return running;
+        final result = await running;
+        if (!silent && runtimeState.value.lastWasError) {
+          throw CloudSyncException(runtimeState.value.lastMessage ?? '同步失败');
+        }
+        return result;
       }
       try {
         await running;
       } catch (_) {}
+      return syncNow(silent: silent, forceFullPush: true);
     }
 
-    final future = _runSyncNow(
-      silent: silent,
-      forceFullPush: forceFullPush,
-    );
+    final future = _runSyncNow(silent: silent, forceFullPush: forceFullPush);
     _inFlightFuture = future;
     try {
       return await future;
@@ -328,62 +433,22 @@ class CloudSyncService {
       }
 
       // Step 1: 分页拉取云端增量
-      var cursor = cfg.lastRevision;
-      final pulledAll = <CloudSyncRemoteRecord>[];
-      var serverLastRev = cursor;
-      var serverWasReset = false;
-
-      while (true) {
-        final pullData = await _authedRequest(
+      final pull = await pullPages(
+        cfg.lastRevision,
+        (cursor) => _authedRequest(
           cfg,
           method: 'GET',
           path: '/v1/sync/pull',
           query: {'since': '$cursor', 'limit': '300'},
-        );
-        serverLastRev =
-            (pullData['lastRevision'] as num?)?.toInt() ?? serverLastRev;
-
-        // 若云端版本小于本机游标（例如切换了新 NAS 服务器或重建了库），
-        // 自动归零游标并触发全量推送，避免本地旧基线导致漏传
-        if (cursor > serverLastRev) {
-          serverWasReset = true;
-          cursor = 0;
-          await CloudSyncDataCodec.clearBaseline(cfg.accountId);
-          if (serverLastRev == 0) {
-            break;
-          }
-          continue;
-        }
-
-        final rawList = pullData['records'];
-        if (rawList is List) {
-          for (final item in rawList) {
-            if (item is Map<String, dynamic>) {
-              pulledAll.add(CloudSyncRemoteRecord.fromJson(item));
-            }
-          }
-        }
-        final nextCursor =
-            (pullData['cursorRevision'] as num?)?.toInt() ?? serverLastRev;
-        final hasMore = pullData['hasMore'] == true;
-        if (!hasMore || nextCursor <= cursor) {
-          cursor = serverLastRev;
-          break;
-        }
-        cursor = nextCursor;
-      }
-
-      // 合并远端记录到本地（过滤掉本设备刚发的同 revision 记录仍安全，LWW 幂等）
-      final appliedRemote = await CloudSyncDataCodec.applyRemoteRecords(
-        accountId: cfg.accountId,
-        remoteRecords: pulledAll,
+        ),
       );
-
+      final pulledAll = pull.records;
       // Step 2: 采集本地全量数据并计算待推送增量
       final localRecords = await CloudSyncDataCodec.collectAllLocalRecords();
-      final shouldFullPush = forceFullPush ||
-          serverWasReset ||
-          serverLastRev == 0 ||
+      final shouldFullPush =
+          forceFullPush ||
+          pull.reset ||
+          pull.cursor == 0 ||
           (cfg.lastRevision == 0 && pulledAll.isEmpty);
       final pendingChanges = await CloudSyncDataCodec.computePendingChanges(
         accountId: cfg.accountId,
@@ -391,14 +456,17 @@ class CloudSyncService {
         forceFullPush: shouldFullPush,
       );
 
-      var pushedApplied = 0;
-      var pushedSkipped = 0;
-      var finalRevision = serverLastRev;
-
-      for (var i = 0; i < pendingChanges.length; i += _pushChunkSize) {
-        final end = (i + _pushChunkSize).clamp(0, pendingChanges.length);
-        final chunk = pendingChanges.sublist(i, end);
-        final pushData = await _authedRequest(
+      final appliedRemote = await CloudSyncDataCodec.mergeAndApply(
+        accountId: cfg.accountId,
+        remote: pulledAll,
+        local: localRecords,
+        pending: pendingChanges,
+      );
+      // A push revision may include unseen writes from other devices.
+      final finalRevision = pull.cursor;
+      final pushedApplied = await pushConfirmed(
+        changes: pendingChanges,
+        send: (chunk) => _authedRequest(
           cfg,
           method: 'POST',
           path: '/v1/sync/push',
@@ -407,16 +475,11 @@ class CloudSyncService {
             'changes': chunk.map((c) => c.toJson()).toList(),
           },
           timeout: const Duration(seconds: 45),
-        );
-        pushedApplied += (pushData['applied'] as num?)?.toInt() ?? 0;
-        pushedSkipped += (pushData['skipped'] as num?)?.toInt() ?? 0;
-        finalRevision = (pushData['revision'] as num?)?.toInt() ?? finalRevision;
-      }
-
-      // 更新本地基线
-      await CloudSyncDataCodec.commitBaseline(
-        accountId: cfg.accountId,
-        localRecords: localRecords,
+        ),
+        commit: () => CloudSyncDataCodec.commitBaseline(
+          accountId: cfg.accountId,
+          localRecords: localRecords,
+        ),
       );
 
       // Step 3: 顺带同步今日饮食快照（静默容错）
@@ -446,7 +509,12 @@ class CloudSyncService {
       }
 
       // 持久化同步游标与时间
-      cfg = (await CloudSyncConfigStorage.read()).copyWith(
+      final active = await CloudSyncConfigStorage.read();
+      if (active.accountId != cfg.accountId ||
+          active.effectiveServerUrl != cfg.effectiveServerUrl) {
+        throw const CloudSyncException('云端空间已切换，未更新同步游标');
+      }
+      cfg = active.copyWith(
         lastRevision: finalRevision,
         lastSyncIso: now.toIso8601String(),
         lastAutoSnapshotDay: nextAutoSnapDay,
@@ -465,7 +533,7 @@ class CloudSyncService {
       return CloudSyncRunResult(
         pulledCount: appliedRemote,
         pushedCount: pushedApplied,
-        skippedCount: pushedSkipped,
+        skippedCount: 0,
         revision: finalRevision,
         createdAutoSnapshot: createdAutoSnap,
       );
@@ -517,7 +585,8 @@ class CloudSyncService {
       appVersion: appVersion,
       deviceId: cfg.deviceId,
       sizeBytes: (data['sizeBytes'] as num?)?.toInt() ?? zipBytes.length,
-      createdAt: (data['createdAt'] as num?)?.toInt() ??
+      createdAt:
+          (data['createdAt'] as num?)?.toInt() ??
           DateTime.now().millisecondsSinceEpoch,
     );
   }
@@ -527,7 +596,11 @@ class CloudSyncService {
     CloudSyncConfig? configOverride,
   ]) async {
     final cfg = configOverride ?? await CloudSyncConfigStorage.read();
-    final data = await _authedRequest(cfg, method: 'GET', path: '/v1/snapshots');
+    final data = await _authedRequest(
+      cfg,
+      method: 'GET',
+      path: '/v1/snapshots',
+    );
     final list = data['snapshots'];
     if (list is! List) return const [];
     return list
@@ -541,22 +614,30 @@ class CloudSyncService {
     String snapshotId, {
     CloudSyncConfig? configOverride,
   }) async {
-    final cfg = configOverride ?? await CloudSyncConfigStorage.read();
-    final data = await _authedRequest(
-      cfg,
-      method: 'GET',
-      path: '/v1/snapshots/${Uri.encodeComponent(snapshotId)}',
-      timeout: const Duration(seconds: 60),
-    );
-    final payloadB64 = (data['payloadB64'] ?? '').toString();
-    if (payloadB64.isEmpty) {
-      throw const CloudSyncException('云端快照内容为空');
+    if (_restoring || _inFlightFuture != null) {
+      throw const CloudSyncException('同步或恢复正在进行，请稍后重试');
     }
-    final zipBytes = base64Decode(payloadB64);
-    return CloudSyncDataCodec.restoreFullSnapshotZipBytes(
-      accountId: cfg.accountId,
-      zipBytes: zipBytes,
-    );
+    _restoring = true;
+    try {
+      final cfg = configOverride ?? await CloudSyncConfigStorage.read();
+      final data = await _authedRequest(
+        cfg,
+        method: 'GET',
+        path: '/v1/snapshots/${Uri.encodeComponent(snapshotId)}',
+        timeout: const Duration(seconds: 60),
+      );
+      final payloadB64 = (data['payloadB64'] ?? '').toString();
+      if (payloadB64.isEmpty) {
+        throw const CloudSyncException('云端快照内容为空');
+      }
+      final zipBytes = base64Decode(payloadB64);
+      return await CloudSyncDataCodec.restoreFullSnapshotZipBytes(
+        accountId: cfg.accountId,
+        zipBytes: zipBytes,
+      );
+    } finally {
+      _restoring = false;
+    }
   }
 
   /// 删除指定云端快照。
@@ -636,7 +717,9 @@ class CloudSyncService {
     );
     final newCode = (data['partnerShareCode'] ?? '').toString();
     if (newCode.isNotEmpty) {
-      await CloudSyncConfigStorage.save(cfg.copyWith(partnerShareCode: newCode));
+      await CloudSyncConfigStorage.save(
+        cfg.copyWith(partnerShareCode: newCode),
+      );
     }
     return newCode;
   }
@@ -673,7 +756,8 @@ class CloudSyncAutoCoordinator with WidgetsBindingObserver {
 
   Future<void> _maybeAutoSync({required Duration minInterval}) async {
     final now = DateTime.now();
-    if (_lastTriggerAt != null && now.difference(_lastTriggerAt!) < minInterval) {
+    if (_lastTriggerAt != null &&
+        now.difference(_lastTriggerAt!) < minInterval) {
       return;
     }
     final cfg = await CloudSyncConfigStorage.read();

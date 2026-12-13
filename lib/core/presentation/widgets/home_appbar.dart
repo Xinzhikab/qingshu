@@ -7,6 +7,7 @@ import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/features/diary/diary_page.dart';
 import 'package:opennutritracker/features/diary/presentation/bloc/calendar_day_bloc.dart';
 import 'package:opennutritracker/features/diary/presentation/bloc/diary_bloc.dart';
+import 'package:opennutritracker/features/diary/presentation/bloc/logical_day_timer.dart';
 import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 
 /// 对标「吃有数」顶栏：左侧日期下拉（点开历史日记），右侧暖金已打卡天数胶囊（点击进打卡日历）。
@@ -22,18 +23,51 @@ class HomeAppbar extends StatefulWidget implements PreferredSizeWidget {
 
 class _HomeAppbarState extends State<HomeAppbar> {
   int? _checkedInDays;
+  DateTime? _today;
+  int _generation = 0;
+  final _dayTimer = LogicalDayTimer();
   StreamSubscription<HomeState>? _homeSub;
   StreamSubscription<DiaryState>? _diarySub;
 
   @override
   void initState() {
     super.initState();
-    _loadCheckedInDays();
+    final initial = _readInitialHomeState();
+    if (initial is HomeLoadedState && initial.currentDay != null) {
+      _today = initial.currentDay;
+      _scheduleRollover(initial.dayStartOffsetTotalMinutes);
+      _loadCheckedInDays(_today!);
+    }
     _prewarmDiary();
     _homeSub = locator<HomeBloc>().stream.listen((state) {
-      if (state is HomeLoadedState) {
-        _loadCheckedInDays();
+      if (state is HomeLoadedState && state.currentDay != null) {
+        _scheduleRollover(state.dayStartOffsetTotalMinutes);
+        if (_today != state.currentDay) {
+          setState(() => _today = state.currentDay);
+          if (locator.isRegistered<DiaryBloc>()) {
+            final diary = locator<DiaryBloc>();
+            if (diary.currentDay != _today) {
+              diary.add(const LoadDiaryYearEvent());
+            }
+          }
+        }
+        _loadCheckedInDays(state.currentDay!);
       }
+    });
+  }
+
+  HomeState? _readInitialHomeState() {
+    try {
+      return locator<HomeBloc>().state;
+    } on UnimplementedError {
+      return null;
+    }
+  }
+
+  void _scheduleRollover(int offsetMinutes) {
+    _dayTimer.schedule(offsetMinutes, () {
+      if (!mounted) return;
+      locator<HomeBloc>().add(const LoadItemsEvent());
     });
   }
 
@@ -65,14 +99,15 @@ class _HomeAppbarState extends State<HomeAppbar> {
 
   @override
   void dispose() {
+    _dayTimer.cancel();
     _homeSub?.cancel();
     _diarySub?.cancel();
     super.dispose();
   }
 
-  Future<void> _loadCheckedInDays() async {
+  Future<void> _loadCheckedInDays(DateTime now) async {
+    final request = ++_generation;
     try {
-      final now = DateTime.now();
       final endOfToday = DateTime(now.year, now.month, now.day, 23, 59, 59);
       final days = await locator<GetTrackedDayUsecase>().getTrackedDaysByRange(
         DateTime(2020, 1, 1),
@@ -82,7 +117,7 @@ class _HomeAppbarState extends State<HomeAppbar> {
         for (final d in days)
           if (d.hasConsumed) DateTime(d.day.year, d.day.month, d.day.day),
       };
-      if (!mounted) return;
+      if (!mounted || request != _generation) return;
       if (_checkedInDays != uniqueDays.length) {
         setState(() => _checkedInDays = uniqueDays.length);
       }
@@ -92,7 +127,8 @@ class _HomeAppbarState extends State<HomeAppbar> {
   }
 
   String _todayLabel() {
-    final now = DateTime.now();
+    final now = _today;
+    if (now == null) return '—';
     return '${now.month}月${now.day}日';
   }
 

@@ -1,3 +1,4 @@
+import 'package:opennutritracker/core/utils/calc/day_boundary_calc.dart';
 import 'package:auto_size_text/auto_size_text.dart';
 import 'package:flutter/material.dart';
 import 'package:opennutritracker/core/domain/entity/calories_profile_entity.dart';
@@ -15,7 +16,6 @@ import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/calc/dri_reference.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
-import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_nutriments_entity.dart';
 import 'package:opennutritracker/generated/l10n.dart';
 import 'package:opennutritracker/core/utils/safe_url_launcher.dart';
@@ -255,7 +255,9 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
   bool _loadingBaseData = false;
   List<IntakeEntity>? _weekIntakes;
   String? _weekIntakesKey;
-  bool _loadingWeekIntakes = false;
+  int _weekGeneration = 0;
+  String? _pendingWeek;
+  bool _weekFailed = false;
   String _lastIntakesSignature = '';
 
   static String _signatureOf(List<IntakeEntity> list) {
@@ -272,7 +274,10 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
   }
 
   String _currentWeekKey() {
-    final anchor = widget.selectedDay ?? DateTime.now();
+    final anchor = widget.selectedDay ?? DayBoundaryCalc.currentLogicalDayLabel(
+      _baseData?.dayStartOffsetHours ?? 0,
+      _baseData?.dayStartOffsetMinutes ?? 0,
+    );
     return '${anchor.year}-${anchor.month}-${anchor.day}|$_lastIntakesSignature';
   }
 
@@ -291,6 +296,9 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
         oldWidget.selectedDay != widget.selectedDay;
     if (!changed) return;
     _lastIntakesSignature = nextSig;
+    ++_weekGeneration;
+    _pendingWeek = null;
+    _weekFailed = false;
     _weekIntakes = null;
     _weekIntakesKey = null;
     if (_expanded && _view == _NutrientView.week) {
@@ -316,33 +324,35 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
   Future<void> _ensureWeekIntakesLoaded() async {
     final targetKey = _currentWeekKey();
     if (_weekIntakesKey == targetKey && _weekIntakes != null) return;
-    if (_loadingWeekIntakes) return;
-    _loadingWeekIntakes = true;
+    if (_pendingWeek == targetKey) return;
+    final request = ++_weekGeneration;
+    _pendingWeek = targetKey;
+    _weekFailed = false;
     try {
-      int offsetHours = _baseData?.dayStartOffsetHours ?? 0;
-      int offsetMinutes = _baseData?.dayStartOffsetMinutes ?? 0;
-      if (_baseData == null) {
-        try {
-          final config = await locator<GetConfigUsecase>().getConfig();
-          offsetHours = config.dayStartOffsetHours;
-          offsetMinutes = config.dayStartOffsetMinutes;
-        } catch (_) {}
-      }
-      final anchor = widget.selectedDay ?? DateTime.now();
+      final config = await locator<GetConfigUsecase>().getConfig();
+      if (!mounted || request != _weekGeneration) return;
+      final offsetHours = config.dayStartOffsetHours;
+      final offsetMinutes = config.dayStartOffsetMinutes;
+      final anchor = widget.selectedDay ?? DayBoundaryCalc.currentLogicalDayLabel(
+        offsetHours,
+        offsetMinutes,
+      );
       final fetched = await _fetchLastSevenDaysIntakes(
         anchor,
         dayStartOffsetHours: offsetHours,
         dayStartOffsetMinutes: offsetMinutes,
       );
-      if (!mounted || _currentWeekKey() != targetKey) return;
+      if (!mounted || request != _weekGeneration) return;
       setState(() {
         _weekIntakes = fetched;
         _weekIntakesKey = targetKey;
       });
     } catch (_) {
-      // 保留当日数据兜底
+      if (mounted && request == _weekGeneration) {
+        setState(() => _weekFailed = true);
+      }
     } finally {
-      _loadingWeekIntakes = false;
+      if (request == _weekGeneration) _pendingWeek = null;
     }
   }
 
@@ -393,8 +403,7 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
     final getIntakeUsecase = locator<GetIntakeUsecase>();
     final futures = <Future<List<IntakeEntity>>>[];
     for (int dayOffset = 0; dayOffset < 7; dayOffset++) {
-      final day = DateTime(anchor.year, anchor.month, anchor.day)
-          .subtract(Duration(days: dayOffset));
+      final day = DateTime(anchor.year, anchor.month, anchor.day - dayOffset);
       futures.add(
         getIntakeUsecase.getBreakfastIntakeByDay(
           day,
@@ -529,7 +538,88 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
     // weekly view sums the seven-day window and then divides each total by
     // seven to get an average daily intake.
     final isWeekly = _view == _NutrientView.week;
-    final source = isWeekly ? (_weekIntakes ?? widget.intakes) : widget.intakes;
+    final controls = <Widget>[
+      Row(
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () {
+              setState(() {
+                _standard = _standard == DriStandard.cn2023
+                    ? DriStandard.iom
+                    : DriStandard.cn2023;
+              });
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 8,
+                vertical: 4,
+              ),
+              decoration: BoxDecoration(
+                color: palette.surfaceMuted,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                _standard == DriStandard.cn2023
+                    ? '中国 DRIs 2023 ▾'
+                    : '美国 IOM ▾',
+                style: textTheme.labelSmall?.copyWith(
+                  color: palette.textStrong,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+          const Spacer(),
+          SegmentedButton<_NutrientView>(
+            style: const ButtonStyle(
+              visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            showSelectedIcon: false,
+            segments: <ButtonSegment<_NutrientView>>[
+              ButtonSegment(
+                value: _NutrientView.day,
+                label: Text(s.nutrientPanelDayLabel),
+              ),
+              ButtonSegment(
+                value: _NutrientView.week,
+                label: Text(s.nutrientPanelWeekLabel),
+              ),
+            ],
+            selected: <_NutrientView>{_view},
+            onSelectionChanged: (selection) {
+              final nextView = selection.first;
+              setState(() => _view = nextView);
+              if (nextView == _NutrientView.week) {
+                _ensureWeekIntakesLoaded();
+              }
+            },
+          ),
+        ],
+      ),
+      const SizedBox(height: Dimens.spacing8),
+    ];
+    if (isWeekly && _weekIntakes == null) {
+      return [
+        ...controls,
+        if (_weekFailed)
+          Semantics(
+            identifier: 'diary-week-retry',
+            child: TextButton.icon(
+              icon: const Icon(Icons.error_outline),
+              label: Text(s.retryLabel),
+              onPressed: () {
+                setState(() => _weekFailed = false);
+                _ensureWeekIntakesLoaded();
+              },
+            ),
+          )
+        else
+          const LinearProgressIndicator(),
+      ];
+    }
+    final source = isWeekly ? _weekIntakes! : widget.intakes;
     final totals = NutrientPanelTotals.fromIntakes(
       source,
       weekly: isWeekly,
@@ -792,66 +882,7 @@ class _DailyNutrientPanelState extends State<DailyNutrientPanel> {
     }
 
     return [
-      Row(
-        children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: () {
-              setState(() {
-                _standard = _standard == DriStandard.cn2023
-                    ? DriStandard.iom
-                    : DriStandard.cn2023;
-              });
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 8,
-                vertical: 4,
-              ),
-              decoration: BoxDecoration(
-                color: palette.surfaceMuted,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Text(
-                _standard == DriStandard.cn2023
-                    ? '中国 DRIs 2023 ▾'
-                    : '美国 IOM ▾',
-                style: textTheme.labelSmall?.copyWith(
-                  color: palette.textStrong,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ),
-          const Spacer(),
-          SegmentedButton<_NutrientView>(
-            style: const ButtonStyle(
-              visualDensity: VisualDensity.compact,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            showSelectedIcon: false,
-            segments: <ButtonSegment<_NutrientView>>[
-              ButtonSegment(
-                value: _NutrientView.day,
-                label: Text(s.nutrientPanelDayLabel),
-              ),
-              ButtonSegment(
-                value: _NutrientView.week,
-                label: Text(s.nutrientPanelWeekLabel),
-              ),
-            ],
-            selected: <_NutrientView>{_view},
-            onSelectionChanged: (selection) {
-              final nextView = selection.first;
-              setState(() => _view = nextView);
-              if (nextView == _NutrientView.week) {
-                _ensureWeekIntakesLoaded();
-              }
-            },
-          ),
-        ],
-      ),
-      const SizedBox(height: Dimens.spacing8),
+      ...controls,
       if (groupedWidgets.isEmpty)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: Dimens.spacing4),
@@ -1270,15 +1301,23 @@ class NutrientPanelTotals {
     }
 
     double? pickSodiumMg(IntakeEntity intake, MealNutrimentsEntity? fb) {
-      final raw = intake.meal.nutriments.sodium100 ?? fb?.sodium100;
-      if (raw == null) return null;
-      // 兼容历史遗留数据：旧版食物库曾误将 sodiumMg100 除以 1000 按克存入 sodium100，
-      // 导致 1100mg 钠显示为 1.1mg；对自建/食物库来源且 0 < sodium100 < 5 的记录自动换算回 mg。
-      return (intake.meal.source == MealSourceEntity.custom &&
-              raw > 0 &&
-              raw < 5.0)
-          ? raw * 1000.0
-          : raw;
+      final direct = intake.meal.nutriments.sodium100;
+      final fbVal = fb?.sodium100;
+      final isUserCustom =
+          intake.meal.code != null && intake.meal.code!.startsWith('user_food_');
+      if (isUserCustom && fbVal != null && fbVal > 0) {
+        return fbVal;
+      }
+      // 仅当食物库当前标准值与历史记录恰好相差约 1000 倍（旧版曾误将 mg 除以 1000 存入）时，
+      // 才采用食物库当前 mg/100g 值纠正；严禁对橘子(0.8)、白米饭(3.8)等天然低钠食物盲目乘 1000。
+      if (direct != null && fbVal != null && direct > 0 && fbVal > 0) {
+        final ratio = fbVal / direct;
+        if (ratio >= 900.0 && ratio <= 1100.0) {
+          return fbVal;
+        }
+      }
+      if (direct != null && direct > 0) return direct;
+      return fbVal ?? direct;
     }
 
     // 汇总非标准补剂活性成分（肌酸、Omega-3、咖啡因、BCAA、EPA/DHA 等）

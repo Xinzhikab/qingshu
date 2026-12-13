@@ -1,4 +1,5 @@
 import 'package:opennutritracker/core/data/data_source/custom_meal_data_source.dart';
+import 'package:opennutritracker/core/data/dbo/meal_dbo.dart';
 import 'package:opennutritracker/core/data/repository/favourite_meal_repository.dart';
 import 'package:opennutritracker/core/data/repository/intake_repository.dart';
 import 'package:opennutritracker/core/domain/usecase/add_tracked_day_usecase.dart';
@@ -51,13 +52,45 @@ class MergeCustomMealsUseCase {
     }
 
     final all = _customMealDataSource.getAllCustomMeals();
-    final winner = all.firstWhere(
+    var winner = all.firstWhere(
       (m) => (m.code ?? m.name) == winnerKey,
       orElse: () => throw StateError('Winner custom meal not found'),
     );
     // The entries and their rows together, so no reconciliation reads
     // the remapped entries against rows that do not have them yet (#1317).
     final rewrites = await withTrackedDayLock(() async {
+      final loser = all.where((m) => (m.code ?? m.name) == loserKey).firstOrNull;
+      final quantity = loser?.servingQuantity;
+      // Legacy meals have one slot. Never mix two different serving definitions.
+      if (loser != null &&
+          (winner.servingQuantity ?? 0) <= 0 &&
+          (winner.servingSize ?? '').trim().isEmpty &&
+          quantity != null && quantity.isFinite && quantity > 0 &&
+          (loser.servingUnit ?? loser.mealUnit) ==
+              (winner.servingUnit ?? winner.mealUnit)) {
+        final previous = winner;
+        winner = MealDBO(
+          code: previous.code,
+          name: previous.name,
+          brands: previous.brands,
+          thumbnailImageUrl: previous.thumbnailImageUrl,
+          mainImageUrl: previous.mainImageUrl,
+          url: previous.url,
+          mealQuantity: previous.mealQuantity,
+          mealUnit: previous.mealUnit,
+          servingQuantity: loser.servingQuantity,
+          servingUnit: loser.servingUnit,
+          servingSize: loser.servingSize,
+          nutriments: previous.nutriments,
+          source: previous.source,
+          localImagePath: previous.localImagePath,
+          detailed: previous.detailed,
+          backendSource: previous.backendSource,
+          machineTranslatedName: previous.machineTranslatedName,
+          dataVersion: previous.dataVersion,
+        );
+        await _customMealDataSource.saveCustomMeal(winner, previous: previous);
+      }
       // The winner is the survivor; we snapshot its current MealDBO onto
       // every loser intake so they continue to read as the successor.
       final rewrites = await _intakeRepository.remapCustomMealOnIntakes(

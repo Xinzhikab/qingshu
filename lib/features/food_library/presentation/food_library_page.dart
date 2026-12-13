@@ -16,9 +16,13 @@ import 'package:opennutritracker/core/utils/navigation_options.dart';
 import 'package:opennutritracker/core/utils/reload_diary_and_trends.dart';
 import 'package:opennutritracker/core/utils/wallpaper_provider.dart';
 import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
+import 'package:opennutritracker/features/food_library/data/common_layer_filter.dart';
+import 'package:opennutritracker/features/food_library/data/food_meal_slot_store.dart';
+import 'package:opennutritracker/features/food_library/data/food_photo_store.dart';
 import 'package:opennutritracker/features/food_library/data/last_portion_store.dart';
 import 'package:opennutritracker/features/food_library/data/nutrition_label_ai_service.dart';
 import 'package:opennutritracker/features/food_library/presentation/edit_custom_food_page.dart';
+import 'package:opennutritracker/features/food_library/presentation/widgets/food_cover_avatar.dart';
 import 'package:opennutritracker/features/food_library/util/zh_pinyin_initial.dart';
 import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 import 'package:opennutritracker/features/meal_detail/presentation/bloc/meal_detail_bloc.dart';
@@ -46,6 +50,15 @@ class FoodLibraryPage extends StatefulWidget {
 
 enum _CustomSubFilter { all, food, supplement }
 
+enum _LogSheetResult { logged, edit }
+
+typedef _MealHistoryEntry = ({
+  String? code,
+  String name,
+  DateTime at,
+  IntakeTypeEntity mealType,
+});
+
 /// 进程级轻量内存快照：二次进入食物库时首帧直接同步呈现「常用」层内容，消除空白等待与闪跳。
 class _FoodLibrarySnapshot {
   final String profileId;
@@ -54,12 +67,16 @@ class _FoodLibrarySnapshot {
   final List<FoodLibraryItem> recentItems;
   final List<FoodLibraryItem> frequentItems;
   final List<FoodLibraryItem> favoriteItems;
+  final Map<IntakeTypeEntity, List<FoodLibraryItem>> mealSlotItems;
   final Map<String, int> useCounts;
   final Map<String, LastPortionRecord> lastPortions;
   final List<SupplyItem> supplies;
   final Set<String> favIds;
   final Map<String, List<FoodLibraryItem>> duplicateCustomGroups;
-  final List<({String? code, String name, DateTime at})> historyCache;
+  final List<_MealHistoryEntry> historyCache;
+  final Map<String, String> photoMap;
+  final Map<String, Set<IntakeTypeEntity>> manualMealSlots;
+  final String? docsDirPath;
 
   const _FoodLibrarySnapshot({
     required this.profileId,
@@ -68,12 +85,16 @@ class _FoodLibrarySnapshot {
     required this.recentItems,
     required this.frequentItems,
     required this.favoriteItems,
+    required this.mealSlotItems,
     required this.useCounts,
     required this.lastPortions,
     required this.supplies,
     required this.favIds,
     required this.duplicateCustomGroups,
     required this.historyCache,
+    required this.photoMap,
+    required this.manualMealSlots,
+    required this.docsDirPath,
   });
 
   _FoodLibrarySnapshot copyWith({
@@ -82,12 +103,16 @@ class _FoodLibrarySnapshot {
     List<FoodLibraryItem>? recentItems,
     List<FoodLibraryItem>? frequentItems,
     List<FoodLibraryItem>? favoriteItems,
+    Map<IntakeTypeEntity, List<FoodLibraryItem>>? mealSlotItems,
     Map<String, int>? useCounts,
     Map<String, LastPortionRecord>? lastPortions,
     List<SupplyItem>? supplies,
     Set<String>? favIds,
     Map<String, List<FoodLibraryItem>>? duplicateCustomGroups,
-    List<({String? code, String name, DateTime at})>? historyCache,
+    List<_MealHistoryEntry>? historyCache,
+    Map<String, String>? photoMap,
+    Map<String, Set<IntakeTypeEntity>>? manualMealSlots,
+    String? docsDirPath,
   }) {
     return _FoodLibrarySnapshot(
       profileId: profileId,
@@ -96,6 +121,7 @@ class _FoodLibrarySnapshot {
       recentItems: recentItems ?? this.recentItems,
       frequentItems: frequentItems ?? this.frequentItems,
       favoriteItems: favoriteItems ?? this.favoriteItems,
+      mealSlotItems: mealSlotItems ?? this.mealSlotItems,
       useCounts: useCounts ?? this.useCounts,
       lastPortions: lastPortions ?? this.lastPortions,
       supplies: supplies ?? this.supplies,
@@ -103,6 +129,9 @@ class _FoodLibrarySnapshot {
       duplicateCustomGroups:
           duplicateCustomGroups ?? this.duplicateCustomGroups,
       historyCache: historyCache ?? this.historyCache,
+      photoMap: photoMap ?? this.photoMap,
+      manualMealSlots: manualMealSlots ?? this.manualMealSlots,
+      docsDirPath: docsDirPath ?? this.docsDirPath,
     );
   }
 }
@@ -193,6 +222,8 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
   final _searchFocus = FocusNode();
 
   late IntakeTypeEntity _selectedMealType;
+  bool _onlyCurrentMealSlot = true;
+  bool _commonShowSupplements = false;
   String _filterKey = 'common';
   bool _customSortByInitial = false;
   _CustomSubFilter _customSubFilter = _CustomSubFilter.all;
@@ -201,20 +232,28 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
   List<FoodLibraryItem> _recentItems = const [];
   List<FoodLibraryItem> _frequentItems = const [];
   List<FoodLibraryItem> _favoriteItems = const [];
+  Map<IntakeTypeEntity, List<FoodLibraryItem>> _mealSlotItems = const {};
   Map<String, int> _useCounts = const {};
   Map<String, LastPortionRecord> _lastPortions = const {};
   List<SupplyItem> _supplies = const [];
   Set<String> _favIds = const {};
   Map<String, List<FoodLibraryItem>> _duplicateCustomGroups = const {};
+  Map<String, String> _photoMap = const {};
+  Map<String, Set<IntakeTypeEntity>> _manualMealSlots = const {};
+  String? _docsDirPath;
+  int _photoRevision = 0;
   bool _deletingCustom = false;
   final Set<String> _justLoggedIds = <String>{};
   final Map<String, GlobalKey> _letterKeys = <String, GlobalKey>{};
 
-  List<({String? code, String name, DateTime at})>? _historyCache;
+  List<_MealHistoryEntry>? _historyCache;
   bool _loading = true;
   int _reloadSeq = 0;
 
   DateTime get _day => widget.targetDay ?? DateTime.now();
+
+  String? _absPhotoPathOf(String foodId) =>
+      FoodPhotoStore.resolveAbsolutePath(_docsDirPath, _photoMap[foodId]);
 
   static String _activeProfileId() {
     if (locator.isRegistered<HiveDBProvider>()) {
@@ -235,12 +274,16 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
       _recentItems = cached.recentItems;
       _frequentItems = cached.frequentItems;
       _favoriteItems = cached.favoriteItems;
+      _mealSlotItems = cached.mealSlotItems;
       _useCounts = cached.useCounts;
       _lastPortions = cached.lastPortions;
       _supplies = cached.supplies;
       _favIds = cached.favIds;
       _duplicateCustomGroups = cached.duplicateCustomGroups;
       _historyCache = cached.historyCache;
+      _photoMap = cached.photoMap;
+      _manualMealSlots = cached.manualMealSlots;
+      _docsDirPath = cached.docsDirPath;
       _loading = false;
     }
     SuppliesRepository.revision.addListener(_onSuppliesChanged);
@@ -284,8 +327,9 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     await _reload(refreshHistory: true, pendingSortFuture: sortFuture);
   }
 
-  Future<List<({String? code, String name, DateTime at})>>
-      _loadRecentHistory({bool force = false}) async {
+  Future<List<_MealHistoryEntry>> _loadRecentHistory({
+    bool force = false,
+  }) async {
     if (!force && _historyCache != null) return _historyCache!;
     try {
       final all = await locator<IntakeDataSource>().getAllIntakes();
@@ -297,6 +341,7 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
               code: i.meal.code,
               name: (i.meal.name ?? '').trim(),
               at: i.dateTime,
+              mealType: IntakeTypeEntity.fromIntakeTypeDBO(i.type),
             ),
       ];
       return _historyCache!;
@@ -323,12 +368,16 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
       recentItems: _recentItems,
       frequentItems: _frequentItems,
       favoriteItems: _favoriteItems,
+      mealSlotItems: _mealSlotItems,
       useCounts: _useCounts,
       lastPortions: _lastPortions,
       supplies: _supplies,
       favIds: favs,
       duplicateCustomGroups: duplicateGroups,
       historyCache: _historyCache ?? const [],
+      photoMap: _photoMap,
+      manualMealSlots: _manualMealSlots,
+      docsDirPath: _docsDirPath,
     );
   }
 
@@ -340,24 +389,52 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     final seq = ++_reloadSeq;
     final favsFuture = CnFoodDataSource.instance.getFavoriteIds();
     final dupFuture = CnFoodDataSource.instance.findDuplicateCustomNameGroups();
+    final photoFuture = FoodPhotoStore.instance.loadAll();
+    final docsDirFuture = _docsDirPath != null
+        ? Future<String>.value(_docsDirPath!)
+        : FoodPhotoStore.instance.getDocsDirPath();
+    final mealSlotFuture = FoodMealSlotStore.instance.loadAll();
 
     if (refreshHistory || _historyCache == null) {
       final results = await Future.wait([
         _loadRecentHistory(force: refreshHistory),
         LastPortionStore.loadAll(),
         SuppliesRepository().loadAll(),
+        photoFuture,
+        docsDirFuture,
+        mealSlotFuture,
       ]);
       if (!mounted) return;
-      final history =
-          results[0] as List<({String? code, String name, DateTime at})>;
+      final history = results[0] as List<_MealHistoryEntry>;
       _lastPortions = results[1] as Map<String, LastPortionRecord>;
       _supplies = results[2] as List<SupplyItem>;
-      final common = await CnFoodDataSource.instance.buildCommonLayer(history);
+      _photoMap = results[3] as Map<String, String>;
+      _docsDirPath = results[4] as String;
+      _manualMealSlots = results[5] as Map<String, Set<IntakeTypeEntity>>;
+      final common = await CnFoodDataSource.instance.buildCommonLayer(
+        const [],
+        mealHistory: history,
+        manualMealSlots: _manualMealSlots,
+        recentLimit: 24,
+        frequentLimit: 24,
+        mealSlotLimit: 24,
+      );
       if (!mounted) return;
       _recentItems = common.recent;
       _frequentItems = common.frequent;
       _favoriteItems = common.favorites;
+      _mealSlotItems = common.byMealType;
       _useCounts = common.useCounts;
+    } else {
+      final meta = await Future.wait([
+        photoFuture,
+        docsDirFuture,
+        mealSlotFuture,
+      ]);
+      if (!mounted) return;
+      _photoMap = meta[0] as Map<String, String>;
+      _docsDirPath = meta[1] as String;
+      _manualMealSlots = meta[2] as Map<String, Set<IntakeTypeEntity>>;
     }
 
     final favs = await favsFuture;
@@ -375,7 +452,8 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     if (trimmedQuery.isEmpty && currentFilter == 'common') {
       final hasCommon = _recentItems.isNotEmpty ||
           _frequentItems.isNotEmpty ||
-          _favoriteItems.isNotEmpty;
+          _favoriteItems.isNotEmpty ||
+          _mealSlotItems.values.any((list) => list.isNotEmpty);
       final fallbackList = hasCommon
           ? const <FoodLibraryItem>[]
           : await CnFoodDataSource.instance.browse(
@@ -513,6 +591,7 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
       ),
     );
     if (saved != null) {
+      _photoRevision++;
       await _reload(refreshHistory: true);
     }
   }
@@ -597,7 +676,8 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     _searchFocus.unfocus();
     FocusManager.instance.primaryFocus?.unfocus();
     HapticFeedback.lightImpact();
-    final logged = await showModalBottomSheet<bool>(
+    var metaChanged = false;
+    final result = await showModalBottomSheet<_LogSheetResult>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -607,10 +687,25 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
         day: _day,
         initialMealType: _selectedMealType,
         avoidNameFallback: _isDuplicateCustom(item),
+        docsDirPath: _docsDirPath,
+        initialPhotoRelPath: _photoMap[item.id],
+        initialMealSlots: _manualMealSlots[item.id] ?? const {},
+        initialIsFavorite: _favIds.contains(item.id),
+        photoRevision: _photoRevision,
+        onMetaChanged: () {
+          metaChanged = true;
+        },
       ),
     );
     if (!mounted) return;
-    if (logged == true) {
+    if (result == _LogSheetResult.edit) {
+      await _openAddOrEditFood(editing: item);
+      return;
+    }
+    if (result == _LogSheetResult.logged || metaChanged) {
+      if (metaChanged) {
+        _photoRevision++;
+      }
       await _reload(refreshHistory: true);
     }
     if (!mounted) return;
@@ -620,6 +715,247 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
         FocusManager.instance.primaryFocus?.unfocus();
       }
     });
+  }
+
+  Future<void> _pickAndSavePhotoForItem(FoodLibraryItem item) async {
+    final hasPhoto = _photoMap.containsKey(item.id);
+    final action = await FoodPhotoActions.showPickSheet(
+      context,
+      title: item.name,
+      hasPhoto: hasPhoto,
+    );
+    if (action == null || !mounted) return;
+    if (action == FoodPhotoSheetAction.remove) {
+      await _removePhotoForItem(item);
+      return;
+    }
+    final source = action == FoodPhotoSheetAction.camera
+        ? ImageSource.camera
+        : ImageSource.gallery;
+    final picked = await FoodPhotoActions.pickImage(source);
+    if (picked == null || !mounted) return;
+
+    final savedRel = await FoodPhotoStore.instance.saveFromFile(
+      foodId: item.id,
+      sourcePath: picked.path,
+      deleteSource: true,
+    );
+    if (!mounted) return;
+    if (savedRel == null) return;
+
+    FoodPhotoActions.evictImageCache();
+    final updatedMap = await FoodPhotoStore.instance.loadAll();
+    final docsDir = _docsDirPath ?? await FoodPhotoStore.instance.getDocsDirPath();
+    if (!mounted) return;
+    setState(() {
+      _docsDirPath = docsDir;
+      _photoMap = updatedMap;
+      _photoRevision++;
+    });
+    _saveMemoryCache(
+      favs: _favIds,
+      duplicateGroups: _duplicateCustomGroups,
+    );
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(milliseconds: 1800),
+        content: Text('已保存「${item.name}」实拍图'),
+      ),
+    );
+  }
+
+  Future<void> _removePhotoForItem(FoodLibraryItem item) async {
+    await FoodPhotoStore.instance.remove(item.id);
+    FoodPhotoActions.evictImageCache();
+    final updatedMap = await FoodPhotoStore.instance.loadAll();
+    if (!mounted) return;
+    setState(() {
+      _photoMap = updatedMap;
+      _photoRevision++;
+    });
+    _saveMemoryCache(
+      favs: _favIds,
+      duplicateGroups: _duplicateCustomGroups,
+    );
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(milliseconds: 1600),
+        content: Text('已移除「${item.name}」实拍图'),
+      ),
+    );
+  }
+
+  Future<void> _handleCoverTap(FoodLibraryItem item) async {
+    final absPath = _absPhotoPathOf(item.id);
+    if (absPath != null && await File(absPath).exists()) {
+      if (!mounted) return;
+      await FoodPhotoActions.showPreviewDialog(
+        context,
+        title: item.name,
+        absPhotoPath: absPath,
+        onReplace: () => unawaited(_pickAndSavePhotoForItem(item)),
+        onRemove: () => unawaited(_removePhotoForItem(item)),
+      );
+      return;
+    }
+    if (!mounted) return;
+    await _pickAndSavePhotoForItem(item);
+  }
+
+  Future<void> _openItemLongPressSheet(FoodLibraryItem item) async {
+    HapticFeedback.mediumImpact();
+    final hasPhoto = _photoMap.containsKey(item.id);
+    final isFav = _favIds.contains(item.id);
+    var slots = Set<IntakeTypeEntity>.from(
+      _manualMealSlots[item.id] ?? const {},
+    );
+    var slotsChanged = false;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final isDark = Theme.of(ctx).brightness == Brightness.dark;
+          final palette = isDark ? AppPalette.dark : AppPalette.light;
+          final scheme = Theme.of(ctx).colorScheme;
+          final text = Theme.of(ctx).textTheme;
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  child: Text(
+                    item.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '常吃时段（打标后在对应餐次置顶）',
+                        style: text.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: IntakeTypeEntity.values.map((slot) {
+                          final selected = slots.contains(slot);
+                          return FilterChip(
+                            label: Text(_mealLabel(slot)),
+                            selected: selected,
+                            onSelected: (v) async {
+                              HapticFeedback.selectionClick();
+                              setSheetState(() {
+                                if (v) {
+                                  slots.add(slot);
+                                } else {
+                                  slots.remove(slot);
+                                }
+                              });
+                              slotsChanged = true;
+                              await FoodMealSlotStore.instance.setSlots(
+                                item.id,
+                                slots,
+                              );
+                            },
+                            selectedColor:
+                                scheme.primary.withValues(alpha: 0.22),
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 8),
+                Semantics(
+                  identifier: 'food-library-action-favorite',
+                  child: ListTile(
+                    leading: Icon(
+                      isFav ? Icons.star_rounded : Icons.star_outline_rounded,
+                      color: isFav ? palette.fatColor : null,
+                    ),
+                    title: Text(isFav ? '取消收藏' : '加入收藏'),
+                    onTap: () => Navigator.of(ctx).pop('favorite'),
+                  ),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.photo_camera_outlined),
+                  title: Text(hasPhoto ? '更换实拍图' : '添加实拍图（拍照 / 相册）'),
+                  onTap: () => Navigator.of(ctx).pop('photo'),
+                ),
+                if (hasPhoto)
+                  ListTile(
+                    leading: Icon(
+                      Icons.hide_image_outlined,
+                      color: scheme.error,
+                    ),
+                    title: Text(
+                      '移除实拍图',
+                      style: TextStyle(color: scheme.error),
+                    ),
+                    onTap: () => Navigator.of(ctx).pop('remove_photo'),
+                  ),
+                if (item.isUserCustom) ...[
+                  ListTile(
+                    leading: const Icon(Icons.edit_outlined),
+                    title: const Text('编辑自建食物'),
+                    onTap: () => Navigator.of(ctx).pop('edit'),
+                  ),
+                  ListTile(
+                    leading: Icon(
+                      Icons.delete_outline_rounded,
+                      color: scheme.error,
+                    ),
+                    title: Text(
+                      '删除自建食物',
+                      style: TextStyle(color: scheme.error),
+                    ),
+                    onTap: () => Navigator.of(ctx).pop('delete'),
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    if (!mounted) return;
+    if (slotsChanged) {
+      await _reload(refreshHistory: true);
+    }
+    if (!mounted) return;
+    switch (action) {
+      case 'favorite':
+        await _toggleFav(item);
+      case 'photo':
+        await _pickAndSavePhotoForItem(item);
+      case 'remove_photo':
+        await _removePhotoForItem(item);
+      case 'edit':
+        await _openAddOrEditFood(editing: item);
+      case 'delete':
+        await _confirmDeleteCustom(item);
+    }
   }
 
   Future<void> _toggleFav(FoodLibraryItem item) async {
@@ -728,6 +1064,7 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
       ),
     );
     if (mounted) {
+      _photoRevision++;
       await _reload(refreshHistory: true);
     }
   }
@@ -803,6 +1140,7 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     TextTheme text,
     _GlassTokens glass, {
     Key? sectionKey,
+    Widget? trailing,
   }) {
     if (!glass.hasWallpaper) {
       return Padding(
@@ -810,11 +1148,15 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
         padding: const EdgeInsets.fromLTRB(2, 10, 0, 6),
         child: Row(
           children: [
-            Text(
-              title,
-              style: text.labelMedium?.copyWith(
-                color: palette.textStrong,
-                fontWeight: FontWeight.w800,
+            Flexible(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: text.labelMedium?.copyWith(
+                  color: palette.textStrong,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
             if (subtitle != null) ...[
@@ -830,6 +1172,11 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
                   ),
                 ),
               ),
+            ] else if (trailing != null)
+              const Spacer(),
+            if (trailing != null) ...[
+              const SizedBox(width: 8),
+              trailing,
             ],
           ],
         ),
@@ -839,51 +1186,60 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     return Padding(
       key: sectionKey,
       padding: const EdgeInsets.fromLTRB(0, 10, 0, 6),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
-          decoration: BoxDecoration(
-            color: glass.pillFill,
-            borderRadius: BorderRadius.circular(99),
-            border: Border.all(color: glass.pillBorder, width: 0.85),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 5,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: scheme.primary,
-                  shape: BoxShape.circle,
-                ),
+      child: Row(
+        children: [
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
+              decoration: BoxDecoration(
+                color: glass.pillFill,
+                borderRadius: BorderRadius.circular(99),
+                border: Border.all(color: glass.pillBorder, width: 0.85),
               ),
-              const SizedBox(width: 6),
-              Text(
-                title,
-                style: text.labelMedium?.copyWith(
-                  color: palette.textStrong,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              if (subtitle != null) ...[
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: text.labelSmall?.copyWith(
-                      color: palette.textMuted,
-                      fontSize: 10.5,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 5,
+                    height: 5,
+                    decoration: BoxDecoration(
+                      color: scheme.primary,
+                      shape: BoxShape.circle,
                     ),
                   ),
-                ),
-              ],
-            ],
+                  const SizedBox(width: 6),
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.labelMedium?.copyWith(
+                      color: palette.textStrong,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  if (subtitle != null) ...[
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.labelSmall?.copyWith(
+                          color: palette.textMuted,
+                          fontSize: 10.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
-        ),
+          if (trailing != null) ...[
+            const SizedBox(width: 8),
+            trailing,
+          ],
+        ],
       ),
     );
   }
@@ -896,46 +1252,21 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     return v.toStringAsFixed(1);
   }
 
-  /// 紧凑高密度食物卡片（一屏可看 7~8 条），右侧提供「+」按上次份量一键秒记。
+  /// 极简防省略三件套卡片：
+  /// 左侧 44×44 封面图/占位块 + 中间两行（完整食物名独占整行 + 热量份量与核心营养）+ 右侧单个「+」秒记按钮。
+  /// 收藏、编辑与删除统一收进长按菜单和点击卡片打开的底部记餐面板。
   Widget _buildFoodCard(
     FoodLibraryItem item,
     AppPalette palette,
     ColorScheme scheme,
     TextTheme text,
   ) {
-    final isFav = _favIds.contains(item.id);
     final justLogged = _justLoggedIds.contains(item.id);
     final portion = _quickPortionOf(item);
     final ratio = portion.grams / 100.0;
     final quickKcal = (item.kcal100 * ratio).round();
-    final useCount = _useCounts[item.id] ?? 0;
-    final linkedSupplies = SupplyItem.selectAutoCheckInTargets(
-      _supplies,
-      item.name,
-      mealCode: item.id,
-    );
-    final linkedSupply = linkedSupplies.isNotEmpty ? linkedSupplies.first : null;
+    final isSup = CommonLayerFilter.isSupplementItem(item);
 
-    final Color badgeBg;
-    final Color badgeFg;
-    if (item.isSupplement) {
-      badgeBg = palette.fatColor.withValues(alpha: 0.14);
-      badgeFg = palette.fatColor;
-    } else if (item.isUserCustom) {
-      badgeBg = scheme.primary.withValues(alpha: 0.14);
-      badgeFg = scheme.primary;
-    } else if (item.isBrandItem) {
-      badgeBg = scheme.tertiary.withValues(alpha: 0.14);
-      badgeFg = scheme.tertiary;
-    } else {
-      badgeBg = (palette.brightness == Brightness.dark
-              ? Colors.white
-              : const Color(0xFF153432))
-          .withValues(alpha: palette.brightness == Brightness.dark ? 0.10 : 0.07);
-      badgeFg = palette.textMuted;
-    }
-
-    final isDuplicateCustom = _isDuplicateCustom(item);
     final scaledMicros = item.scaledMicronutrients(portion.grams);
     final baseDetail = scaledMicros.isNotEmpty
         ? scaledMicros.entries
@@ -943,12 +1274,12 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
             .map((e) => '${e.key} ${e.value}')
             .join(' · ')
         : '蛋${_fmtMacro(item.protein100 * ratio)} 碳${_fmtMacro(item.carbs100 * ratio)} 脂${_fmtMacro(item.fat100 * ratio)}';
-    final dupHint = isDuplicateCustom
-        ? (item.brand?.trim().isNotEmpty == true
-            ? '${item.brand!.trim()} · '
-            : '${item.kcal100.round()}千卡/100${item.baseUnit} · ')
-        : '';
-    final detailText = '$dupHint$baseDetail';
+    final timingHint =
+        (isSup && (item.timingTag?.trim().isNotEmpty ?? false))
+            ? '${item.timingTag!.trim()} · '
+            : '';
+    final detailText = '$timingHint$baseDetail';
+    final absPhotoPath = _absPhotoPathOf(item.id);
 
     return Padding(
       key: ValueKey(item.id),
@@ -959,169 +1290,73 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
         child: InkWell(
           borderRadius: BorderRadius.circular(15),
           onTap: () => _openLogFoodSheet(item),
-          onLongPress:
-              item.isUserCustom ? () => _confirmDeleteCustom(item) : null,
+          onLongPress: () => _openItemLongPressSheet(item),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
+            padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
             child: Row(
               children: [
+                // 左侧 44×44 实拍封面 / 分类占位块（无图点此直接拍照/相册补图，有图点此看大图）
+                Semantics(
+                  identifier: 'food-library-item-photo',
+                  button: true,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => _handleCoverTap(item),
+                    child: FoodCoverAvatar.forItem(
+                      item,
+                      absPhotoPath: absPhotoPath,
+                      size: 44,
+                      borderRadius: 10,
+                      photoRevision: _photoRevision,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // 第一行：食物名 + 来源标签 + 同名标记 + 吃过次数角标
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              item.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: text.bodyMedium?.copyWith(
-                                color: palette.textStrong,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 5,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: badgeBg,
-                              borderRadius: BorderRadius.circular(5),
-                            ),
-                            child: Text(
-                              item.isUserCustom
-                                  ? (item.isSupplement ? '自建补剂' : '自建')
-                                  : item.sourceBadgeLabel,
-                              style: text.labelSmall?.copyWith(
-                                color: badgeFg,
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          if (isDuplicateCustom) ...[
-                            const SizedBox(width: 4),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: palette.fatColor.withValues(alpha: 0.16),
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              child: Text(
-                                '同名',
-                                style: text.labelSmall?.copyWith(
-                                  color: palette.fatColor,
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                          ],
-                          if (linkedSupply != null) ...[
-                            const SizedBox(width: 4),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: linkedSupply.isLowStock
-                                    ? palette.fatColor.withValues(alpha: 0.16)
-                                    : scheme.primary.withValues(alpha: 0.10),
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              child: Text(
-                                '余${SupplyItem.formatQty(linkedSupply.remainingQuantity)}${linkedSupply.unit}',
-                                style: text.labelSmall?.copyWith(
-                                  color: linkedSupply.isLowStock
-                                      ? palette.fatColor
-                                      : scheme.primary,
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                          ],
-                          if (useCount >= 2) ...[
-                            const SizedBox(width: 4),
-                            Text(
-                              '×$useCount',
-                              style: text.labelSmall?.copyWith(
-                                color: palette.textMuted,
-                                fontSize: 10,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ],
+                      // 第一行：完整食物名称独占整行，绝不被徽章/按钮挤占省略
+                      Text(
+                        item.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.bodyMedium?.copyWith(
+                          color: palette.textStrong,
+                          fontWeight: FontWeight.w700,
+                          height: 1.25,
+                        ),
                       ),
                       const SizedBox(height: 3),
-                      // 第二行：同份量热量 + 同份量宏量/微量摘要（单位对齐，不再截断）
-                      Row(
-                        children: [
-                          Text(
-                            '$quickKcal千卡/${portion.label}',
-                            style: text.labelSmall?.copyWith(
-                              color: scheme.primary,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 11,
+                      // 第二行：一行简洁热量/份量 + 核心营养摘要
+                      Text.rich(
+                        TextSpan(
+                          children: [
+                            TextSpan(
+                              text: '$quickKcal千卡/${portion.label}',
+                              style: text.labelSmall?.copyWith(
+                                color: scheme.primary,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 11,
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              detailText,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            TextSpan(
+                              text: ' · $detailText',
                               style: text.bodySmall?.copyWith(
                                 color: palette.textMuted,
                                 fontSize: 11,
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(width: 4),
-                if (item.isUserCustom)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: () => _openAddOrEditFood(editing: item),
-                    child: Padding(
-                      padding: const EdgeInsets.all(5),
-                      child: Icon(
-                        Icons.edit_outlined,
-                        size: 16,
-                        color: palette.textMuted,
-                      ),
-                    ),
-                  ),
-                InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () => _toggleFav(item),
-                  child: Padding(
-                    padding: const EdgeInsets.all(5),
-                    child: Icon(
-                      isFav ? Icons.star_rounded : Icons.star_outline_rounded,
-                      size: 17,
-                      color: isFav
-                          ? palette.fatColor
-                          : palette.textMuted.withValues(alpha: 0.55),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 2),
-                // 一键按上次/默认份量秒记按钮
+                const SizedBox(width: 8),
+                // 右侧仅保留单个一键秒记「+」按钮
                 Tooltip(
                   message: '一键记入${_mealLabel(_selectedMealType)}（${portion.label}）',
                   child: Material(
@@ -1152,142 +1387,445 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     );
   }
 
-  /// 「常用」首屏：顶部紧凑横滑收藏速记条 + 去重后的最近用过 & 其余高频常吃。
+  /// 「常用」首屏左侧轻量分段胶囊：「食物」 | 「补剂 N」
+  Widget _buildCommonKindSegmentedPill(
+    int supplementCount,
+    AppPalette palette,
+    ColorScheme scheme,
+    TextTheme text,
+    _GlassTokens glass,
+  ) {
+    final supLabel = supplementCount > 0 ? '补剂 $supplementCount' : '补剂';
+
+    Widget segment({
+      required String id,
+      required String label,
+      required bool selected,
+      required VoidCallback onTap,
+    }) {
+      return Semantics(
+        identifier: id,
+        button: true,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(99),
+            onTap: onTap,
+            child: Ink(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
+              decoration: BoxDecoration(
+                color: selected ? scheme.primary : Colors.transparent,
+                borderRadius: BorderRadius.circular(99),
+              ),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: text.labelSmall?.copyWith(
+                  color: selected ? scheme.onPrimary : palette.textStrong,
+                  fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                  fontSize: 11.5,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2.5),
+      decoration: BoxDecoration(
+        color: glass.pillFill,
+        borderRadius: BorderRadius.circular(99),
+        border: Border.all(color: glass.pillBorder, width: 0.85),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          segment(
+            id: 'food-library-common-tab-food',
+            label: '食物',
+            selected: !_commonShowSupplements,
+            onTap: () {
+              if (!_commonShowSupplements) return;
+              HapticFeedback.selectionClick();
+              setState(() => _commonShowSupplements = false);
+            },
+          ),
+          segment(
+            id: 'food-library-common-tab-supplement',
+            label: supLabel,
+            selected: _commonShowSupplements,
+            onTap: () {
+              if (_commonShowSupplements) return;
+              HapticFeedback.selectionClick();
+              setState(() => _commonShowSupplements = true);
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMealScopeTogglePill(
+    AppPalette palette,
+    ColorScheme scheme,
+    TextTheme text,
+    _GlassTokens glass,
+  ) {
+    final mealName = _mealLabel(_selectedMealType);
+    return Semantics(
+      identifier: 'food-library-meal-scope-toggle',
+      button: true,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(99),
+          onTap: () {
+            HapticFeedback.selectionClick();
+            setState(() => _onlyCurrentMealSlot = !_onlyCurrentMealSlot);
+          },
+          child: Ink(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: _onlyCurrentMealSlot
+                  ? scheme.primary.withValues(alpha: glass.isDark ? 0.24 : 0.14)
+                  : glass.pillFill,
+              borderRadius: BorderRadius.circular(99),
+              border: Border.all(
+                color: _onlyCurrentMealSlot
+                    ? scheme.primary.withValues(alpha: 0.45)
+                    : glass.pillBorder,
+                width: 0.85,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  _onlyCurrentMealSlot
+                      ? Icons.schedule_rounded
+                      : Icons.apps_rounded,
+                  size: 13,
+                  color: _onlyCurrentMealSlot
+                      ? scheme.primary
+                      : palette.textMuted,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  _onlyCurrentMealSlot ? '仅看$mealName' : '全部时段',
+                  style: text.labelSmall?.copyWith(
+                    color: _onlyCurrentMealSlot
+                        ? scheme.primary
+                        : palette.textStrong,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFavoriteStrip(
+    List<FoodLibraryItem> orderedFavorites,
+    AppPalette palette,
+    ColorScheme scheme,
+    TextTheme text,
+    _GlassTokens glass,
+  ) {
+    return SizedBox(
+      height: 38,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: orderedFavorites.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final item = orderedFavorites[index];
+          final portion = _quickPortionOf(item);
+          final justLogged = _justLoggedIds.contains(item.id);
+          final absPhotoPath = _absPhotoPathOf(item.id);
+          return Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => _openLogFoodSheet(item),
+              onLongPress: () => _openItemLongPressSheet(item),
+              child: Ink(
+                decoration: BoxDecoration(
+                  color: glass.glassFill,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: glass.glassBorder,
+                    width: Dimens.hairline,
+                  ),
+                ),
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    absPhotoPath != null ? 6 : 10,
+                    0,
+                    4,
+                    0,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (absPhotoPath != null) ...[
+                        FoodCoverAvatar.forItem(
+                          item,
+                          absPhotoPath: absPhotoPath,
+                          size: 22,
+                          circular: true,
+                          photoRevision: _photoRevision,
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 120),
+                        child: Text(
+                          item.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.labelMedium?.copyWith(
+                            color: palette.textStrong,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        portion.label,
+                        style: text.labelSmall?.copyWith(
+                          color: palette.textMuted,
+                          fontSize: 10.5,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(99),
+                        onTap: () => _quickLogItem(item),
+                        child: Padding(
+                          padding: const EdgeInsets.all(5),
+                          child: Icon(
+                            justLogged
+                                ? Icons.check_circle_rounded
+                                : Icons.add_circle_rounded,
+                            size: 18,
+                            color: justLogged
+                                ? Colors.green.shade600
+                                : scheme.primary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  /// 「常用」首屏：
+  /// - 顶部控制行：左侧 `食物 | 补剂 N` 轻量分段胶囊 + 右侧 `仅看当前餐次 / 全部时段` 切换胶囊
+  /// - 默认选中「食物」，彻底隔离食物与补剂（含收藏速记与不足 3 条时的兜底补齐均不跨界混杂）
   Widget _buildCommonLayerBody(
     AppPalette palette,
     ColorScheme scheme,
     TextTheme text,
     _GlassTokens glass,
   ) {
+    final mealItems = _mealSlotItems[_selectedMealType] ?? const [];
     final hasAnyCommon = _recentItems.isNotEmpty ||
         _frequentItems.isNotEmpty ||
-        _favoriteItems.isNotEmpty;
+        _favoriteItems.isNotEmpty ||
+        mealItems.isNotEmpty;
+
+    final slice = CommonLayerFilter.resolve(
+      selectedMealType: _selectedMealType,
+      onlyCurrentMealSlot: _onlyCurrentMealSlot,
+      showSupplements: _commonShowSupplements,
+      mealItems: mealItems,
+      recentItems: _recentItems,
+      frequentItems: _frequentItems,
+      favoriteItems: _favoriteItems,
+      manualMealSlots: _manualMealSlots,
+      useCounts: _useCounts,
+    );
+
+    final mealLabel = _mealLabel(_selectedMealType);
+    final kindLabel = _commonShowSupplements ? '补剂' : '食物';
+    final topControlRow = Padding(
+      padding: const EdgeInsets.fromLTRB(0, 6, 0, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: _buildCommonKindSegmentedPill(
+                slice.supplementCount,
+                palette,
+                scheme,
+                text,
+                glass,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          _buildMealScopeTogglePill(palette, scheme, text, glass),
+        ],
+      ),
+    );
+
     if (!hasAnyCommon) {
+      final fallbackPool = _items
+          .where(
+            (i) => _commonShowSupplements
+                ? CommonLayerFilter.isSupplementItem(i)
+                : !CommonLayerFilter.isSupplementItem(i),
+          )
+          .toList(growable: false);
       return ListView(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
         children: [
+          topControlRow,
           _buildSectionTitle(
-            '常用食物推荐',
-            '记过几餐后这里会自动出现你的最近与高频食物',
+            '$mealLabel推荐$kindLabel',
+            '记过几餐后这里会自动记住你每个时段的常吃$kindLabel',
             palette,
             scheme,
             text,
             glass,
           ),
-          for (final item in _items) _buildFoodCard(item, palette, scheme, text),
+          if (fallbackPool.isEmpty)
+            _buildCommonKindEmptyCard(palette, scheme, text)
+          else
+            for (final item in fallbackPool)
+              _buildFoodCard(item, palette, scheme, text),
         ],
       );
     }
 
-    final favIdSet = {for (final f in _favoriteItems) f.id};
-    final dedupRecent =
-        _recentItems.where((i) => !favIdSet.contains(i.id)).toList();
-    final dedupFrequent =
-        _frequentItems.where((i) => !favIdSet.contains(i.id)).toList();
+    if (slice.isEmpty) {
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+        children: [
+          topControlRow,
+          _buildCommonKindEmptyCard(palette, scheme, text),
+        ],
+      );
+    }
+
+    if (!_onlyCurrentMealSlot) {
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+        children: [
+          topControlRow,
+          if (slice.orderedFavorites.isNotEmpty) ...[
+            _buildSectionTitle(
+              '⭐ 收藏$kindLabel',
+              '点名调量 · 点+秒记',
+              palette,
+              scheme,
+              text,
+              glass,
+            ),
+            _buildFavoriteStrip(
+              slice.orderedFavorites,
+              palette,
+              scheme,
+              text,
+              glass,
+            ),
+            const SizedBox(height: 2),
+          ],
+          if (slice.remainingRecentItems.isNotEmpty) ...[
+            _buildSectionTitle(
+              '最近用过',
+              '点右侧 + 秒记入$mealLabel',
+              palette,
+              scheme,
+              text,
+              glass,
+            ),
+            for (final item in slice.remainingRecentItems)
+              _buildFoodCard(item, palette, scheme, text),
+          ],
+          if (slice.remainingFrequentItems.isNotEmpty) ...[
+            _buildSectionTitle(
+              '其余高频常吃',
+              '近 30 天反复吃过',
+              palette,
+              scheme,
+              text,
+              glass,
+            ),
+            for (final item in slice.remainingFrequentItems)
+              _buildFoodCard(item, palette, scheme, text),
+          ],
+        ],
+      );
+    }
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
       children: [
-        if (_favoriteItems.isNotEmpty) ...[
+        topControlRow,
+        if (slice.primaryMealItems.isNotEmpty) ...[
+          for (final item in slice.primaryMealItems)
+            _buildFoodCard(item, palette, scheme, text),
+        ],
+        if (slice.fallbackRecentItems.isNotEmpty) ...[
           _buildSectionTitle(
-            '⭐ 收藏速记',
-            '点名调量 · 点+秒记',
+            slice.primaryMealItems.isEmpty
+                ? '最近用过的$kindLabel'
+                : '其余最近用过',
+            '长按或点开可设为$mealLabel常吃',
             palette,
             scheme,
             text,
             glass,
           ),
-          SizedBox(
-            height: 38,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: _favoriteItems.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 8),
-              itemBuilder: (context, index) {
-                final item = _favoriteItems[index];
-                final portion = _quickPortionOf(item);
-                final justLogged = _justLoggedIds.contains(item.id);
-                return Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () => _openLogFoodSheet(item),
-                    onLongPress: () => _toggleFav(item),
-                    child: Ink(
-                      decoration: BoxDecoration(
-                        color: glass.glassFill,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: glass.glassBorder,
-                          width: Dimens.hairline,
-                        ),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 0, 4, 0),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 120),
-                              child: Text(
-                                item.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: text.labelMedium?.copyWith(
-                                  color: palette.textStrong,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              portion.label,
-                              style: text.labelSmall?.copyWith(
-                                color: palette.textMuted,
-                                fontSize: 10.5,
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            InkWell(
-                              borderRadius: BorderRadius.circular(99),
-                              onTap: () => _quickLogItem(item),
-                              child: Padding(
-                                padding: const EdgeInsets.all(5),
-                                child: Icon(
-                                  justLogged
-                                      ? Icons.check_circle_rounded
-                                      : Icons.add_circle_rounded,
-                                  size: 18,
-                                  color: justLogged
-                                      ? Colors.green.shade600
-                                      : scheme.primary,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
+          for (final item in slice.fallbackRecentItems)
+            _buildFoodCard(item, palette, scheme, text),
+        ],
+        if (slice.orderedFavorites.isNotEmpty) ...[
+          _buildSectionTitle(
+            '⭐ 收藏$kindLabel',
+            '已优先排列$mealLabel常用',
+            palette,
+            scheme,
+            text,
+            glass,
+          ),
+          _buildFavoriteStrip(
+            slice.orderedFavorites,
+            palette,
+            scheme,
+            text,
+            glass,
           ),
           const SizedBox(height: 2),
         ],
-        if (dedupRecent.isNotEmpty) ...[
+        if (slice.remainingRecentItems.isNotEmpty) ...[
           _buildSectionTitle(
-            '最近用过',
-            '点右侧 + 秒记入${_mealLabel(_selectedMealType)}',
+            '其他时段最近用过',
+            '跨餐次快捷补记',
             palette,
             scheme,
             text,
             glass,
           ),
-          for (final item in dedupRecent)
+          for (final item in slice.remainingRecentItems)
             _buildFoodCard(item, palette, scheme, text),
         ],
-        if (dedupFrequent.isNotEmpty) ...[
+        if (slice.remainingFrequentItems.isNotEmpty) ...[
           _buildSectionTitle(
             '其余高频常吃',
             '近 30 天反复吃过',
@@ -1296,10 +1834,68 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
             text,
             glass,
           ),
-          for (final item in dedupFrequent)
+          for (final item in slice.remainingFrequentItems)
             _buildFoodCard(item, palette, scheme, text),
         ],
       ],
+    );
+  }
+
+  Widget _buildCommonKindEmptyCard(
+    AppPalette palette,
+    ColorScheme scheme,
+    TextTheme text,
+  ) {
+    final isSup = _commonShowSupplements;
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: AppCard(
+        borderRadius: 16,
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 22),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              isSup ? Icons.medication_outlined : Icons.restaurant_outlined,
+              size: 32,
+              color: palette.textMuted.withValues(alpha: 0.7),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              isSup ? '当前暂无常用补剂记录' : '当前暂无常用食物记录',
+              style: text.titleSmall?.copyWith(
+                color: palette.textStrong,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              isSup
+                  ? '可前往「补给品」分类挑选，或直接新增自建补剂'
+                  : '可搜索添加食物，记过几餐后会自动按时段整理',
+              textAlign: TextAlign.center,
+              style: text.bodySmall?.copyWith(color: palette.textMuted),
+            ),
+            const SizedBox(height: 12),
+            FilledButton.tonalIcon(
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                if (isSup) {
+                  setState(() => _filterKey = 'supplement');
+                  _reload(refreshHistory: false);
+                } else {
+                  _searchFocus.requestFocus();
+                }
+              },
+              icon: Icon(
+                isSup ? Icons.medication_outlined : Icons.search_rounded,
+                size: 16,
+              ),
+              label: Text(isSup ? '浏览补给品库' : '搜索食物'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1313,8 +1909,8 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
     final filtered = _items.where((item) {
       return switch (_customSubFilter) {
         _CustomSubFilter.all => true,
-        _CustomSubFilter.food => !item.isSupplement,
-        _CustomSubFilter.supplement => item.isSupplement,
+        _CustomSubFilter.food => !CommonLayerFilter.isSupplementItem(item),
+        _CustomSubFilter.supplement => CommonLayerFilter.isSupplementItem(item),
       };
     }).toList();
 
@@ -1721,35 +2317,29 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
             padding: const EdgeInsets.only(bottom: 6),
             child: AppCard(
               borderRadius: 15,
-              padding: const EdgeInsets.fromLTRB(12, 11, 10, 11),
+              padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
               child: Row(
                 children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: barColor,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            bar(titleWidths[i], 14, radius: 6),
-                            const SizedBox(width: 6),
-                            bar(34, 14, radius: 5, color: accentTint),
-                          ],
-                        ),
+                        bar(titleWidths[i], 14, radius: 6),
                         const SizedBox(height: 6),
                         bar(subWidths[i], 11, radius: 5),
                       ],
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Container(
-                    width: 18,
-                    height: 18,
-                    decoration: BoxDecoration(
-                      color: barColor,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
                   Container(
                     width: 32,
                     height: 32,
@@ -1908,30 +2498,35 @@ class _FoodLibraryPageState extends State<FoodLibraryPage> {
                         padding: EdgeInsets.only(
                           right: t != IntakeTypeEntity.values.last ? 4 : 0,
                         ),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(10),
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            setState(() => _selectedMealType = t);
-                          },
-                          child: Container(
-                            height: 28,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: _selectedMealType == t
-                                  ? scheme.primary
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              _mealLabel(t),
-                              style: text.labelSmall?.copyWith(
+                        child: Semantics(
+                          identifier:
+                              'food-library-meal-${FoodMealSlotStore.encodeSlot(t)}',
+                          button: true,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _selectedMealType = t);
+                            },
+                            child: Container(
+                              height: 28,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
                                 color: _selectedMealType == t
-                                    ? scheme.onPrimary
-                                    : palette.textStrong,
-                                fontWeight: _selectedMealType == t
-                                    ? FontWeight.w800
-                                    : FontWeight.w600,
+                                    ? scheme.primary
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                _mealLabel(t),
+                                style: text.labelSmall?.copyWith(
+                                  color: _selectedMealType == t
+                                      ? scheme.onPrimary
+                                      : palette.textStrong,
+                                  fontWeight: _selectedMealType == t
+                                      ? FontWeight.w800
+                                      : FontWeight.w600,
+                                ),
                               ),
                             ),
                           ),
@@ -2031,12 +2626,24 @@ class _LogLibraryFoodSheet extends StatefulWidget {
   final DateTime day;
   final IntakeTypeEntity initialMealType;
   final bool avoidNameFallback;
+  final String? docsDirPath;
+  final String? initialPhotoRelPath;
+  final Set<IntakeTypeEntity> initialMealSlots;
+  final bool initialIsFavorite;
+  final int photoRevision;
+  final VoidCallback? onMetaChanged;
 
   const _LogLibraryFoodSheet({
     required this.item,
     required this.day,
     required this.initialMealType,
     this.avoidNameFallback = false,
+    this.docsDirPath,
+    this.initialPhotoRelPath,
+    this.initialMealSlots = const {},
+    this.initialIsFavorite = false,
+    this.photoRevision = 0,
+    this.onMetaChanged,
   });
 
   @override
@@ -2050,6 +2657,11 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
   late IntakeTypeEntity _mealType;
   late double _grams;
   late final TextEditingController _ctrl;
+  late String? _docsDirPath;
+  late String? _photoRelPath;
+  late Set<IntakeTypeEntity> _mealSlots;
+  late bool _isFavorite;
+  late int _photoRevision;
   bool _saving = false;
   bool _userEdited = false;
   String? _lastPortionHint;
@@ -2085,7 +2697,97 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
     _mealType = widget.initialMealType;
     _grams = widget.item.servingGrams ?? 100.0;
     _ctrl = TextEditingController(text: _fmtNum(_grams));
+    _docsDirPath = widget.docsDirPath;
+    _photoRelPath = widget.initialPhotoRelPath;
+    _mealSlots = Set<IntakeTypeEntity>.from(widget.initialMealSlots);
+    _isFavorite = widget.initialIsFavorite;
+    _photoRevision = widget.photoRevision;
     _restoreLastPortion();
+  }
+
+  Future<void> _toggleSheetFavorite() async {
+    HapticFeedback.selectionClick();
+    final next = await CnFoodDataSource.instance.toggleFavorite(widget.item.id);
+    if (!mounted) return;
+    setState(() => _isFavorite = next);
+    widget.onMetaChanged?.call();
+  }
+
+  String? get _absPhotoPath =>
+      FoodPhotoStore.resolveAbsolutePath(_docsDirPath, _photoRelPath);
+
+  Future<void> _pickOrReplacePhoto() async {
+    final action = await FoodPhotoActions.showPickSheet(
+      context,
+      title: widget.item.name,
+      hasPhoto: _photoRelPath != null,
+    );
+    if (action == null || !mounted) return;
+    if (action == FoodPhotoSheetAction.remove) {
+      await _removePhoto();
+      return;
+    }
+    final source = action == FoodPhotoSheetAction.camera
+        ? ImageSource.camera
+        : ImageSource.gallery;
+    final picked = await FoodPhotoActions.pickImage(source);
+    if (picked == null || !mounted) return;
+    final savedRel = await FoodPhotoStore.instance.saveFromFile(
+      foodId: widget.item.id,
+      sourcePath: picked.path,
+      deleteSource: true,
+    );
+    if (!mounted || savedRel == null) return;
+    final docsDir = _docsDirPath ?? await FoodPhotoStore.instance.getDocsDirPath();
+    if (!mounted) return;
+    FoodPhotoActions.evictImageCache();
+    setState(() {
+      _docsDirPath = docsDir;
+      _photoRelPath = savedRel;
+      _photoRevision++;
+    });
+    widget.onMetaChanged?.call();
+  }
+
+  Future<void> _removePhoto() async {
+    await FoodPhotoStore.instance.remove(widget.item.id);
+    if (!mounted) return;
+    FoodPhotoActions.evictImageCache();
+    setState(() {
+      _photoRelPath = null;
+      _photoRevision++;
+    });
+    widget.onMetaChanged?.call();
+  }
+
+  Future<void> _handleSheetCoverTap() async {
+    final absPath = _absPhotoPath;
+    if (absPath != null && await File(absPath).exists()) {
+      if (!mounted) return;
+      await FoodPhotoActions.showPreviewDialog(
+        context,
+        title: widget.item.name,
+        absPhotoPath: absPath,
+        onReplace: () => unawaited(_pickOrReplacePhoto()),
+        onRemove: () => unawaited(_removePhoto()),
+      );
+      return;
+    }
+    if (!mounted) return;
+    await _pickOrReplacePhoto();
+  }
+
+  Future<void> _toggleMealSlot(IntakeTypeEntity slot, bool selected) async {
+    HapticFeedback.selectionClick();
+    setState(() {
+      if (selected) {
+        _mealSlots.add(slot);
+      } else {
+        _mealSlots.remove(slot);
+      }
+    });
+    await FoodMealSlotStore.instance.setSlots(widget.item.id, _mealSlots);
+    widget.onMetaChanged?.call();
   }
 
   Future<void> _restoreLastPortion() async {
@@ -2135,7 +2837,7 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
     reloadDiaryAndTrends();
 
     if (!mounted) return;
-    Navigator.of(context).pop(true);
+    Navigator.of(context).pop(_LogSheetResult.logged);
   }
 
   @override
@@ -2172,11 +2874,33 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
           children: [
             Row(
               children: [
+                Semantics(
+                  identifier: 'food-library-sheet-photo',
+                  button: true,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: _handleSheetCoverTap,
+                    child: FoodCoverAvatar.forItem(
+                      widget.item,
+                      absPhotoPath: _absPhotoPath,
+                      size: 52,
+                      borderRadius: 12,
+                      showEmptyCameraBadge: true,
+                      photoRevision: _photoRevision,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(widget.item.name, style: text.titleMedium),
+                      Text(
+                        widget.item.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.titleMedium,
+                      ),
                       const SizedBox(height: 2),
                       Text(
                         isSmallSupplement
@@ -2207,6 +2931,41 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                         ),
                       ],
                     ],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                if (widget.item.isUserCustom)
+                  Semantics(
+                    identifier: 'food-library-sheet-edit',
+                    child: IconButton(
+                      tooltip: '编辑食物',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () {
+                        HapticFeedback.lightImpact();
+                        Navigator.of(context).pop(_LogSheetResult.edit);
+                      },
+                      icon: Icon(
+                        Icons.edit_outlined,
+                        size: 20,
+                        color: palette.textMuted,
+                      ),
+                    ),
+                  ),
+                Semantics(
+                  identifier: 'food-library-sheet-favorite',
+                  child: IconButton(
+                    tooltip: _isFavorite ? '取消收藏' : '加入收藏',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _toggleSheetFavorite,
+                    icon: Icon(
+                      _isFavorite
+                          ? Icons.star_rounded
+                          : Icons.star_outline_rounded,
+                      size: 22,
+                      color: _isFavorite
+                          ? palette.fatColor
+                          : palette.textMuted,
+                    ),
                   ),
                 ),
               ],
@@ -2259,6 +3018,45 @@ class _LogLibraryFoodSheetState extends State<_LogLibraryFoodSheet> {
                   ),
                 );
               }).toList(),
+            ),
+            const SizedBox(height: 10),
+            // 常吃时段快捷多选（支持自建与内置标准食物/补剂）
+            Row(
+              children: [
+                Text(
+                  '常吃时段',
+                  style: text.labelSmall?.copyWith(
+                    color: palette.textMuted,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: IntakeTypeEntity.values.map((slot) {
+                      final selected = _mealSlots.contains(slot);
+                      return Semantics(
+                        identifier:
+                            'food-library-sheet-slot-${FoodMealSlotStore.encodeSlot(slot)}',
+                        child: FilterChip(
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          label: Text(
+                            _mealLabel(slot),
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          selected: selected,
+                          onSelected: (v) => _toggleMealSlot(slot, v),
+                          selectedColor: scheme.primary.withValues(alpha: 0.20),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 12),
 

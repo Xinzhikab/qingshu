@@ -9,25 +9,31 @@ class LastPortionRecord {
   final double amount;
   final String unit;
   final int updatedAtMs;
+  final bool isBaseAmount;
 
   const LastPortionRecord({
     required this.amount,
     required this.unit,
     required this.updatedAtMs,
+    this.isBaseAmount = false,
   });
 
-  String get formattedAmount => amount == amount.roundToDouble()
-      ? amount.round().toString()
-      : amount.toStringAsFixed(1);
+  String get formattedAmount {
+    if (amount == amount.roundToDouble()) return amount.round().toString();
+    final two = amount.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+    return two != '0' ? two : amount.toString();
+  }
 
   Map<String, dynamic> toMap() => {
-        'amount': amount,
-        'unit': unit,
-        'updatedAtMs': updatedAtMs,
-      };
+    'amount': amount,
+    'rawInput': !isBaseAmount,
+    'unit': unit,
+    'updatedAtMs': updatedAtMs,
+  };
 
   factory LastPortionRecord.fromMap(Map<String, dynamic> map) =>
       LastPortionRecord(
+        isBaseAmount: map['rawInput'] != true,
         amount: (map['amount'] as num?)?.toDouble() ?? 100.0,
         unit: (map['unit'] as String?) ?? 'g',
         updatedAtMs: (map['updatedAtMs'] as num?)?.toInt() ?? 0,
@@ -63,7 +69,9 @@ class LastPortionStore {
     required String unit,
     String? fallbackNameKey,
   }) async {
-    if (key.isEmpty || amount <= 0 || unit.trim().isEmpty) return;
+    if (key.isEmpty || !amount.isFinite || amount <= 0 || unit.trim().isEmpty) {
+      return;
+    }
     try {
       final box = await _openBox();
       final payload = jsonEncode(

@@ -14,6 +14,8 @@ import 'package:opennutritracker/core/utils/energy_display.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/user_image_storage.dart';
 import 'package:opennutritracker/features/diary/presentation/widgets/diary_sort_type.dart';
+import 'package:opennutritracker/features/food_library/data/food_visual_lookup.dart';
+import 'package:opennutritracker/features/food_library/presentation/widgets/food_cover_avatar.dart';
 import 'package:opennutritracker/generated/l10n.dart';
 
 /// A logged intake, rendered as a full-width row: a rounded thumbnail, the meal
@@ -76,7 +78,7 @@ class IntakeCard extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
             child: Row(
               children: [
-                _Thumbnail(intake: intake, palette: palette, size: 40),
+                _Thumbnail(intake: intake, size: 40, borderRadius: 10),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -162,7 +164,11 @@ class IntakeCard extends StatelessWidget {
             padding: const EdgeInsets.all(Dimens.spacing12),
             child: Row(
               children: [
-                _Thumbnail(intake: intake, palette: palette),
+                _Thumbnail(
+                  intake: intake,
+                  size: IntakeCard.thumbSize,
+                  borderRadius: Dimens.radiusS,
+                ),
                 const SizedBox(width: Dimens.spacing12),
                 Expanded(
                   child: Column(
@@ -259,69 +265,125 @@ class IntakeCard extends StatelessWidget {
   }
 }
 
-/// The leading thumbnail: a user photo, the remote OFF/FDC image, or a soft
-/// fallback chip with a food icon — clipped to a rounded square.
+/// 左侧固定尺寸缩略图（与食物库实拍图及彩色分类图标保持实时同步）：
+/// 仅本组件监听 `FoodVisualLookup` 版本号，避免整行重建；零新增 `BackdropFilter` 与 `FutureBuilder`。
 class _Thumbnail extends StatelessWidget {
+  static final Listenable _visualListenable = Listenable.merge([
+    FoodVisualLookup.visualVersion,
+    FoodVisualLookup.photoRevision,
+  ]);
+
   final IntakeEntity intake;
-  final AppPalette palette;
   final double size;
+  final double borderRadius;
 
   const _Thumbnail({
     required this.intake,
-    required this.palette,
     this.size = IntakeCard.thumbSize,
+    this.borderRadius = Dimens.radiusS,
   });
 
   @override
   Widget build(BuildContext context) {
-    Widget content;
-    if (intake.meal.localImagePath != null) {
-      content = _LocalMealImage(relativePath: intake.meal.localImagePath!);
-    } else if (intake.meal.mainImageUrl != null) {
-      content = CachedNetworkImage(
-        cacheManager: locator<CacheManager>(),
-        imageUrl: intake.meal.mainImageUrl ?? "",
-        fit: BoxFit.cover,
-        errorWidget: (context, url, error) => _fallback(),
-        placeholder: (context, url) => _fallback(),
-      );
-    } else {
-      content = _fallback();
-    }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(size <= 42 ? 11 : Dimens.radiusS),
-      child: SizedBox(
-        width: size,
-        height: size,
-        child: content,
-      ),
+    return ListenableBuilder(
+      listenable: _visualListenable,
+      builder: (context, _) {
+        final resolved = FoodVisualLookup.resolveForIntakeSync(
+          code: intake.meal.code,
+          name: intake.meal.name,
+        );
+        final category = resolved.meta?.category ?? '';
+        final isSupplement = resolved.meta?.isSupplement ?? false;
+        final absPhotoPath = resolved.absPhotoPath;
+
+        if (absPhotoPath != null && absPhotoPath.isNotEmpty) {
+          return FoodCoverAvatar(
+            category: category,
+            isSupplement: isSupplement,
+            absPhotoPath: absPhotoPath,
+            size: size,
+            borderRadius: borderRadius,
+            photoRevision: FoodVisualLookup.photoRevision.value,
+          );
+        }
+
+        Widget buildCategoryFallback() => FoodCoverAvatar(
+              category: category,
+              isSupplement: isSupplement,
+              absPhotoPath: null,
+              size: size,
+              borderRadius: borderRadius,
+            );
+
+        final localImagePath = intake.meal.localImagePath;
+        if (localImagePath != null && localImagePath.isNotEmpty) {
+          return _LocalMealImage(
+            relativePath: localImagePath,
+            size: size,
+            borderRadius: borderRadius,
+            fallback: buildCategoryFallback(),
+          );
+        }
+
+        final mainImageUrl = intake.meal.mainImageUrl;
+        if (mainImageUrl != null && mainImageUrl.isNotEmpty) {
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(borderRadius),
+            child: SizedBox(
+              width: size,
+              height: size,
+              child: CachedNetworkImage(
+                cacheManager: locator<CacheManager>(),
+                imageUrl: mainImageUrl,
+                fit: BoxFit.cover,
+                errorWidget: (context, url, error) => buildCategoryFallback(),
+                placeholder: (context, url) => buildCategoryFallback(),
+              ),
+            ),
+          );
+        }
+
+        return buildCategoryFallback();
+      },
     );
   }
-
-  Widget _fallback() => Container(
-        color: palette.surfaceMuted,
-        child: Icon(
-          Icons.restaurant_rounded,
-          color: palette.textMuted,
-          size: size <= 42 ? 19 : 24,
-        ),
-      );
 }
 
 class _LocalMealImage extends StatelessWidget {
   final String relativePath;
+  final double size;
+  final double borderRadius;
+  final Widget fallback;
 
-  const _LocalMealImage({required this.relativePath});
+  const _LocalMealImage({
+    required this.relativePath,
+    required this.size,
+    required this.borderRadius,
+    required this.fallback,
+  });
 
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<String>(
       future: UserImageStorage.absolutePath(relativePath),
       builder: (context, snapshot) {
-        if (!snapshot.hasData) return const SizedBox.shrink();
+        if (!snapshot.hasData) return fallback;
         final file = File(snapshot.data!);
-        if (!file.existsSync()) return const SizedBox.shrink();
-        return Image.file(file, fit: BoxFit.cover);
+        if (!file.existsSync()) return fallback;
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(borderRadius),
+          child: SizedBox(
+            width: size,
+            height: size,
+            child: Image.file(
+              file,
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => fallback,
+            ),
+          ),
+        );
       },
     );
   }

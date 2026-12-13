@@ -1,6 +1,61 @@
-// Pure helpers behind the Trends cards — kept Flutter-free so they can be
-// unit-tested directly. The presentation layer decides what's "on track"
-// (it needs theme colours) and hands the resulting date set in here.
+import 'package:opennutritracker/core/utils/calc/calendar_day_calc.dart';
+import 'package:opennutritracker/core/utils/calc/day_boundary_calc.dart';
+
+/// Tracked-day dates are already day labels. Never apply the offset twice.
+bool hasLoggedMeal(DateTime day, Set<String> keys) =>
+    keys.contains(DayBoundaryCalc.dayKeyOf(day, 0));
+
+DateTime shiftDay(DateTime d, int offset) =>
+    DateTime(d.year, d.month, d.day + offset);
+
+bool inTrendWindow(DateTime date, DateTime today, int days) {
+  final age = CalendarDayCalc.daysBetween(date, today);
+  return age >= 0 && age < days;
+}
+
+double? knownMean(Iterable<double?> values) {
+  var sum = 0.0;
+  var count = 0;
+  for (final value in values) {
+    if (value == null || !value.isFinite) continue;
+    sum += value;
+    count++;
+  }
+  return count == 0 ? null : sum / count;
+}
+
+const budgetToleranceKcal = 100.0;
+
+bool withinBudget(double intake, double goal) =>
+    goal.isFinite && goal > 0 && intake <= goal + budgetToleranceKcal;
+
+bool balancedKcal(double difference) =>
+    difference.abs() <= budgetToleranceKcal;
+
+/// Missing days have no row. A recorded zero still contributes to the mean.
+class BudgetStats {
+  final double? meanIntake;
+  final double? meanGoal;
+  final double? meanDifference;
+  final int eligible;
+  final int onBudget;
+
+  double? get rate => eligible == 0 ? null : onBudget / eligible;
+
+  BudgetStats._(this.meanIntake, this.meanGoal, this.meanDifference,
+      this.eligible, this.onBudget);
+
+  factory BudgetStats(Iterable<({double intake, double goal})> logged) {
+    final paired = logged.where((d) => d.goal.isFinite && d.goal > 0).toList();
+    return BudgetStats._(
+      knownMean(logged.map((d) => d.intake)),
+      knownMean(paired.map((d) => d.goal)),
+      knownMean(paired.map((d) => d.intake - d.goal)),
+      paired.length,
+      paired.where((d) => withinBudget(d.intake, d.goal)).length,
+    );
+  }
+}
 
 /// Current and longest run of on-track days within [windowStart]..[today]
 /// (both date-only, inclusive). A day not present in [onTrackDays] — whether
@@ -12,7 +67,7 @@
   DateTime windowStart,
   DateTime today,
 ) {
-  final total = today.difference(windowStart).inDays;
+  final total = CalendarDayCalc.daysBetween(windowStart, today);
   if (total < 0) return (current: 0, longest: 0);
 
   var longest = 0;
@@ -57,7 +112,7 @@
 
   final first = points.first.date;
   final xs = [
-    for (final p in points) p.date.difference(first).inDays.toDouble(),
+    for (final p in points) CalendarDayCalc.daysBetween(first, p.date).toDouble(),
   ];
   final ys = [for (final p in points) p.kg];
   final n = points.length;

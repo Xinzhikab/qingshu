@@ -1,3 +1,4 @@
+import 'package:opennutritracker/features/meal_detail/util/meal_quantity_converter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
@@ -120,7 +121,10 @@ class _MealDetailBottomSheetState extends State<MealDetailBottomSheet> {
   }
 
   void _onQuickServingSelected(QuickServingOption option) {
-    final quantityText = _formatQuantity(option.quantity);
+    _setQuantityAndUnit(_formatQuantity(option.quantity), option.unit);
+  }
+
+  void _setQuantityAndUnit(String quantityText, String unit) {
     // Detach the change listener before the programmatic write, otherwise
     // setting the controller's text fires _onQuantityChanged with the OLD
     // unit before the callback below applies option.unit — so every chip
@@ -129,15 +133,10 @@ class _MealDetailBottomSheetState extends State<MealDetailBottomSheet> {
     widget.quantityTextController.removeListener(_onQuantityChanged);
     widget.quantityTextController.text = quantityText;
     widget.quantityTextController.addListener(_onQuantityChanged);
-    widget.onQuantityOrUnitChanged(quantityText, option.unit);
+    widget.onQuantityOrUnitChanged(quantityText, unit);
   }
 
-  String _formatQuantity(double value) {
-    if (value == value.roundToDouble()) {
-      return value.toInt().toString();
-    }
-    return value.toString();
-  }
+  String _formatQuantity(double value) => formatQuantityInput(value);
 
   @override
   Widget build(BuildContext context) {
@@ -233,7 +232,25 @@ class _MealDetailBottomSheetState extends State<MealDetailBottomSheet> {
                               items: <DropdownMenuItem<String>>[
                                 // #629: a serving the app cannot scale
                                 // is a no-op dressed as a unit.
-                                if (widget.product.scalableServingQuantity !=
+                                if (widget.product.portions.any(
+                                  (p) => p.gramWeight > 0,
+                                ))
+                                  ...<DropdownMenuItem<String>>[
+                                    for (final (i, portion)
+                                        in widget.product.portions.indexed)
+                                      if (portion.gramWeight > 0)
+                                        DropdownMenuItem<String>(
+                                          value: portionUnit(i),
+                                          child: Text(
+                                            '${portion.label} (${formatQuantityInput(portion.gramWeight)} g)',
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                  ]
+                                else if (widget
+                                        .product
+                                        .scalableServingQuantity !=
                                     null)
                                   _getServingDropdownItem(context),
                                 if (widget.product.isSolid ||
@@ -247,8 +264,29 @@ class _MealDetailBottomSheetState extends State<MealDetailBottomSheet> {
                                 ..._getOtherDropdownItems(context),
                               ],
                               onChanged: (value) {
-                                widget.onQuantityOrUnitChanged(
+                                if (value == null ||
+                                    value == widget.selectedUnit) {
+                                  return;
+                                }
+                                final input = positiveQuantity(
                                   widget.quantityTextController.text,
+                                );
+                                if (input == null) {
+                                  _setQuantityAndUnit('', value);
+                                  return;
+                                }
+                                final base = convertQuantityToBaseUnit(
+                                  input,
+                                  widget.selectedUnit,
+                                  widget.product,
+                                );
+                                final next = quantityInUnit(
+                                  base,
+                                  value,
+                                  widget.product,
+                                );
+                                _setQuantityAndUnit(
+                                  _formatQuantity(next),
                                   value,
                                 );
                               },
@@ -398,7 +436,7 @@ class _MealDetailBottomSheetState extends State<MealDetailBottomSheet> {
       ',',
       '.',
     );
-    final quantity = double.tryParse(quantityText);
+    final quantity = positiveQuantity(quantityText);
 
     if (quantity == null || quantity <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -442,7 +480,7 @@ class _MealDetailBottomSheetState extends State<MealDetailBottomSheet> {
       logTray.add(
         LogTrayItem(
           meal: widget.product,
-          unit: storedUnit(state.selectedUnit),
+          unit: state.selectedUnit,
           amount: double.parse(
             state.totalQuantityConverted.replaceAll(',', '.'),
           ),

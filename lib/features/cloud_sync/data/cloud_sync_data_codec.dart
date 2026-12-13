@@ -78,12 +78,12 @@ class CloudSyncChangeItem {
   });
 
   Map<String, dynamic> toJson() => {
-        'collection': collection,
-        'recordId': recordId,
-        'payload': payloadJson,
-        'updatedAt': updatedAt,
-        'deleted': deleted,
-      };
+    'collection': collection,
+    'recordId': recordId,
+    'payload': payloadJson,
+    'updatedAt': updatedAt,
+    'deleted': deleted,
+  };
 }
 
 /// 从云端拉取到的单条远端记录。
@@ -110,8 +110,9 @@ class CloudSyncRemoteRecord {
 
   factory CloudSyncRemoteRecord.fromJson(Map<String, dynamic> map) {
     final rawPayload = map['payload'];
-    final payloadStr =
-        rawPayload is String ? rawPayload : jsonEncode(rawPayload ?? {});
+    final payloadStr = rawPayload is String
+        ? rawPayload
+        : jsonEncode(rawPayload ?? {});
     return CloudSyncRemoteRecord(
       collection: (map['collection'] ?? '').toString(),
       recordId: (map['recordId'] ?? '').toString(),
@@ -134,9 +135,9 @@ class _BaselineEntry {
   Map<String, dynamic> toJson() => {'h': hash, 't': updatedAt};
 
   factory _BaselineEntry.fromJson(Map<String, dynamic> map) => _BaselineEntry(
-        hash: (map['h'] ?? '').toString(),
-        updatedAt: (map['t'] as num?)?.toInt() ?? 0,
-      );
+    hash: (map['h'] ?? '').toString(),
+    updatedAt: (map['t'] as num?)?.toInt() ?? 0,
+  );
 }
 
 /// 全量本地数据的采集、增量 Diff、多设备 LWW 合并写入，以及全量 ZIP 快照打包/还原。
@@ -188,22 +189,14 @@ class CloudSyncDataCodec {
   static Future<Map<String, _BaselineEntry>> _loadBaseline(
     String accountId,
   ) async {
-    try {
-      final box = await _openStateBox();
-      final raw = box.get('$_baselinePrefix$accountId');
-      if (raw == null || raw.isEmpty) return {};
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) return {};
-      final result = <String, _BaselineEntry>{};
-      for (final e in decoded.entries) {
-        if (e.value is Map<String, dynamic>) {
-          result[e.key] = _BaselineEntry.fromJson(e.value as Map<String, dynamic>);
-        }
-      }
-      return result;
-    } catch (_) {
-      return {};
-    }
+    final box = await _openStateBox();
+    final raw = box.get('$_baselinePrefix$accountId');
+    if (raw == null) return {};
+    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    return decoded.map(
+      (key, value) =>
+          MapEntry(key, _BaselineEntry.fromJson(value as Map<String, dynamic>)),
+    );
   }
 
   static Future<void> _saveBaseline(
@@ -225,17 +218,17 @@ class CloudSyncDataCodec {
   // ---------------------------------------------------------------------------
 
   static Map<String, dynamic> _userDboToMap(UserDBO u) => {
-        'birthday': u.birthday.toIso8601String(),
-        'heightCM': u.heightCM,
-        'weightKG': u.weightKG,
-        'gender': u.gender.name,
-        'goal': u.goal.name,
-        'pal': u.pal.name,
-        'weeklyWeightGoalKg': u.weeklyWeightGoalKg,
-        'caloriesProfile': u.caloriesProfile?.name,
-        'targetWeightKg': u.targetWeightKg,
-        'caloriesTaperEnabled': u.caloriesTaperEnabled,
-      };
+    'birthday': u.birthday.toIso8601String(),
+    'heightCM': u.heightCM,
+    'weightKG': u.weightKG,
+    'gender': u.gender.name,
+    'goal': u.goal.name,
+    'pal': u.pal.name,
+    'weeklyWeightGoalKg': u.weeklyWeightGoalKg,
+    'caloriesProfile': u.caloriesProfile?.name,
+    'targetWeightKg': u.targetWeightKg,
+    'caloriesTaperEnabled': u.caloriesTaperEnabled,
+  };
 
   static UserDBO? _userDboFromMap(Map<String, dynamic> m) {
     final bdayStr = m['birthday']?.toString();
@@ -273,7 +266,8 @@ class CloudSyncDataCodec {
   // 1. 全量采集本地所有数据
   // ---------------------------------------------------------------------------
 
-  static Future<Map<String, CloudSyncLocalRecord>> collectAllLocalRecords() async {
+  static Future<Map<String, CloudSyncLocalRecord>>
+  collectAllLocalRecords() async {
     final db = locator<HiveDBProvider>();
     final out = <String, CloudSyncLocalRecord>{};
 
@@ -286,6 +280,9 @@ class CloudSyncDataCodec {
         payloadJson: jsonStr,
         contentHash: _fingerprint(jsonStr),
       );
+      if (out.containsKey(rec.compositeKey)) {
+        throw StateError('本地 $collection 存在重复记录标识，已停止操作以避免覆盖');
+      }
       out[rec.compositeKey] = rec;
     }
 
@@ -420,8 +417,11 @@ class CloudSyncDataCodec {
 
     // 本地昵称元数据
     final profileMeta = await LocalAvatarStore.instance.load();
-    if (profileMeta.nickname != null && profileMeta.nickname!.trim().isNotEmpty) {
-      put('meta', 'local_profile_meta', {'nickname': profileMeta.nickname!.trim()});
+    if (profileMeta.nickname != null &&
+        profileMeta.nickname!.trim().isNotEmpty) {
+      put('meta', 'local_profile_meta', {
+        'nickname': profileMeta.nickname!.trim(),
+      });
     }
 
     // 应用内更新跳过记录
@@ -451,7 +451,9 @@ class CloudSyncDataCodec {
     // 新增或修改
     for (final entry in localRecords.entries) {
       final prev = baseline[entry.key];
-      if (forceFullPush || prev == null || prev.hash != entry.value.contentHash) {
+      if (forceFullPush ||
+          prev == null ||
+          prev.hash != entry.value.contentHash) {
         changes.add(
           CloudSyncChangeItem(
             collection: entry.value.collection,
@@ -464,8 +466,8 @@ class CloudSyncDataCodec {
       }
     }
 
-    // 本地已删除（仅在非全量首推且上次基线有记录时产生删除墓碑）
-    if (!forceFullPush && baseline.isNotEmpty) {
+    // 本地已删除（手动全量上传也要保留未确认的删除）
+    if (baseline.isNotEmpty) {
       for (final oldKey in baseline.keys) {
         if (!localRecords.containsKey(oldKey)) {
           final sep = oldKey.indexOf('::');
@@ -511,20 +513,84 @@ class CloudSyncDataCodec {
   }
 
   // ---------------------------------------------------------------------------
-  // 3. 将云端拉取到的记录按 LWW 合并写入本地 Hive
-  // ---------------------------------------------------------------------------
+  static ({List<CloudSyncRemoteRecord> writes, Set<String> accepted})
+  planMerge({
+    required Map<String, String> baseline,
+    required Map<String, CloudSyncLocalRecord> local,
+    required List<CloudSyncRemoteRecord> remote,
+  }) {
+    final latest = <String, CloudSyncRemoteRecord>{};
+    for (final row in remote) {
+      final prior = latest[row.compositeKey];
+      if (prior == null || prior.revision <= row.revision) {
+        latest[row.compositeKey] = row;
+      }
+    }
+    final writes = <CloudSyncRemoteRecord>[];
+    final accepted = <String>{};
+    var conflicts = 0;
+    for (final row in latest.values) {
+      final key = row.compositeKey;
+      final base = baseline[key];
+      final here = local[key]?.contentHash;
+      final there = row.deleted ? null : _fingerprint(row.payloadJson);
+      if (here == there) {
+        accepted.add(key);
+        continue;
+      }
+      if (base == there && base != null) continue;
+      if (here != base) {
+        conflicts++;
+      } else {
+        accepted.add(key);
+        writes.add(row);
+      }
+    }
+    if (conflicts > 0) {
+      throw StateError('有 $conflicts 条记录两端修改冲突，已保留两端数据并暂停同步，请核对后重试');
+    }
+    return (writes: writes, accepted: accepted);
+  }
 
-  static Future<int> applyRemoteRecords({
+  // Only project confirmed remote writes onto the pre-sync image. Changes
+  // made while pushing must stay dirty for the next run.
+  static Future<int> mergeAndApply({
     required String accountId,
-    required List<CloudSyncRemoteRecord> remoteRecords,
-    bool ignoreLocalTimestamp = false,
+    required List<CloudSyncRemoteRecord> remote,
+    required Map<String, CloudSyncLocalRecord> local,
+    required List<CloudSyncChangeItem> pending,
+  }) async {
+    final base = await _loadBaseline(accountId);
+    final (:writes, :accepted) = planMerge(
+      baseline: base.map((key, value) => MapEntry(key, value.hash)),
+      local: local,
+      remote: remote,
+    );
+    final count = await _apply(writes);
+    for (final row in writes) {
+      if (row.deleted) {
+        local.remove(row.compositeKey);
+      } else {
+        local[row.compositeKey] = CloudSyncLocalRecord(
+          collection: row.collection,
+          recordId: row.recordId,
+          payloadJson: row.payloadJson,
+          contentHash: _fingerprint(row.payloadJson),
+        );
+      }
+    }
+
+    pending.removeWhere(
+      (item) => accepted.contains('${item.collection}::${item.recordId}'),
+    );
+    return count;
+  }
+
+  static Future<int> _apply(
+    List<CloudSyncRemoteRecord> remoteRecords, {
+    bool restoring = false,
   }) async {
     if (remoteRecords.isEmpty) return 0;
-
-    final db = locator<HiveDBProvider>();
-    final baseline = await _loadBaseline(accountId);
-    final currentLocal = await collectAllLocalRecords();
-
     final intakesToUpsert = <IntakeDBO>[];
     final intakeIdsToDelete = <String>[];
     final activitiesToUpsert = <UserActivityDBO>[];
@@ -554,273 +620,292 @@ class CloudSyncDataCodec {
     var appliedCount = 0;
 
     for (final rec in remoteRecords) {
-      // LWW 判断：若本地有未同步改动且本地记录时间更新，则保留本地（快照恢复时强制覆盖）
-      if (!ignoreLocalTimestamp) {
-        final localRec = currentLocal[rec.compositeKey];
-        final baseEntry = baseline[rec.compositeKey];
-        if (localRec != null &&
-            baseEntry != null &&
-            localRec.contentHash != baseEntry.hash &&
-            baseEntry.updatedAt > rec.updatedAt) {
-          continue;
-        }
+      final id = rec.recordId;
+      if (id.trim().isEmpty) throw const FormatException('记录缺少标识');
+      void check(String? actual) {
+        if (id != actual) throw const FormatException('记录标识与内容不一致');
       }
 
-      try {
-        switch (rec.collection) {
-          case 'intake':
-            if (rec.deleted) {
-              intakeIdsToDelete.add(rec.recordId);
-            } else {
-              intakesToUpsert.add(
-                IntakeDBO.fromJson(jsonDecode(rec.payloadJson) as Map<String, dynamic>),
-              );
-            }
-            appliedCount++;
-            break;
-          case 'activity':
-            if (rec.deleted) {
-              activityIdsToDelete.add(rec.recordId);
-            } else {
-              activitiesToUpsert.add(
-                UserActivityDBO.fromJson(
-                  jsonDecode(rec.payloadJson) as Map<String, dynamic>,
-                ),
-              );
-            }
-            appliedCount++;
-            break;
-          case 'tracked_day':
-            if (rec.deleted) {
-              trackedDayKeysToDelete.add(rec.recordId);
-            } else {
-              trackedDaysToUpsert.add(
-                TrackedDayDBO.fromJson(
-                  jsonDecode(rec.payloadJson) as Map<String, dynamic>,
-                ),
-              );
-            }
-            appliedCount++;
-            break;
-          case 'weight_log':
-            if (rec.deleted) {
-              weightKeysToDelete.add(rec.recordId);
-            } else {
-              weightsToUpsert.add(
-                WeightLogDBO.fromJson(
-                  jsonDecode(rec.payloadJson) as Map<String, dynamic>,
-                ),
-              );
-            }
-            appliedCount++;
-            break;
-          case 'water_intake':
-            if (rec.deleted) {
-              waterIdsToDelete.add(rec.recordId);
-            } else {
-              watersToUpsert.add(
-                WaterIntakeDBO.fromJson(
-                  jsonDecode(rec.payloadJson) as Map<String, dynamic>,
-                ),
-              );
-            }
-            appliedCount++;
-            break;
-          case 'fasting':
-            if (rec.deleted) {
-              fastingIdsToDelete.add(rec.recordId);
-            } else {
-              fastingsToUpsert.add(
-                FastingSessionDBO.fromJson(
-                  jsonDecode(rec.payloadJson) as Map<String, dynamic>,
-                ),
-              );
-            }
-            appliedCount++;
-            break;
-          case 'recipe':
-            if (rec.deleted) {
-              recipeIdsToDelete.add(rec.recordId);
-            } else {
-              recipesToUpsert.add(
-                RecipeDBO.fromJson(jsonDecode(rec.payloadJson) as Map<String, dynamic>),
-              );
-            }
-            appliedCount++;
-            break;
-          case 'custom_meal':
-            if (rec.deleted) {
-              customMealKeysToDelete.add(rec.recordId);
-            } else {
-              customMealsToUpsert.add(
-                MealDBO.fromJson(jsonDecode(rec.payloadJson) as Map<String, dynamic>),
-              );
-            }
-            appliedCount++;
-            break;
-          case 'activity_template':
-            if (rec.deleted) {
-              templateIdsToDelete.add(rec.recordId);
-            } else {
-              templatesToUpsert.add(
-                CustomActivityTemplateDBO.fromJson(
-                  jsonDecode(rec.payloadJson) as Map<String, dynamic>,
-                ),
-              );
-            }
-            appliedCount++;
-            break;
-          case 'favourite_meal':
-            if (rec.deleted) {
-              favMealKeysToDelete.add(rec.recordId);
-            } else {
-              favMealsToUpsert.add(
-                FavouriteMealDBO.fromJson(
-                  jsonDecode(rec.payloadJson) as Map<String, dynamic>,
-                ),
-              );
-            }
-            appliedCount++;
-            break;
-          case 'custom_food':
-            if (rec.deleted) {
-              customFoodIdsToDelete.add(rec.recordId);
-            } else {
-              final item = FoodLibraryItem.fromCustomMap(
+      switch (rec.collection) {
+        case 'intake':
+          if (rec.deleted) {
+            intakeIdsToDelete.add(rec.recordId);
+          } else {
+            intakesToUpsert.add(
+              IntakeDBO.fromJson(
                 jsonDecode(rec.payloadJson) as Map<String, dynamic>,
-              );
-              if (item.id.isNotEmpty && item.name.isNotEmpty) {
-                customFoodsToUpsert.add(item);
-              }
+              ),
+            );
+            check(intakesToUpsert.last.id);
+          }
+          appliedCount++;
+          break;
+        case 'activity':
+          if (rec.deleted) {
+            activityIdsToDelete.add(rec.recordId);
+          } else {
+            activitiesToUpsert.add(
+              UserActivityDBO.fromJson(
+                jsonDecode(rec.payloadJson) as Map<String, dynamic>,
+              ),
+            );
+            check(activitiesToUpsert.last.id);
+          }
+          appliedCount++;
+          break;
+        case 'tracked_day':
+          if (rec.deleted) {
+            trackedDayKeysToDelete.add(rec.recordId);
+          } else {
+            trackedDaysToUpsert.add(
+              TrackedDayDBO.fromJson(
+                jsonDecode(rec.payloadJson) as Map<String, dynamic>,
+              ),
+            );
+            check(trackedDaysToUpsert.last.day.toParsedDay());
+          }
+          appliedCount++;
+          break;
+        case 'weight_log':
+          if (rec.deleted) {
+            weightKeysToDelete.add(rec.recordId);
+          } else {
+            weightsToUpsert.add(
+              WeightLogDBO.fromJson(
+                jsonDecode(rec.payloadJson) as Map<String, dynamic>,
+              ),
+            );
+            check(weightsToUpsert.last.date.toParsedDay());
+          }
+          appliedCount++;
+          break;
+        case 'water_intake':
+          if (rec.deleted) {
+            waterIdsToDelete.add(rec.recordId);
+          } else {
+            watersToUpsert.add(
+              WaterIntakeDBO.fromJson(
+                jsonDecode(rec.payloadJson) as Map<String, dynamic>,
+              ),
+            );
+            check(watersToUpsert.last.id);
+          }
+          appliedCount++;
+          break;
+        case 'fasting':
+          if (rec.deleted) {
+            fastingIdsToDelete.add(rec.recordId);
+          } else {
+            fastingsToUpsert.add(
+              FastingSessionDBO.fromJson(
+                jsonDecode(rec.payloadJson) as Map<String, dynamic>,
+              ),
+            );
+            check(fastingsToUpsert.last.id);
+          }
+          appliedCount++;
+          break;
+        case 'recipe':
+          if (rec.deleted) {
+            recipeIdsToDelete.add(rec.recordId);
+          } else {
+            recipesToUpsert.add(
+              RecipeDBO.fromJson(
+                jsonDecode(rec.payloadJson) as Map<String, dynamic>,
+              ),
+            );
+            check(recipesToUpsert.last.id);
+          }
+          appliedCount++;
+          break;
+        case 'custom_meal':
+          if (rec.deleted) {
+            customMealKeysToDelete.add(rec.recordId);
+          } else {
+            customMealsToUpsert.add(
+              MealDBO.fromJson(
+                jsonDecode(rec.payloadJson) as Map<String, dynamic>,
+              ),
+            );
+            final meal = customMealsToUpsert.last;
+            check(
+              meal.code?.trim().isNotEmpty == true
+                  ? meal.code!.trim()
+                  : meal.name?.trim(),
+            );
+          }
+          appliedCount++;
+          break;
+        case 'activity_template':
+          if (rec.deleted) {
+            templateIdsToDelete.add(rec.recordId);
+          } else {
+            templatesToUpsert.add(
+              CustomActivityTemplateDBO.fromJson(
+                jsonDecode(rec.payloadJson) as Map<String, dynamic>,
+              ),
+            );
+            check(templatesToUpsert.last.name.trim());
+          }
+          appliedCount++;
+          break;
+        case 'favourite_meal':
+          if (rec.deleted) {
+            favMealKeysToDelete.add(rec.recordId);
+          } else {
+            favMealsToUpsert.add(
+              FavouriteMealDBO.fromJson(
+                jsonDecode(rec.payloadJson) as Map<String, dynamic>,
+              ),
+            );
+            check(favMealsToUpsert.last.mealKey);
+          }
+          appliedCount++;
+          break;
+        case 'custom_food':
+          if (rec.deleted) {
+            customFoodIdsToDelete.add(rec.recordId);
+          } else {
+            final item = FoodLibraryItem.fromCustomMap(
+              jsonDecode(rec.payloadJson) as Map<String, dynamic>,
+            );
+            check(item.id);
+            if (item.name.trim().isEmpty) {
+              throw const FormatException('自建食物名称为空');
             }
-            appliedCount++;
-            break;
-          case 'supply':
-            if (rec.deleted) {
-              supplyIdsToDelete.add(rec.recordId);
-            } else {
-              suppliesToUpsert.add(SupplyItem.fromJson(rec.payloadJson));
-            }
-            appliedCount++;
-            break;
-          case 'meta':
-            if (!rec.deleted) {
-              metaRecords.add(rec);
-              appliedCount++;
-            }
-            break;
+            customFoodsToUpsert.add(item);
+          }
+          appliedCount++;
+          break;
+        case 'supply':
+          if (rec.deleted) {
+            supplyIdsToDelete.add(rec.recordId);
+          } else {
+            suppliesToUpsert.add(SupplyItem.fromJson(rec.payloadJson));
+            check(suppliesToUpsert.last.id);
+          }
+          appliedCount++;
+          break;
+        case 'meta':
+          if (rec.deleted) throw const FormatException('不支持删除配置');
+          _validateMeta(rec);
+          metaRecords.add(rec);
+          appliedCount++;
+          break;
+        default:
+          throw const FormatException('不支持的数据集合');
+      }
+    }
+    final db = locator<HiveDBProvider>();
+    final guard = _RestoreGuard();
+    if (restoring) await guard.capture(db, remoteRecords);
+    await guard.run(() async {
+      // 批量写入各 DataSource / Box
+      if (intakesToUpsert.isNotEmpty) {
+        await locator<IntakeDataSource>().upsertAllIntakes(intakesToUpsert);
+      }
+      for (final id in intakeIdsToDelete) {
+        final toDelete = db.intakeBox.values.where((e) => e.id == id).toList();
+        for (final e in toDelete) {
+          await e.delete();
         }
-      } catch (_) {
-        // 单条异常跳过，不阻断其余记录恢复
       }
-    }
 
-    // 批量写入各 DataSource / Box
-    if (intakesToUpsert.isNotEmpty) {
-      await locator<IntakeDataSource>().upsertAllIntakes(intakesToUpsert);
-    }
-    for (final id in intakeIdsToDelete) {
-      final toDelete = db.intakeBox.values.where((e) => e.id == id).toList();
-      for (final e in toDelete) {
-        await e.delete();
+      if (activitiesToUpsert.isNotEmpty) {
+        await locator<UserActivityDataSource>().upsertAllUserActivities(
+          activitiesToUpsert,
+        );
       }
-    }
-
-    if (activitiesToUpsert.isNotEmpty) {
-      await locator<UserActivityDataSource>()
-          .upsertAllUserActivities(activitiesToUpsert);
-    }
-    for (final id in activityIdsToDelete) {
-      await locator<UserActivityDataSource>().deleteIntakeFromId(id);
-    }
-
-    if (trackedDaysToUpsert.isNotEmpty) {
-      await locator<TrackedDayDataSource>().saveAllTrackedDays(trackedDaysToUpsert);
-    }
-    for (final key in trackedDayKeysToDelete) {
-      await db.trackedDayBox.delete(key);
-    }
-
-    if (weightsToUpsert.isNotEmpty) {
-      await locator<WeightLogDataSource>().addAllEntries(weightsToUpsert);
-    }
-    for (final key in weightKeysToDelete) {
-      await db.weightLogBox.delete(key);
-    }
-
-    if (watersToUpsert.isNotEmpty) {
-      await locator<WaterIntakeDataSource>().addAllEntries(watersToUpsert);
-    }
-    for (final id in waterIdsToDelete) {
-      await locator<WaterIntakeDataSource>().deleteEntry(id);
-    }
-
-    final fastingDs = locator<FastingDataSource>();
-    for (final s in fastingsToUpsert) {
-      await fastingDs.addSession(s);
-    }
-    for (final id in fastingIdsToDelete) {
-      await db.fastingBox.delete(id);
-    }
-
-    final recipeDs = locator<RecipeDataSource>();
-    for (final r in recipesToUpsert) {
-      await recipeDs.saveRecipe(r);
-    }
-    for (final id in recipeIdsToDelete) {
-      await recipeDs.deleteRecipe(id);
-    }
-
-    final customMealDs = locator<CustomMealDataSource>();
-    for (final m in customMealsToUpsert) {
-      await customMealDs.saveCustomMeal(m);
-    }
-    for (final k in customMealKeysToDelete) {
-      await customMealDs.deleteCustomMeal(k);
-    }
-
-    if (templatesToUpsert.isNotEmpty) {
-      await locator<CustomActivityTemplateRepository>()
-          .upsertAllTemplateDBOs(templatesToUpsert);
-    }
-    for (final name in templateIdsToDelete) {
-      final toDelete = db.customActivityTemplateBox.values
-          .where((t) => t.name.trim() == name)
-          .toList();
-      for (final t in toDelete) {
-        await t.delete();
+      for (final id in activityIdsToDelete) {
+        await locator<UserActivityDataSource>().deleteIntakeFromId(id);
       }
-    }
 
-    if (favMealsToUpsert.isNotEmpty) {
-      await db.favouriteMealBox.putAll({
-        for (final f in favMealsToUpsert) f.mealKey: f,
-      });
-    }
-    for (final k in favMealKeysToDelete) {
-      await db.favouriteMealBox.delete(k);
-    }
-
-    for (final food in customFoodsToUpsert) {
-      await CnFoodDataSource.instance.upsertCustomFood(food);
-    }
-    for (final id in customFoodIdsToDelete) {
-      await CnFoodDataSource.instance.deleteCustomFood(id);
-    }
-
-    if (suppliesToUpsert.isNotEmpty || supplyIdsToDelete.isNotEmpty) {
-      final suppliesRepo = SuppliesRepository();
-      for (final s in suppliesToUpsert) {
-        await suppliesRepo.upsert(s);
+      if (trackedDaysToUpsert.isNotEmpty) {
+        await locator<TrackedDayDataSource>().saveAllTrackedDays(
+          trackedDaysToUpsert,
+        );
       }
-      for (final id in supplyIdsToDelete) {
-        await suppliesRepo.delete(id);
+      for (final key in trackedDayKeysToDelete) {
+        await db.trackedDayBox.delete(key);
       }
-    }
 
-    // 应用 meta 单例配置
-    for (final rec in metaRecords) {
-      try {
+      if (weightsToUpsert.isNotEmpty) {
+        await locator<WeightLogDataSource>().addAllEntries(weightsToUpsert);
+      }
+      for (final key in weightKeysToDelete) {
+        await db.weightLogBox.delete(key);
+      }
+
+      if (watersToUpsert.isNotEmpty) {
+        await locator<WaterIntakeDataSource>().addAllEntries(watersToUpsert);
+      }
+      for (final id in waterIdsToDelete) {
+        await locator<WaterIntakeDataSource>().deleteEntry(id);
+      }
+
+      for (final s in fastingsToUpsert) {
+        await locator<FastingDataSource>().addSession(s);
+      }
+      for (final id in fastingIdsToDelete) {
+        await db.fastingBox.delete(id);
+      }
+
+      for (final r in recipesToUpsert) {
+        await locator<RecipeDataSource>().saveRecipe(r);
+      }
+      for (final id in recipeIdsToDelete) {
+        await locator<RecipeDataSource>().deleteRecipe(id);
+      }
+
+      for (final m in customMealsToUpsert) {
+        await locator<CustomMealDataSource>().saveCustomMeal(m);
+      }
+      for (final k in customMealKeysToDelete) {
+        await locator<CustomMealDataSource>().deleteCustomMeal(k);
+      }
+
+      if (templatesToUpsert.isNotEmpty) {
+        await locator<CustomActivityTemplateRepository>().upsertAllTemplateDBOs(
+          templatesToUpsert,
+        );
+      }
+      for (final name in templateIdsToDelete) {
+        final toDelete = db.customActivityTemplateBox.values
+            .where((t) => t.name.trim() == name)
+            .toList();
+        for (final t in toDelete) {
+          await t.delete();
+        }
+      }
+
+      if (favMealsToUpsert.isNotEmpty) {
+        await db.favouriteMealBox.putAll({
+          for (final f in favMealsToUpsert) f.mealKey: f,
+        });
+      }
+      for (final k in favMealKeysToDelete) {
+        await db.favouriteMealBox.delete(k);
+      }
+
+      for (final food in customFoodsToUpsert) {
+        await CnFoodDataSource.instance.upsertCustomFood(food);
+      }
+      for (final id in customFoodIdsToDelete) {
+        await CnFoodDataSource.instance.deleteCustomFood(id);
+      }
+
+      if (suppliesToUpsert.isNotEmpty || supplyIdsToDelete.isNotEmpty) {
+        final suppliesRepo = SuppliesRepository();
+        for (final s in suppliesToUpsert) {
+          await suppliesRepo.upsert(s);
+        }
+        for (final id in supplyIdsToDelete) {
+          await suppliesRepo.delete(id);
+        }
+      }
+
+      // 应用 meta 单例配置
+      for (final rec in metaRecords) {
         final decoded = jsonDecode(rec.payloadJson);
         if (decoded is! Map<String, dynamic>) continue;
         switch (rec.recordId) {
@@ -883,8 +968,8 @@ class CloudSyncDataCodec {
             }
             break;
         }
-      } catch (_) {}
-    }
+      }
+    });
 
     // 刷新页面状态
     if (appliedCount > 0) {
@@ -937,16 +1022,30 @@ class CloudSyncDataCodec {
     required String accountId,
     required List<int> zipBytes,
   }) async {
-    final archive = ZipDecoder().decodeBytes(zipBytes);
+    final archive = ZipDecoder().decodeBytes(zipBytes, verify: true);
     final manifestFile = archive.findFile(_snapshotManifestName);
     if (manifestFile == null) {
       throw const FormatException('云端快照格式不受支持（缺少清数快照清单）');
     }
 
-    final decoded = jsonDecode(utf8.decode(manifestFile.content as List<int>));
+    final bytes = manifestFile.content;
+    if (archive.length != 1 ||
+        bytes.length != manifestFile.size ||
+        getCrc32(bytes) != manifestFile.crc32) {
+      throw const FormatException('快照完整性校验失败');
+    }
+    final decoded = jsonDecode(utf8.decode(bytes));
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('云端快照内容损坏');
     }
+    if (decoded['schemaVersion'] != 1 ||
+        decoded['totalRecords'] is! int ||
+        DateTime.tryParse(decoded['exportedAt'] as String? ?? '') == null ||
+        decoded['appVersion'] is! String ||
+        decoded['deviceId'] is! String) {
+      throw const FormatException('快照版本或清单无效');
+    }
+    final seen = <String>{};
     final collections = decoded['collections'];
     if (collections is! Map<String, dynamic>) {
       throw const FormatException('云端快照缺少集合数据');
@@ -958,12 +1057,23 @@ class CloudSyncDataCodec {
     for (final entry in collections.entries) {
       final colName = entry.key;
       final list = entry.value;
-      if (list is! List) continue;
+      if (list is! List || list.isEmpty) throw const FormatException('快照集合无效');
       for (final item in list) {
-        if (item is! Map<String, dynamic>) continue;
-        final id = (item['id'] ?? '').toString();
-        final payload = (item['payload'] ?? '{}').toString();
-        if (id.isEmpty) continue;
+        if (item is! Map<String, dynamic>) {
+          throw const FormatException('快照记录无效');
+        }
+        final id = item['id'];
+        final payload = item['payload'];
+        if (id is! String ||
+            id.trim().isEmpty ||
+            payload is! String ||
+            !seen.add('$colName::$id')) {
+          throw const FormatException('快照记录缺失或重复');
+        }
+        final body = jsonDecode(payload);
+        if (body is! Map<String, dynamic> || body.isEmpty) {
+          throw const FormatException('快照记录内容无效');
+        }
         remoteRecords.add(
           CloudSyncRemoteRecord(
             collection: colName,
@@ -978,19 +1088,15 @@ class CloudSyncDataCodec {
       }
     }
 
-    final applied = await applyRemoteRecords(
-      accountId: accountId,
-      remoteRecords: remoteRecords,
-      ignoreLocalTimestamp: true,
-    );
-
-    // 恢复后刷新基线
-    final refreshed = await collectAllLocalRecords();
-    await commitBaseline(
-      accountId: accountId,
-      localRecords: refreshed,
-      timestampMs: now,
-    );
+    if (remoteRecords.length != decoded['totalRecords'] ||
+        !seen.containsAll({
+          'meta::food_favorites',
+          'meta::water_supply_link',
+        })) {
+      throw const FormatException('快照记录不完整，未恢复任何数据');
+    }
+    // A restore is a local edit. Only a confirmed sync updates the baseline.
+    final applied = await _apply(remoteRecords, restoring: true);
 
     // 若 ConfigDataSource 有缓存或其他监听，触发刷新
     try {
@@ -998,5 +1104,149 @@ class CloudSyncDataCodec {
     } catch (_) {}
 
     return applied;
+  }
+
+  static void _validateMeta(CloudSyncRemoteRecord row) {
+    final data = jsonDecode(row.payloadJson) as Map<String, dynamic>;
+    const invalid = FormatException('快照配置内容不完整');
+    switch (row.recordId) {
+      case 'user_profile':
+        if (_userDboFromMap(data) == null ||
+            data['heightCM'] is! num ||
+            data['weightKG'] is! num ||
+            !UserGenderDBO.values.any((v) => v.name == data['gender']) ||
+            !UserWeightGoalDBO.values.any((v) => v.name == data['goal']) ||
+            !UserPALDBO.values.any((v) => v.name == data['pal'])) {
+          throw invalid;
+        }
+      case 'config':
+      case 'app_config':
+        ConfigDBO.fromJson(data);
+      case 'food_favorites':
+        final ids = data['ids'];
+        if (ids is! List || ids.any((v) => v is! String || v.trim().isEmpty)) {
+          throw invalid;
+        }
+      case 'water_supply_link':
+        final tiers = data['tierToSupplyId'];
+        if (data['enabled'] is! bool ||
+            tiers is! Map ||
+            tiers.values.any((v) => v is! String) ||
+            WaterSupplyLinkConfig.fromJson(data).tierToSupplyId.length !=
+                tiers.length) {
+          throw invalid;
+        }
+      case 'wallpaper_config':
+        if (data['presetId'] != null && data['presetId'] is! String) {
+          throw invalid;
+        }
+        for (final field in [
+          'wallpaperBlur',
+          'glassBlur',
+          'cardOpacity',
+          'navOpacity',
+          'overlayOpacity',
+        ]) {
+          if (data[field] is! num) throw invalid;
+        }
+      case 'local_profile_meta':
+      case 'app_update_meta':
+        final value =
+            data[row.recordId == 'local_profile_meta'
+                ? 'nickname'
+                : 'skippedTag'];
+        if (value is! String || value.trim().isEmpty) throw invalid;
+      default:
+        throw invalid;
+    }
+  }
+}
+
+// Keep typed before-images in memory only, including the original Hive keys.
+// Restoring values via the sync codec would lose local-only fields.
+class _RestoreGuard {
+  final _undo = <Future<void> Function()>[];
+
+  void watch<T>(Box<T> box) {
+    final before = box.toMap();
+    _undo.add(() async {
+      final added = box.keys.where((key) => !before.containsKey(key)).toList();
+      await box.putAll(before);
+      await box.deleteAll(added);
+    });
+  }
+
+  Future<void> capture(
+    HiveDBProvider db,
+    List<CloudSyncRemoteRecord> rows,
+  ) async {
+    final targets = {
+      for (final row in rows)
+        row.collection == 'meta' ? row.recordId : row.collection,
+    };
+    for (final target in targets) {
+      switch (target) {
+        case 'intake':
+          watch(db.intakeBox);
+        case 'activity':
+          watch(db.userActivityBox);
+        case 'tracked_day':
+          watch(db.trackedDayBox);
+        case 'weight_log':
+          watch(db.weightLogBox);
+        case 'water_intake':
+          watch(db.waterIntakeBox);
+        case 'fasting':
+          watch(db.fastingBox);
+        case 'recipe':
+          watch(db.recipeBox);
+        case 'custom_meal':
+          watch(db.customMealBox);
+        case 'activity_template':
+          watch(db.customActivityTemplateBox);
+        case 'favourite_meal':
+          watch(db.favouriteMealBox);
+        case 'user_profile':
+          watch(db.userBox);
+        case 'config':
+          watch(db.configBox);
+        case 'app_config':
+          watch(db.appConfigBox);
+        case 'food_favorites':
+          watch(await Hive.openBox<bool>('FoodLibraryFavoritesBox'));
+        case 'custom_food':
+          watch(await Hive.openBox<String>('CustomFoodLibraryBox'));
+        case 'supply':
+          watch(await Hive.openBox<String>('SuppliesBox'));
+        case 'water_supply_link':
+          watch(await Hive.openBox<String>('WaterSupplyLinkBox'));
+        case 'wallpaper_config':
+          watch(await Hive.openBox<String>('WallpaperSettingsBox'));
+        case 'local_profile_meta':
+          watch(await Hive.openBox<String>('LocalUserProfileMetaBox'));
+        case 'app_update_meta':
+          watch(await Hive.openBox<String>('AppUpdateBox'));
+        default:
+          throw const FormatException('无法保护未知数据集合');
+      }
+    }
+  }
+
+  Future<void> run(Future<void> Function() write) async {
+    try {
+      await write();
+    } catch (_) {
+      if (_undo.isEmpty) rethrow;
+      var failed = false;
+      for (final undo in _undo.reversed) {
+        try {
+          await undo();
+        } catch (_) {
+          failed = true;
+        }
+      }
+      if (failed) throw StateError('恢复失败且回滚未完成，请暂停同步并检查本地数据');
+      throw StateError('快照写入失败，已回滚本次恢复');
+    }
   }
 }

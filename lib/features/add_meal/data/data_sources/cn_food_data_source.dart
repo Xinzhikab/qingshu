@@ -3,8 +3,13 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
+import 'package:opennutritracker/core/domain/entity/intake_type_entity.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_nutriments_entity.dart';
+import 'package:opennutritracker/features/add_meal/util/meal_relevance_ranker.dart';
+import 'package:opennutritracker/features/food_library/data/food_meal_slot_store.dart';
+import 'package:opennutritracker/features/food_library/data/food_photo_store.dart';
+import 'package:opennutritracker/features/food_library/data/food_visual_lookup.dart';
 
 /// 食物常用份量选项（如 1勺=30g、1碗=200g、1袋=40g）。
 class FoodServingOption {
@@ -903,6 +908,123 @@ class CnFoodDataSource {
   List<_CnFoodEntry>? _customEntryCache;
   Set<String>? _favIdsCache;
 
+  final ValueNotifier<int> _visualVersion = ValueNotifier<int>(0);
+  Map<String, FoodVisualMeta>? _visualByCode;
+  Map<String, FoodVisualMeta>? _visualByName;
+  Map<String, FoodVisualMeta>? _visualByBaseName;
+  Future<void>? _prewarmVisualFuture;
+  bool _visualPrewarmed = false;
+
+  /// 内置库或自建库加载/增删改完成后自增，供首页 `IntakeCard` 等同步视觉查询监听。
+  ValueListenable<int> get visualVersion => _visualVersion;
+
+  void _rebuildVisualIndex({bool notify = true}) {
+    final byCode = <String, FoodVisualMeta>{};
+    final byName = <String, FoodVisualMeta>{};
+    final byBaseName = <String, FoodVisualMeta>{};
+
+    void indexItem(FoodLibraryItem item) {
+      final id = item.id.trim();
+      if (id.isEmpty) return;
+      final meta = FoodVisualMeta(
+        foodId: id,
+        category: item.category,
+        isSupplement: item.isSupplement || item.category == '补给品',
+      );
+      byCode.putIfAbsent(id, () => meta);
+      final normName = normalizeFoodName(item.name);
+      if (normName.isNotEmpty) {
+        byName.putIfAbsent(normName, () => meta);
+        final base = normName.replaceFirst(_aliasSuffixPattern, '').trim();
+        if (base.isNotEmpty) {
+          byBaseName.putIfAbsent(base, () => meta);
+        }
+      }
+    }
+
+    // 优先级：用户自建 > 内置补给品 > 内置精选水果 > 离线全量中文食物库
+    final customs = _customCache;
+    if (customs != null) {
+      for (final item in customs) {
+        indexItem(item);
+      }
+    }
+    for (final s in _builtInSupplementEntries) {
+      indexItem(s.item);
+    }
+    for (final f in _builtInFruitEntries) {
+      indexItem(f.item);
+    }
+    final assets = _assetEntries;
+    if (assets != null) {
+      for (final a in assets) {
+        indexItem(a.item);
+      }
+    }
+
+    _visualByCode = byCode;
+    _visualByName = byName;
+    _visualByBaseName = byBaseName;
+    if (notify) {
+      _visualVersion.value++;
+    }
+  }
+
+  /// 幂等、防并发重入地预热视觉索引：并行确保内置库、自建库与 `FoodPhotoStore` 均就绪。
+  Future<void> prewarmVisualIndex() {
+    if (_visualPrewarmed &&
+        _assetEntries != null &&
+        _customCache != null &&
+        FoodPhotoStore.instance.isLoaded) {
+      return Future<void>.value();
+    }
+    final inFlight = _prewarmVisualFuture;
+    if (inFlight != null) return inFlight;
+    final future = _doPrewarmVisualIndex();
+    _prewarmVisualFuture = future;
+    return future;
+  }
+
+  Future<void> _doPrewarmVisualIndex() async {
+    try {
+      await Future.wait([
+        _ensureAssetLoaded(),
+        getCustomFoods(),
+        FoodPhotoStore.instance.ensureLoaded(),
+      ]);
+      _rebuildVisualIndex(notify: true);
+      _visualPrewarmed = true;
+    } finally {
+      _prewarmVisualFuture = null;
+    }
+  }
+
+  /// 同步 O(1) 解析食物视觉元数据：
+  /// 1. 优先按 `code`（`foodId`）精确匹配（覆盖内置食物与用户自建食物/补剂）
+  /// 2. 未命中时兜底按 `name` 规范匹配（兼容历史记录与 AI 识餐）
+  FoodVisualMeta? resolveVisualMetaSync({String? code, String? name}) {
+    if (_visualByCode == null) {
+      _rebuildVisualIndex(notify: false);
+    }
+    final trimmedCode = code?.trim();
+    if (trimmedCode != null && trimmedCode.isNotEmpty) {
+      final hit = _visualByCode?[trimmedCode];
+      if (hit != null) return hit;
+    }
+    if (name != null) {
+      final norm = normalizeFoodName(name);
+      if (norm.isNotEmpty) {
+        final exact = _visualByName?[norm] ?? _visualByBaseName?[norm];
+        if (exact != null) return exact;
+        final base = norm.replaceFirst(_aliasSuffixPattern, '').trim();
+        if (base.isNotEmpty && base != norm) {
+          return _visualByName?[base] ?? _visualByBaseName?[base];
+        }
+      }
+    }
+    return null;
+  }
+
   Future<List<_CnFoodEntry>> _ensureAssetLoaded() {
     if (_assetEntries != null) return Future.value(_assetEntries!);
     return _loadingAsset ??= _loadFromAsset();
@@ -1058,6 +1180,12 @@ class CnFoodDataSource {
     _customCache = null;
     _customEntryCache = null;
     _favIdsCache = null;
+    _visualByCode = null;
+    _visualByName = null;
+    _visualByBaseName = null;
+    _prewarmVisualFuture = null;
+    _visualPrewarmed = false;
+    _visualVersion.value++;
   }
 
   Future<List<FoodLibraryItem>> getCustomFoods() async {
@@ -1079,6 +1207,7 @@ class CnFoodDataSource {
         }
       }
       _customCache = items.reversed.toList();
+      _rebuildVisualIndex(notify: true);
       return _customCache!;
     } catch (_) {
       return const [];
@@ -1097,6 +1226,7 @@ class CnFoodDataSource {
     await box.put(item.id, jsonEncode(item.toMap()));
     _customCache = null;
     _customEntryCache = null;
+    await getCustomFoods();
   }
 
   /// 严格按唯一 ID 删除单条自建食物（绝不按名称误删同名条目），并同步清理该 ID 的收藏标记。
@@ -1126,8 +1256,11 @@ class CnFoodDataSource {
       }
       _favIdsCache = null;
     } catch (_) {}
+    await FoodPhotoStore.instance.remove(trimmed);
+    await FoodMealSlotStore.instance.remove(trimmed);
     _customCache = null;
     _customEntryCache = null;
+    await getCustomFoods();
   }
 
   /// 查找自建食物库中与 [name] 标准化同名的条目（可通过 [excludeId] 排除正在编辑的条目自身）。
@@ -1214,12 +1347,53 @@ class CnFoodDataSource {
     };
     if (toRemove.isEmpty) return 0;
 
+    final keep = customs.firstWhere((item) => item.id == targetKeep);
+    final labels = {
+      for (final serving in keep.servings) serving.label.trim().toLowerCase(),
+    };
+    final additions = <FoodServingOption>[];
+    for (final item in customs) {
+      if (!toRemove.contains(item.id) || item.baseUnit != keep.baseUnit) continue;
+      for (final serving in item.servings) {
+        final label = serving.label.trim().toLowerCase();
+        if (label.isEmpty || !serving.grams.isFinite || serving.grams <= 0) {
+          continue;
+        }
+        if (labels.add(label)) additions.add(serving);
+      }
+    }
+    if (additions.isNotEmpty) {
+      final box = await _openCustomBox();
+      final raw = box.get(targetKeep);
+      if (raw == null) return 0;
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      data['sv'] = [
+        for (final serving in [...keep.servings, ...additions]) serving.toMap(),
+      ];
+      // Adding a first serving must not rescale existing nutrient doses.
+      if (keep.servings.isEmpty && keep.micronutrients.isNotEmpty) {
+        data['mb'] = keep.effectiveMicroBaseGrams;
+      }
+      await box.put(targetKeep, jsonEncode(data));
+      _customCache = null;
+      _customEntryCache = null;
+    }
+
     final favs = await getFavoriteIds();
     final shouldKeepFav =
         favs.contains(targetKeep) || toRemove.any(favs.contains);
     if (shouldKeepFav && !favs.contains(targetKeep)) {
       await toggleFavorite(targetKeep);
     }
+
+    await FoodPhotoStore.instance.inheritIfMissing(
+      keepId: targetKeep,
+      removeIds: toRemove,
+    );
+    await FoodMealSlotStore.instance.mergeInto(
+      keepId: targetKeep,
+      removeIds: toRemove,
+    );
 
     var removed = 0;
     for (final rid in toRemove) {
@@ -1243,6 +1417,7 @@ class CnFoodDataSource {
     await box.put(trimmedId, jsonEncode(decoded));
     _customCache = null;
     _customEntryCache = null;
+    await getCustomFoods();
     return true;
   }
 
@@ -1309,6 +1484,7 @@ class CnFoodDataSource {
       }
       _assetEntries = parsed;
       _assetCharIndex = charIndex;
+      _rebuildVisualIndex(notify: true);
       return parsed;
     } catch (_) {
       _assetEntries = const [];
@@ -1396,25 +1572,57 @@ class CnFoodDataSource {
     return (count * 4).clamp(0, 22);
   }
 
-  /// 根据近期饮食记录解析「常用层」三组食物：
+  /// 判断补剂服用时机 [timingTag] 是否适配目标餐次 [mealType]：
+  /// - `随餐` 适配早/午/晚三餐
+  /// - `睡前` 在 21:00 后（含凌晨 04:00 前）或「加餐」优先浮出
+  /// - `练前/练中/练后` 在「加餐」优先浮出
+  static bool matchesTimingTagForMeal(
+    String? timingTag,
+    IntakeTypeEntity mealType, {
+    DateTime? now,
+  }) {
+    final tag = timingTag?.trim();
+    if (tag == null || tag.isEmpty) return false;
+    final hour = (now ?? DateTime.now()).hour;
+    final isLateEvening = hour >= 21 || hour < 4;
+    return switch (tag) {
+      '随餐' => mealType == IntakeTypeEntity.breakfast ||
+          mealType == IntakeTypeEntity.lunch ||
+          mealType == IntakeTypeEntity.dinner,
+      '睡前' => mealType == IntakeTypeEntity.snack ||
+          (isLateEvening && mealType == IntakeTypeEntity.dinner),
+      '练前' || '练中' || '练后' => mealType == IntakeTypeEntity.snack,
+      _ => false,
+    };
+  }
+
+  /// 根据近期饮食记录解析「常用层」：
   /// - `favorites`: 手动收藏（用于顶部紧凑横滑条）
   /// - `recent`: 最近用过（按最新时间倒序，最多 [recentLimit] 条）
   /// - `frequent`: 高频常吃（自动去重，剔除已在 `recent` 展示的条目，避免同屏大面积重复）
   /// - `useCounts`: 每条食物近 30 天使用次数（用于卡片轻量角标）
+  /// - `byMealType`: 按早/午/晚/加餐分组的常吃榜单（手动打标置顶 + 该餐次历史高频 + 补剂 `timingTag` 适配）
   Future<
       ({
         List<FoodLibraryItem> recent,
         List<FoodLibraryItem> frequent,
         List<FoodLibraryItem> favorites,
         Map<String, int> useCounts,
+        Map<IntakeTypeEntity, List<FoodLibraryItem>> byMealType,
       })> buildCommonLayer(
     List<({String? code, String name, DateTime at})> history, {
+    List<({String? code, String name, DateTime at, IntakeTypeEntity mealType})>?
+        mealHistory,
+    Map<String, Set<IntakeTypeEntity>> manualMealSlots = const {},
+    DateTime? now,
     int recentLimit = 8,
     int frequentLimit = 12,
+    int mealSlotLimit = 12,
   }) async {
     final customEntries = await _getCustomEntries();
     final assets = await _ensureAssetLoaded();
     final favs = await getFavoriteIds();
+    final effectiveNow = now ?? DateTime.now();
 
     final byId = <String, FoodLibraryItem>{};
     final byName = <String, FoodLibraryItem>{};
@@ -1443,23 +1651,61 @@ class CnFoodDataSource {
     final countByItemId = <String, int>{};
     final matchedItems = <String, FoodLibraryItem>{};
 
-    for (final h in history) {
-      final code = h.code?.trim();
-      final nameKey = h.name.trim().toLowerCase();
-      if (code != null && code.isNotEmpty) {
-        countsById[code] = (countsById[code] ?? 0) + 1;
+    final slotCounts = <IntakeTypeEntity, Map<String, int>>{
+      for (final t in IntakeTypeEntity.values) t: <String, int>{},
+    };
+    final slotLatest = <IntakeTypeEntity, Map<String, DateTime>>{
+      for (final t in IntakeTypeEntity.values) t: <String, DateTime>{},
+    };
+
+    void recordHistory({
+      required String? code,
+      required String name,
+      required DateTime at,
+      IntakeTypeEntity? mealType,
+    }) {
+      final trimmedCode = code?.trim();
+      final nameKey = name.trim().toLowerCase();
+      if (trimmedCode != null && trimmedCode.isNotEmpty) {
+        countsById[trimmedCode] = (countsById[trimmedCode] ?? 0) + 1;
       }
       if (nameKey.isNotEmpty) {
         countsByName[nameKey] = (countsByName[nameKey] ?? 0) + 1;
       }
-      final hit = (code != null && code.isNotEmpty ? byId[code] : null) ??
+      final hit = (trimmedCode != null && trimmedCode.isNotEmpty
+              ? byId[trimmedCode]
+              : null) ??
           (nameKey.isNotEmpty ? byName[nameKey] : null);
-      if (hit == null) continue;
+      if (hit == null) return;
       matchedItems[hit.id] = hit;
       countByItemId[hit.id] = (countByItemId[hit.id] ?? 0) + 1;
       final prev = latestByItemId[hit.id];
-      if (prev == null || h.at.isAfter(prev)) {
-        latestByItemId[hit.id] = h.at;
+      if (prev == null || at.isAfter(prev)) {
+        latestByItemId[hit.id] = at;
+      }
+      if (mealType != null) {
+        final sc = slotCounts[mealType]!;
+        final sl = slotLatest[mealType]!;
+        sc[hit.id] = (sc[hit.id] ?? 0) + 1;
+        final prevSlotAt = sl[hit.id];
+        if (prevSlotAt == null || at.isAfter(prevSlotAt)) {
+          sl[hit.id] = at;
+        }
+      }
+    }
+
+    if (mealHistory != null) {
+      for (final h in mealHistory) {
+        recordHistory(
+          code: h.code,
+          name: h.name,
+          at: h.at,
+          mealType: h.mealType,
+        );
+      }
+    } else {
+      for (final h in history) {
+        recordHistory(code: h.code, name: h.name, at: h.at);
       }
     }
 
@@ -1493,11 +1739,120 @@ class CnFoodDataSource {
       if (item != null) favorites.add(item);
     }
 
+    // 参与补剂 timingTag 自动浮出的候选集合：仅限用户自建、收藏或近 30 天实际用过的补剂
+    final relevantSupplements = <String, FoodLibraryItem>{};
+    for (final c in customEntries) {
+      if (c.item.isSupplement && (c.item.timingTag?.trim().isNotEmpty ?? false)) {
+        relevantSupplements[c.item.id] = c.item;
+      }
+    }
+    for (final item in [...favorites, ...matchedItems.values]) {
+      if (item.isSupplement && (item.timingTag?.trim().isNotEmpty ?? false)) {
+        relevantSupplements.putIfAbsent(item.id, () => item);
+      }
+    }
+
+    final isLateEvening = effectiveNow.hour >= 21 || effectiveNow.hour < 4;
+    final byMealType = <IntakeTypeEntity, List<FoodLibraryItem>>{};
+
+    for (final slot in IntakeTypeEntity.values) {
+      final sc = slotCounts[slot]!;
+      final sl = slotLatest[slot]!;
+      final seen = <String>{};
+      final result = <FoodLibraryItem>[];
+
+      // 1) 手动打标置顶（自建/内置均支持，即便近期未吃过也保留在顶部）
+      final pinned = <FoodLibraryItem>[];
+      for (final entry in manualMealSlots.entries) {
+        if (!entry.value.contains(slot)) continue;
+        final item = byId[entry.key];
+        if (item != null) pinned.add(item);
+      }
+      pinned.sort((a, b) {
+        final cCmp = (sc[b.id] ?? 0).compareTo(sc[a.id] ?? 0);
+        if (cCmp != 0) return cCmp;
+        final totalCmp =
+            (countByItemId[b.id] ?? 0).compareTo(countByItemId[a.id] ?? 0);
+        if (totalCmp != 0) return totalCmp;
+        final ta = sl[a.id] ?? latestByItemId[a.id] ?? DateTime(2000);
+        final tb = sl[b.id] ?? latestByItemId[b.id] ?? DateTime(2000);
+        final tCmp = tb.compareTo(ta);
+        return tCmp != 0 ? tCmp : a.name.compareTo(b.name);
+      });
+      for (final item in pinned) {
+        if (seen.add(item.id)) result.add(item);
+      }
+
+      // 2) 近 30 天该餐次历史高频/最近
+      final slotHistoryIds = sc.entries.toList()
+        ..sort((a, b) {
+          final cCmp = b.value.compareTo(a.value);
+          if (cCmp != 0) return cCmp;
+          final aTag = matchesTimingTagForMeal(
+            matchedItems[a.key]?.timingTag,
+            slot,
+            now: effectiveNow,
+          );
+          final bTag = matchesTimingTagForMeal(
+            matchedItems[b.key]?.timingTag,
+            slot,
+            now: effectiveNow,
+          );
+          if (aTag != bTag) return bTag ? 1 : -1;
+          final ta = sl[a.key] ?? DateTime(2000);
+          final tb = sl[b.key] ?? DateTime(2000);
+          final tCmp = tb.compareTo(ta);
+          if (tCmp != 0) return tCmp;
+          return (countByItemId[b.key] ?? 0)
+              .compareTo(countByItemId[a.key] ?? 0);
+        });
+      for (final entry in slotHistoryIds) {
+        final item = matchedItems[entry.key];
+        if (item != null && seen.add(item.id)) {
+          result.add(item);
+        }
+      }
+
+      // 3) 兼容补剂 timingTag 智能浮出（如睡前在 21:00 后/加餐、随餐在早午晚、练前练后在加餐）
+      final taggedSupplements = <FoodLibraryItem>[
+        for (final item in relevantSupplements.values)
+          if (!seen.contains(item.id) &&
+              matchesTimingTagForMeal(
+                item.timingTag,
+                slot,
+                now: effectiveNow,
+              ))
+            item,
+      ]..sort((a, b) {
+          if (isLateEvening) {
+            final aBed = a.timingTag?.trim() == '睡前';
+            final bBed = b.timingTag?.trim() == '睡前';
+            if (aBed != bBed) return bBed ? 1 : -1;
+          }
+          final aFav = favs.contains(a.id);
+          final bFav = favs.contains(b.id);
+          if (aFav != bFav) return bFav ? 1 : -1;
+          final cCmp =
+              (countByItemId[b.id] ?? 0).compareTo(countByItemId[a.id] ?? 0);
+          if (cCmp != 0) return cCmp;
+          if (a.isUserCustom != b.isUserCustom) {
+            return b.isUserCustom ? 1 : -1;
+          }
+          return a.name.compareTo(b.name);
+        });
+      for (final item in taggedSupplements) {
+        if (seen.add(item.id)) result.add(item);
+      }
+
+      byMealType[slot] = result.take(mealSlotLimit).toList(growable: false);
+    }
+
     return (
       recent: recent,
       frequent: frequent,
       favorites: favorites,
       useCounts: countByItemId,
+      byMealType: byMealType,
     );
   }
 
@@ -1610,7 +1965,12 @@ class CnFoodDataSource {
       }
     }
 
-    scored.sort((a, b) => b.score.compareTo(a.score));
+    scored.sort((a, b) {
+      final byScore = b.score.compareTo(a.score);
+      if (byScore != 0) return byScore;
+      final byLength = a.item.name.length.compareTo(b.item.name.length);
+      return byLength != 0 ? byLength : a.item.id.compareTo(b.item.id);
+    });
     return scored.take(limit).map((e) => e.item).toList();
   }
 
@@ -1685,7 +2045,15 @@ class CnFoodDataSource {
       }
     }
 
-    scored.sort((a, b) => b.score.compareTo(a.score));
+    scored.sort((a, b) {
+      final byScore = b.score.compareTo(a.score);
+      if (byScore != 0) return byScore;
+      final byLength =
+          (a.meal.name ?? '').length.compareTo((b.meal.name ?? '').length);
+      return byLength != 0
+          ? byLength
+          : (a.meal.code ?? '').compareTo(b.meal.code ?? '');
+    });
     return scored.take(limit).map((e) => e.meal).toList();
   }
 
@@ -1697,8 +2065,6 @@ class CnFoodDataSource {
   }
 
   static final _aliasSuffixPattern = RegExp(r'[（(\[［].*$');
-  static final _aliasBracketPattern = RegExp(r'[\[［]([^\]］]+)[\]］]');
-  static final _aliasDelimiterPattern = RegExp(r'[、，,/／\s]+');
 
   static int _formPenalty(_CnFoodEntry entry, String q) {
     final name = entry.nameLower;
@@ -1725,32 +2091,17 @@ class CnFoodDataSource {
     return penalty;
   }
 
-  static bool _matchesBracketAlias(String nameLower, String q) {
-    for (final m in _aliasBracketPattern.allMatches(nameLower)) {
-      final inner = m.group(1);
-      if (inner == null) continue;
-      for (final part in inner.split(_aliasDelimiterPattern)) {
-        if (part.trim() == q) return true;
-      }
-    }
-    return false;
-  }
-
   static int _scoreQueryEntry(
     _CnFoodEntry entry,
     String q,
     List<int> qUnits,
   ) {
     final nameLower = entry.nameLower;
+    final tier = mealMatchTier(nameLower, q, baseName: entry.baseName);
     int rawScore;
-    if (nameLower == q) {
-      rawScore = 140;
-    } else if (entry.baseName == q || _matchesBracketAlias(nameLower, q)) {
-      rawScore = 125;
-    } else if (nameLower.startsWith(q)) {
-      rawScore = 100 - (nameLower.length - q.length).clamp(0, 20);
-    } else if (nameLower.contains(q)) {
-      rawScore = 72 - (nameLower.length - q.length).clamp(0, 20);
+    if (tier > 0) {
+      // Keep each tier separate even after form penalties and personal boosts.
+      rawScore = tier * 1000;
     } else if (entry.categoryLower.contains(q)) {
       rawScore = 45;
     } else if (qUnits.length >= 2) {

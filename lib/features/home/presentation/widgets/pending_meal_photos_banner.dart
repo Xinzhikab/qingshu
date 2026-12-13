@@ -456,6 +456,7 @@ class _PendingMealQueueSheetState extends State<_PendingMealQueueSheet> {
                                         item.capturedAt,
                                         widget.usesImperialUnits,
                                         initialPhotoPath: item.imagePath,
+                                        pendingPhotoId: item.id,
                                       ),
                                     );
                                   },

@@ -192,8 +192,10 @@ class OpenAiCompatibleMealItemsApi implements MealItemsApi {
     required MealContent content,
     required String system,
   }) async {
+    final budget = Stopwatch()..start();
     try {
       return await _sendRequest(
+        budget: budget,
         content: content,
         system: system,
         useTools: true,
@@ -213,6 +215,7 @@ class OpenAiCompatibleMealItemsApi implements MealItemsApi {
       return _sendRequest(
         content: content,
         system: '$system$_jsonFallbackInstruction',
+        budget: budget,
         useTools: false,
       );
     }
@@ -221,6 +224,7 @@ class OpenAiCompatibleMealItemsApi implements MealItemsApi {
   Future<MealTextParseResult> _sendRequest({
     required MealContent content,
     required String system,
+    required Stopwatch budget,
     required bool useTools,
   }) async {
     final body = jsonEncode({
@@ -268,6 +272,8 @@ class OpenAiCompatibleMealItemsApi implements MealItemsApi {
 
     final http.Response response;
     try {
+      final remaining = timeout - budget.elapsed;
+      if (remaining <= Duration.zero) throw TimeoutException('budget exhausted');
       response = await _client
           .post(
             endpoint,
@@ -289,7 +295,7 @@ class OpenAiCompatibleMealItemsApi implements MealItemsApi {
             },
             body: body,
           )
-          .timeout(timeout);
+          .timeout(remaining);
     } on InsecureDestinationException {
       // Ahead of the catch-all, which would report this as `transient` and
       // send the user to check a connection the app deliberately never

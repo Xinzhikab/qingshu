@@ -52,6 +52,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
 
   HealthSyncPreferences _prefs = const HealthSyncPreferences();
   HealthPermissionStatus _permStatus = HealthPermissionStatus.empty;
+  HealthFullSyncResult? _lastResult;
   HealthTodaySnapshot _snapshot = HealthTodaySnapshot.empty;
 
   HealthFullSyncService? get _fullSync =>
@@ -99,11 +100,20 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
 
   Future<void> _updatePrefs(HealthSyncPreferences next) async {
     HapticFeedback.selectionClick();
-    setState(() => _prefs = next);
+    final previous = _prefs;
+    setState(() { _busy = true; _prefs = next; _lastResult = null; });
     try {
       await next.save();
+      final snapshot = await _fullSync?.readTodaySnapshot();
+      if (mounted && snapshot != null) setState(() => _snapshot = snapshot);
     } catch (e) {
       _log.warning('Failed to persist HealthSyncPreferences: $e');
+      if (mounted) {
+        setState(() => _prefs = previous);
+        _showMessage('同步设置保存失败，请重试');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -215,6 +225,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
         await _reloadConfigFields();
         if (!mounted) return;
         setState(() {
+          _lastResult = result;
           _snapshot = result.snapshot;
           _permStatus = result.permissionStatus;
         });
@@ -238,9 +249,8 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
     } catch (error, stackTrace) {
       _log.warning('Health Connect sync failed', error, stackTrace);
       if (!mounted) return;
-      _showMessage(
-        S.of(context).healthSyncPermissionDeniedLabel(healthPlatformName),
-      );
+      setState(() { _lastResult = null; _snapshot = const HealthTodaySnapshot(failed:true); });
+      _showMessage('同步失败，请检查健康连接后重试');
     }
   }
 
@@ -570,14 +580,25 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
     final totalKcal = _snapshot.totalCaloriesKcal;
     final steps = _snapshot.steps;
     final weight = _snapshot.latestWeightKg;
-    final bodyFat = _snapshot.latestBodyFatPct;
+    final result = _lastResult;
+    String metric(bool enabled, String permission, String? value, {bool alternate = false}) {
+      if (!enabled) return '已关闭';
+      if (_snapshot.failed) return '同步失败';
+      if (Platform.isAndroid && !_permStatus.has(permission) && !alternate) return '未授权';
+      return value ?? '暂无数据';
+    }
+    final weightStatus = !_prefs.writeWeight ? '已关闭' :
+        result?.failures.contains('体重写回') == true ? '同步失败' :
+        !_permStatus.has('WRITE_WEIGHT') ? '未授权' :
+        result == null ? '待同步' : result.weightsExported == 0 ? '暂无数据' :
+        '已向 Health Connect 提交 ${result.weightsExported} 条';
     final water = _snapshot.hydrationMl;
 
     final permBadgeColor = _permStatus.allGranted
         ? scheme.primary
         : (_permStatus.anyGranted ? palette.fatColor : scheme.error);
     final permLabel = Platform.isAndroid
-        ? '已授权 ${_permStatus.grantedCount}/${_permStatus.totalCount} 项'
+        ? (_permStatus.totalCount == 0 ? '权限状态未知' : !_permStatus.anyGranted ? '未授权' : _permStatus.allGranted ? '已授权' : '部分授权 ${_permStatus.grantedCount}/${_permStatus.totalCount}')
         : (_importEnabled ? '已连接' : '未连接');
 
     return AppCard(
@@ -634,6 +655,9 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
             ],
           ),
           const SizedBox(height: Dimens.spacing12),
+          if (Platform.isAndroid) Text('体重写回：$weightStatus', style: text.bodySmall),
+          if (result != null && result.failures.isNotEmpty)
+            Text('同步失败：${result.failures.join('、')}', style: text.bodySmall?.copyWith(color: scheme.error)),
           // 2x2 统一等高今日实时指标网格
           Row(
             children: [
@@ -643,14 +667,9 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                   palette: palette,
                   text: text,
                   label: '今日活动消耗',
-                  value: activeKcal == null
-                      ? '未授权'
-                      : '${activeKcal.round()} kcal',
-                  hint: (activeKcal != null &&
-                          activeKcal == 0 &&
-                          totalKcal != null &&
-                          totalKcal > 0)
-                      ? '总消耗 ${totalKcal.round()} kcal（含基础代谢）'
+                  value: metric(_prefs.readActiveCalories,'READ_ACTIVE_CALORIES_BURNED',activeKcal == null || activeKcal == 0 ? null : '${activeKcal.round()} kcal', alternate:_permStatus.has('READ_TOTAL_CALORIES_BURNED')),
+                  hint: !_prefs.readActiveCalories ? '已停止读取' : (totalKcal ?? 0) > 0
+                      ? (activeKcal ?? 0) > 0 ? '按短时总消耗估算' : '全天总消耗未计入'
                       : '不含基础代谢',
                   accent: palette.proteinColor,
                 ),
@@ -662,8 +681,8 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                   palette: palette,
                   text: text,
                   label: '今日步数',
-                  value: steps == null ? '未授权' : '$steps 步',
-                  hint: steps == 0 ? '手表/系统暂未写入步数' : 'Health Connect 聚合',
+                  value: metric(_prefs.readSteps,'READ_STEPS',steps == null || steps == 0 ? null : '$steps 步'),
+                  hint: !_prefs.readSteps ? '已停止读取' : steps == 0 ? '手表/系统暂未写入步数' : 'Health Connect 聚合',
                   accent: palette.carbsColor,
                 ),
               ),
@@ -678,12 +697,8 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                   palette: palette,
                   text: text,
                   label: '最新体重',
-                  value: weight == null
-                      ? '暂无数据'
-                      : '${weight.toStringAsFixed(1)} kg',
-                  hint: bodyFat != null
-                      ? '体脂 ${bodyFat.toStringAsFixed(1)}%'
-                      : '已同步至体重记录',
+                  value: metric(_prefs.readWeight,'READ_WEIGHT',weight == null ? null : '${weight.toStringAsFixed(1)} kg'),
+                  hint: !_prefs.readWeight ? '已停止读取' : _snapshot.latestWeightSource ?? 'Health Connect',
                   accent: palette.fatColor,
                 ),
               ),
@@ -694,8 +709,8 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
                   palette: palette,
                   text: text,
                   label: '今日饮水',
-                  value: water == null ? '未授权' : '${water.round()} ml',
-                  hint: '双向同步饮水总量',
+                  value: metric(_prefs.readHydration,'READ_HYDRATION',water == null || water == 0 ? null : '${water.round()} ml'),
+                  hint: _prefs.readHydration ? 'Health Connect 聚合' : '已停止读取',
                   accent: scheme.primary,
                 ),
               ),

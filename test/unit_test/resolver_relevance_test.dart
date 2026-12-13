@@ -129,18 +129,23 @@ void main() {
       expect(names(rankForResolution(rows, 'toast')).first, 'Toast');
     });
 
-    test('own content outranks remote results regardless of score', () {
-      // A custom meal with a weaker text match must still come first —
-      // the tier from mergeAndRankMeals is preserved, not re-sorted away.
-      final rows = [
+    test('weak own content no longer hijacks an exact standard match', () {
+      // Unified relevance scoring (v3.5.35 P0-1): a custom meal with a weaker
+      // text match must not outrank an exact standard match, while a strong
+      // custom match still gets a small preference bonus over remote ties.
+      final weakRows = [
         meal('Egg'),
         meal('My scrambled eggs recipe', source: MealSourceEntity.custom),
       ];
+      final weakRanked = rankForResolution(weakRows, 'eggs');
+      expect(names(weakRanked).first, 'Egg');
 
-      final ranked = rankForResolution(rows, 'eggs');
-
-      expect(ranked.first.source, MealSourceEntity.custom);
-      expect(names(ranked).last, 'Egg');
+      final strongRows = [
+        meal('Egg'),
+        meal('Egg', source: MealSourceEntity.custom),
+      ];
+      final strongRanked = rankForResolution(strongRows, 'egg');
+      expect(strongRanked.first.source, MealSourceEntity.custom);
     });
 
     test('a brand-only match scores below the same match on the name', () {

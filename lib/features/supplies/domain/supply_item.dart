@@ -8,6 +8,7 @@ class SupplyItem {
   final String category;
   final String unit;
   final double capacity;
+  final double packageQuantity;
   final double consumePerUse;
   final int usesPerDay;
   final double thresholdQuantity;
@@ -30,6 +31,7 @@ class SupplyItem {
     required this.category,
     required this.unit,
     required this.capacity,
+    double? packageQuantity,
     required this.consumePerUse,
     this.usesPerDay = 1,
     this.thresholdQuantity = 0,
@@ -41,7 +43,7 @@ class SupplyItem {
     this.checkedCountToday = 0,
     this.linkedFoodId,
     this.gramsPerUnit,
-  });
+  }) : packageQuantity = packageQuantity ?? capacity;
 
   double get remainingQuantity =>
       (capacity - consumedQuantity - stocktakeAdjustment).clamp(0.0, double.infinity);
@@ -212,6 +214,7 @@ class SupplyItem {
     String? category,
     String? unit,
     double? capacity,
+    double? packageQuantity,
     double? consumePerUse,
     int? usesPerDay,
     double? thresholdQuantity,
@@ -232,6 +235,7 @@ class SupplyItem {
       category: category ?? this.category,
       unit: unit ?? this.unit,
       capacity: capacity ?? this.capacity,
+      packageQuantity: packageQuantity ?? this.packageQuantity,
       consumePerUse: consumePerUse ?? this.consumePerUse,
       usesPerDay: usesPerDay ?? this.usesPerDay,
       thresholdQuantity: thresholdQuantity ?? this.thresholdQuantity,
@@ -254,6 +258,7 @@ class SupplyItem {
         'category': category,
         'unit': unit,
         'capacity': capacity,
+        'packageQuantity': packageQuantity,
         'consumePerUse': consumePerUse,
         'usesPerDay': usesPerDay,
         'thresholdQuantity': thresholdQuantity,
@@ -274,6 +279,7 @@ class SupplyItem {
         name: map['name'] as String,
         category: (map['category'] as String?) ?? '日用',
         unit: (map['unit'] as String?) ?? '次',
+        packageQuantity: (map['packageQuantity'] as num?)?.toDouble(),
         capacity: (map['capacity'] as num?)?.toDouble() ?? 0.0,
         consumePerUse: (map['consumePerUse'] as num?)?.toDouble() ?? 1.0,
         usesPerDay: (map['usesPerDay'] as num?)?.toInt() ?? 1,

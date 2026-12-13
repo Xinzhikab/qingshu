@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:opennutritracker/features/supplies/data/supplies_repository.dart';
-import 'package:opennutritracker/features/supplies/domain/supply_item.dart';
 
 /// 喝水档位与「日用」物品（如瓶装水/苏打水）自动扣减联动配置。
 class WaterSupplyLinkConfig {
@@ -45,7 +44,6 @@ class WaterSupplyLinkConfig {
 class WaterSupplyLinkStore {
   static const _boxName = 'WaterSupplyLinkBox';
   static const _configKey = 'config_v1';
-  static String? _lastDeductedSupplyId;
 
   static Future<Box<String>> _openBox() async {
     return Hive.openBox<String>(_boxName);
@@ -72,71 +70,24 @@ class WaterSupplyLinkStore {
   }
 
   /// 喝水记录时按档位自动扣除对应日用物品 1 次（返回扣减的物品名，未命中返回 null）。
-  static Future<String?> deductForWaterMl(int ml) async {
+  static Future<String?> deductForWaterMl(int ml, {
+    String? sourceRecordId,
+    DateTime? businessDate,
+  }) async {
     final cfg = await load();
-    if (!cfg.enabled) {
-      _lastDeductedSupplyId = null;
-      return null;
-    }
-    final supplyId = cfg.tierToSupplyId[ml];
-    if (supplyId == null || supplyId.isEmpty) {
-      _lastDeductedSupplyId = null;
-      return null;
-    }
-
-    final repo = SuppliesRepository();
-    final items = await repo.loadAll();
-    SupplyItem? target;
-    for (final item in items) {
-      if (item.id == supplyId) {
-        target = item;
-        break;
-      }
-    }
-    if (target == null) {
-      _lastDeductedSupplyId = null;
-      return null;
-    }
-
-    final now = DateTime.now();
-    final todayKey =
-        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-    final prevTodayCount =
-        target.lastCheckDateKey == todayKey ? target.checkedCountToday : 0;
-    final updated = target.copyWith(
-      consumedQuantity: target.consumedQuantity + target.consumePerUse,
-      lastCheckDateKey: todayKey,
-      checkedCountToday: prevTodayCount + 1,
+    return SuppliesRepository().recordWater(
+      cfg.enabled ? cfg.tierToSupplyId[ml] : null,
+      sourceRecordId: sourceRecordId,
+      businessDate: businessDate,
     );
-    await repo.upsert(updated);
-    _lastDeductedSupplyId = target.id;
-    return target.name;
   }
 
-  /// 撤回上次喝水时同步撤销刚才那次日用扣减。
-  static Future<void> undoLastDeduction() async {
-    final supplyId = _lastDeductedSupplyId;
-    if (supplyId == null) return;
-    _lastDeductedSupplyId = null;
-
+  static Future<void> undoLastDeduction({String? sourceRecordId}) async {
     final repo = SuppliesRepository();
-    final items = await repo.loadAll();
-    final now = DateTime.now();
-    final todayKey =
-        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-    for (final item in items) {
-      if (item.id == supplyId) {
-        final todayCount =
-            item.lastCheckDateKey == todayKey ? item.checkedCountToday : 0;
-        final updated = item.copyWith(
-          consumedQuantity:
-              (item.consumedQuantity - item.consumePerUse).clamp(0.0, 999999.0),
-          lastCheckDateKey: todayKey,
-          checkedCountToday: todayCount > 0 ? todayCount - 1 : 0,
-        );
-        await repo.upsert(updated);
-        break;
-      }
+    if (sourceRecordId == null) {
+      await repo.undoLastWater();
+    } else {
+      await repo.reverseRecord(sourceType: 'water', sourceRecordId: sourceRecordId);
     }
   }
 }

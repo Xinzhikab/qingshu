@@ -65,6 +65,7 @@ class _DailyDietAnalysisSheetContentState
   bool _syncingMine = false;
   String? _syncStatusText;
   String? _partnerFetchError;
+  Future<Map<String,dynamic>>? _nutrition;
   DailyDietSnapshot? _partnerSnapshot;
   DailyDietAnalysisResult? _result;
   String? _aiNotice;
@@ -135,8 +136,11 @@ class _DailyDietAnalysisSheetContentState
     }
 
     try {
+      final nutrition = _nutrition = targetSnapshot.nutritionContext()
+          .catchError((Object _) => <String,dynamic>{});
       final aiResult = await DailyDietAnalysisService.analyzeWithAi(
         targetSnapshot,
+        nutrition: nutrition,
         subjectName: subjectName,
       );
       if (!mounted) return;
@@ -423,7 +427,7 @@ class _DailyDietAnalysisSheetContentState
                     label: '蛋白',
                     value: '$proteinPct%',
                     sub: '${s.proteinIntake.round()}g',
-                    color: const Color(0xFF45B889),
+                    color: scheme.secondary,
                     palette: palette,
                   ),
                 ),
@@ -433,7 +437,7 @@ class _DailyDietAnalysisSheetContentState
                     label: '碳水',
                     value: '$carbsPct%',
                     sub: '${s.carbsIntake.round()}g',
-                    color: const Color(0xFF3B82F6),
+                    color: scheme.primary,
                     palette: palette,
                   ),
                 ),
@@ -443,7 +447,7 @@ class _DailyDietAnalysisSheetContentState
                     label: '饮水',
                     value: '$waterPct%',
                     sub: '${s.waterMlToday}ml',
-                    color: const Color(0xFF0EA5E9),
+                    color: scheme.tertiary,
                     palette: palette,
                   ),
                 ),
@@ -534,6 +538,32 @@ class _DailyDietAnalysisSheetContentState
             ),
             const SizedBox(height: 12),
 
+            FutureBuilder<Map<String,dynamic>>(
+              key: ObjectKey(_nutrition),
+              future: _nutrition,
+              builder: (context, snapshot) {
+                if (!snapshot.hasData) return const SizedBox.shrink();
+                final info = DailyDietAnalysisService.formatNutrition(snapshot.data!);
+                return Column(children: [
+                  if (info.micros.isNotEmpty || s.totalMealCount > 0)
+                    _InsightCard(
+                      title: '微量元素',
+                      icon: Icons.grain_rounded,
+                      accent: scheme.secondary,
+                      palette: palette,
+                      items: [
+                        if (info.incomplete) '数据不完整，≥ 仅表示已记录的下界。',
+                        ...info.micros.where((line) => !line.contains('：未知')),
+                      ],
+                    ),
+                  if (info.supplements.isNotEmpty)
+                    _InsightCard(title: '补剂与活性成分', icon: Icons.medication_outlined,
+                      accent: scheme.tertiary, palette: palette, items: info.supplements),
+                  const SizedBox(height: 10),
+                ]);
+              },
+            ),
+
             // 查看结伴对象时，顺带展示 TA 的今日餐食明细卡
             if (_viewingPartner && _partnerSnapshot != null) ...[
               _PartnerMealsCard(
@@ -549,7 +579,7 @@ class _DailyDietAnalysisSheetContentState
               _InsightCard(
                 title: '做得不错',
                 icon: Icons.check_circle_rounded,
-                accent: const Color(0xFF2FA97A),
+                accent: scheme.secondary,
                 items: res.highlights,
                 palette: palette,
               ),
@@ -560,7 +590,7 @@ class _DailyDietAnalysisSheetContentState
               _InsightCard(
                 title: '需要注意',
                 icon: Icons.error_outline_rounded,
-                accent: const Color(0xFFE58B2E),
+                accent: scheme.tertiary,
                 items: res.gaps,
                 palette: palette,
               ),
@@ -731,9 +761,9 @@ class _ScoreHeroCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final scoreColor = result.score >= 80
-        ? const Color(0xFF2FA97A)
+        ? scheme.secondary
         : result.score >= 65
-            ? const Color(0xFFE58B2E)
+            ? scheme.tertiary
             : scheme.error;
 
     return AppCard(

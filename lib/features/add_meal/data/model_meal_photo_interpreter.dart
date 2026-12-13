@@ -47,15 +47,19 @@ You do not calculate calories directly, but you MUST estimate realistic
 EDIBLE portion weights/volumes (可食部克重) so the database calculates accurate calories.
 
 Rules:
-- IMPORTANT: List EVERY distinct food item visible in the meal (e.g. rice, meat,
-  every visible side dish/vegetable/starch such as wings, feet, corn, rice cake,
-  potato). Never return only 1 item when multiple foods are visible in the photo.
+- List each separate dish, staple, side and drink once. For recognizable
+  mixed dishes (番茄炒蛋、青椒炒肉), return the whole dish OR its visible
+  ingredients if uncertain, never both. Do not invent oil or condiments.
+- Preserve cooking methods (红烧、油炸、清蒸) and dry/cooked distinctions.
+  Estimate soup as one dish in ml if consumed as soup. For noodle/hotpot
+  bowls count drained solids; only add separately consumed broth once.
+- Check that the sum fits the visible plate/bowl and serving size.
 - "query" MUST be a standard, concise base food name in the user's language
   without cut/shape/origin adjectives so it matches the food database cleanly:
   e.g. use "白米饭" (not "五常大米"), "鸡翅" (not "鸡中翅"), "鸡爪" (not "糯鸡爪"),
   "玉米" (not "玉米段"), "年糕" (not "年糕条"), "土豆" (not "土豆块").
 - CRITICAL — estimate EDIBLE cooked weight (可食部熟重, excluding bones, corn cobs,
-  shells, and soup broth) using "quantity" + "unit" ("g" or "ml"):
+  shells, and unconsumed broth) using "quantity" + "unit" ("g" or "ml"):
   * Takeout small bowl of cooked rice: ~150-180 g
   * 2 medium chicken wings (edible meat only, no bones): ~50-60 g
   * 2 chicken feet (edible skin/tendon only, no bones): ~35-45 g

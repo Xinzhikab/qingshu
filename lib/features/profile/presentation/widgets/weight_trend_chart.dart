@@ -140,12 +140,12 @@ class _WeightTrendChartState extends State<WeightTrendChart> {
     final inWindow =
         widget.entries
             .where(
-              (e) => !e.date.isBefore(windowStart) && !e.date.isAfter(today),
+              (e) => !e.date.isBefore(windowStart) && e.date.isBefore(dayAt(widget.windowDays)),
             )
             .toList()
           ..sort((a, b) => a.date.compareTo(b.date));
 
-    if (inWindow.length < 2) {
+    if (inWindow.isEmpty) {
       return Padding(
         key: const Key('weightHistoryChartEmptyState'),
         padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
@@ -179,7 +179,7 @@ class _WeightTrendChartState extends State<WeightTrendChart> {
                 .compute(widget.entries)
                 .where((p) =>
                     !p.date.isBefore(windowStart) &&
-                    !p.date.isAfter(today)))
+                    p.date.isBefore(dayAt(widget.windowDays))))
           FlSpot(dayIndex(point.date).toDouble(), _toChartY(point.weightKg)),
     ];
     final maByX = <int, double>{

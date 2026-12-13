@@ -62,6 +62,13 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
 
   DateTime currentDay = DateTime.now();
   DateTime? selectedDay;
+  int _generation = 0;
+
+  @override
+  Future<void> close() {
+    ++_generation;
+    return super.close();
+  }
 
   HomeBloc(
     this._getConfigUsecase,
@@ -83,6 +90,7 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
   }) : _calorieWidgetStore = calorieWidgetStore ?? HomeWidgetCalorieStore(),
        super(HomeInitial()) {
     on<SelectHomeDayEvent>((event, emit) {
+      ++_generation;
       final picked = DateTime(event.day.year, event.day.month, event.day.day);
       final today = DateTime(currentDay.year, currentDay.month, currentDay.day);
       selectedDay = picked == today ? null : picked;
@@ -90,6 +98,7 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
     });
 
     on<LoadItemsEvent>((event, emit) async {
+      final request = ++_generation;
       // 已有加载态数据时原地刷新，避免切换日期或批量删除时整页闪烁/数字从 0 抽动
       if (state is! HomeLoadedState) {
         emit(HomeLoadingState());
@@ -99,6 +108,7 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
       final widgetGeneration = _calorieWidgetStore.generation;
 
       final configData = await _getConfigUsecase.getConfig();
+      if (request != _generation) return;
       final dayStartOffsetHours = configData.dayStartOffsetHours;
       final dayStartOffsetMinutes = configData.dayStartOffsetMinutes;
       final loadDay = DayBoundaryCalc.currentLogicalDayMinutes(
@@ -267,6 +277,7 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
         totalKcalGoal,
       );
 
+      if (request != _generation) return;
       emit(
         HomeLoadedState(
           showDisclaimerDialog: showDisclaimerDialog,
@@ -310,10 +321,18 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
             caloriesProfile: user.caloriesProfile,
           ),
           waterIntakes: waterIntakes,
+          currentDay: loadDay,
+          dayStartOffsetTotalMinutes: configData.dayStartOffsetTotalMinutes,
           selectedDay: targetDay,
           recentDayFillRatios: fillRatios,
         ),
       );
+      if (targetDay != loadDay ||
+          loadDay != DayBoundaryCalc.currentLogicalDayMinutes(
+            configData.dayStartOffsetTotalMinutes,
+          )) {
+        return;
+      }
       await _publishCalorieWidget(
         consumedKcal: totalKcalIntake,
         goalKcal: totalKcalGoal,
@@ -385,10 +404,10 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
     // The day, the entry and its row under one lock, so no boundary move
     // or reconciliation lands between them (#1317).
     final dateTime = await withTrackedDayLockOnProfile(() async {
-      final dateTime = await _currentLogicalDay();
       // Get old intake values
       final oldIntakeObject = await _getIntakeUsecase.getIntakeById(intakeId);
       if (oldIntakeObject == null) return null;
+      final dateTime = await _entryDay(oldIntakeObject.dateTime);
       final newIntakeObject = await _updateIntakeUsecase.updateIntake(
         intakeId,
         fields,
@@ -444,7 +463,7 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
   Future<void> deleteIntakeItem(IntakeEntity intakeEntity) async {
     // Held across the day, the entry and its row (#1317).
     final dateTime = await withTrackedDayLockOnProfile(() async {
-      final dateTime = await _currentLogicalDay();
+      final dateTime = await _entryDay(intakeEntity.dateTime);
       await _deleteIntakeUsecase.deleteIntake(intakeEntity);
       await _addTrackedDayUseCase.removeDayCaloriesTracked(
         dateTime,
@@ -469,7 +488,10 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
   Future<void> deleteUserActivityItem(UserActivityEntity activityEntity) async {
     // Held across the day, the entry and its goal (#1317).
     final dateTime = await withTrackedDayLockOnProfile(() async {
-      final dateTime = await _currentLogicalDay();
+      final dateTime = await _entryDay(
+        activityEntity.date,
+        clockReading: activityEntity.externalId != null,
+      );
       await _deleteUserActivityUsecase.deleteUserActivity(activityEntity);
       await _addTrackedDayUseCase.reduceDayCalorieGoal(
         dateTime,
@@ -505,7 +527,10 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
   ) async {
     // Held across the day, the entry and its goal (#1317).
     final dateTime = await withTrackedDayLockOnProfile(() async {
-      final dateTime = await _currentLogicalDay();
+      final dateTime = await _entryDay(
+        activityEntity.date,
+        clockReading: activityEntity.externalId != null,
+      );
       final newActivity = await _updateUserActivityUsecase.updateUserActivity(
         activityEntity,
         newDuration,
@@ -548,26 +573,17 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
   /// when the user is viewing/backfilling a past day instead of today.
   Future<void> addWaterIntake(int amountMl, {DateTime? forDay}) async {
     if (amountMl <= 0) return;
-    final now = DateTime.now();
     final targetDay = forDay ?? selectedDay;
-    final DateTime entryTime;
-    if (targetDay == null) {
-      entryTime = now;
-    } else {
-      final isToday = targetDay.year == now.year &&
-          targetDay.month == now.month &&
-          targetDay.day == now.day;
-      entryTime = isToday
-          ? now
-          : DateTime(
-              targetDay.year,
-              targetDay.month,
-              targetDay.day,
-              12,
-              now.minute,
-              now.second,
-            );
-    }
+    final config = await _getConfigUsecase.getConfig();
+    final now = DateTime.now();
+    final offset = config.dayStartOffsetTotalMinutes;
+    final today = DayBoundaryCalc.logicalDayOfMinutes(now, offset);
+    final entryTime = targetDay == null ||
+            DateTime(targetDay.year, targetDay.month, targetDay.day) == today
+        ? now
+        : DateTime(targetDay.year, targetDay.month, targetDay.day)
+            .add(Duration(minutes: offset))
+            .add(now.difference(today.add(Duration(minutes: offset))));
     final entry = WaterIntakeEntity(
       id: 'water-${now.microsecondsSinceEpoch}',
       dateTime: entryTime,
@@ -597,16 +613,13 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
     return true;
   }
 
-  /// #139: tracked-day deltas (calories, macros) must land on the
-  /// user's logical "today" — for someone on a 04:30 boundary, a 02:00
-  /// edit still updates yesterday's totals. We resolve the offset on
-  /// each call so the most recent setting wins without needing the
-  /// bloc to cache it explicitly. The follow-up to #139 reads the
-  /// total-minutes value so the minute component (0-59) is honoured.
-  Future<DateTime> _currentLogicalDay() async {
+  // Manual midnight labels are dates. Imported activities use clock time.
+  Future<DateTime> _entryDay(DateTime moment, {bool clockReading = false}) async {
     final config = await _getConfigUsecase.getConfig();
-    return DayBoundaryCalc.currentLogicalDayMinutes(
+    return DayBoundaryCalc.dayLabelOf(
+      moment,
       config.dayStartOffsetTotalMinutes,
+      clockReading: clockReading,
     );
   }
 }

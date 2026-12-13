@@ -19,6 +19,7 @@ import 'package:opennutritracker/core/utils/calc/day_boundary_calc.dart';
 
 /// Structured summary returned by a full bi-directional Health Connect sync.
 class HealthFullSyncResult {
+  final Set<String> failures;
   final int activitiesSynced;
   final int weightsImported;
   final int hydrationImportedDays;
@@ -30,6 +31,7 @@ class HealthFullSyncResult {
   final HealthPermissionStatus permissionStatus;
 
   const HealthFullSyncResult({
+    this.failures = const {},
     this.activitiesSynced = 0,
     this.weightsImported = 0,
     this.hydrationImportedDays = 0,
@@ -59,8 +61,9 @@ class HealthFullSyncResult {
     if (exercisesExported > 0) parts.add('写入运动 $exercisesExported 条');
     if (weightsExported > 0) parts.add('写入体重 $weightsExported 条');
     if (hydrationExportedDays > 0) parts.add('写入饮水 $hydrationExportedDays 天');
-    if (parts.isEmpty) return '已同步完成，暂无新的变更';
-    return '同步完成：${parts.join(' · ')}';
+    if (failures.isNotEmpty) parts.add('同步失败：${failures.join('、')}');
+    if (permissionStatus.totalCount > 0 && !permissionStatus.allGranted) parts.add(permissionStatus.anyGranted ? '部分授权，请检查缺失权限' : '未授权');
+    return parts.isEmpty ? '暂无新数据' : parts.join(' · ');
   }
 }
 
@@ -76,6 +79,7 @@ class HealthFullSyncService {
   static const _backgroundDebounce = Duration(minutes: 5);
 
   final _log = Logger(_logName);
+  final bool _android;
   final HealthConnectWorkoutReader _reader;
   final ImportWorkoutsUsecase _importWorkoutsUsecase;
   final ConfigRepository _configRepository;
@@ -99,10 +103,11 @@ class HealthFullSyncService {
     this._getWaterIntakeUsecase,
     this._addWaterIntakeUsecase, {
     HealthConnectWorkoutReader? reader,
-  }) : _reader = reader ?? HealthConnectWorkoutReader();
+    bool? android,
+  }) : _android = android ?? Platform.isAndroid, _reader = reader ?? HealthConnectWorkoutReader();
 
   Future<HealthPermissionStatus> getPermissionStatus() async {
-    if (!Platform.isAndroid) return HealthPermissionStatus.empty;
+    if (!_android) return HealthPermissionStatus.empty;
     try {
       return await _reader.getPermissionStatus();
     } catch (e) {
@@ -112,12 +117,12 @@ class HealthFullSyncService {
   }
 
   Future<HealthPermissionStatus> requestAllPermissions() async {
-    if (!Platform.isAndroid) return HealthPermissionStatus.empty;
+    if (!_android) return HealthPermissionStatus.empty;
     return await _reader.requestAllHealthPermissions();
   }
 
   Future<HealthTodaySnapshot> readTodaySnapshot() async {
-    if (!Platform.isAndroid) return HealthTodaySnapshot.empty;
+    if (!_android) return HealthTodaySnapshot.empty;
     try {
       final config = await _configRepository.getConfig();
       final now = DateTime.now();
@@ -128,10 +133,12 @@ class HealthFullSyncService {
         today.month,
         today.day,
       ).add(Duration(minutes: offsetMinutes));
-      return await _reader.readTodaySnapshot(from: from, to: now);
+      final prefs = await HealthSyncPreferences.load();
+      if (!prefs.readWeight && !prefs.readSteps && !prefs.readActiveCalories && !prefs.readHydration) return HealthTodaySnapshot.empty;
+      return await _reader.readTodaySnapshot(from: from, to: now, prefs: prefs);
     } catch (e) {
       _log.warning('Failed to read today Health Connect snapshot: $e');
-      return HealthTodaySnapshot.empty;
+      return const HealthTodaySnapshot(failed: true);
     }
   }
 
@@ -170,6 +177,11 @@ class HealthFullSyncService {
     final now = DateTime.now();
     final offsetMinutes = config.dayStartOffsetTotalMinutes;
 
+    final failures = <String>{};
+    final permStatus = await getPermissionStatus();
+    if (_android && permStatus.totalCount == 0) {
+      return const HealthFullSyncResult(failures: {'权限查询'}, snapshot: HealthTodaySnapshot(failed: true));
+    }
     var activitiesSynced = 0;
     var weightsImported = 0;
     var hydrationImportedDays = 0;
@@ -179,15 +191,17 @@ class HealthFullSyncService {
     var hydrationExportedDays = 0;
 
     // 1. Activities & daily active calories (Read)
-    if (prefs.readActiveCalories || prefs.readWorkouts) {
+    if ((prefs.readActiveCalories || prefs.readWorkouts) &&
+        (!_android || permStatus.has('READ_ACTIVE_CALORIES_BURNED') || permStatus.has('READ_TOTAL_CALORIES_BURNED'))) {
       try {
         activitiesSynced = await _importWorkoutsUsecase.importNow();
       } catch (e) {
+        failures.add('运动读取');
         _log.warning('Activity/calorie sync step failed: $e');
       }
     }
 
-    if (Platform.isAndroid) {
+    if (_android) {
       final recentWindows = _buildRecentDayWindows(
         now: now,
         days: _syncLookbackDays,
@@ -195,69 +209,76 @@ class HealthFullSyncService {
       );
 
       // 2. Weight (Read)
-      if (prefs.readWeight) {
+      if (prefs.readWeight && (permStatus.has('READ_WEIGHT'))) {
         try {
           weightsImported = await _importWeights(now);
         } catch (e) {
+          failures.add('体重读取');
           _log.warning('Weight import failed: $e');
         }
       }
 
       // 3. Hydration (Read)
-      if (prefs.readHydration) {
+      if (prefs.readHydration && (permStatus.has('READ_HYDRATION'))) {
         try {
           hydrationImportedDays = await _importHydration(
             recentWindows,
             offsetMinutes,
           );
         } catch (e) {
+          failures.add('饮水读取');
           _log.warning('Hydration import failed: $e');
         }
       }
 
       // 4. Nutrition (Write)
-      if (prefs.writeNutrition) {
+      if (prefs.writeNutrition && (permStatus.has('WRITE_NUTRITION'))) {
         try {
           nutritionExported = await _exportNutrition(now);
         } catch (e) {
+          failures.add('饮食写回');
           _log.warning('Nutrition export failed: $e');
         }
       }
 
       // 5. Manual Exercises (Write)
-      if (prefs.writeExercise) {
+      if (prefs.writeExercise && (permStatus.has('WRITE_EXERCISE') || permStatus.has('WRITE_ACTIVE_CALORIES_BURNED'))) {
         try {
           exercisesExported = await _exportManualExercises(now);
         } catch (e) {
+          failures.add('运动写回');
           _log.warning('Exercise export failed: $e');
         }
       }
 
       // 6. Weight (Write)
-      if (prefs.writeWeight) {
+      if (prefs.writeWeight && (permStatus.has('WRITE_WEIGHT'))) {
         try {
           weightsExported = await _exportWeights(now);
         } catch (e) {
+          failures.add('体重写回');
           _log.warning('Weight export failed: $e');
         }
       }
 
       // 7. Hydration (Write)
-      if (prefs.writeHydration) {
+      if (prefs.writeHydration && (permStatus.has('WRITE_HYDRATION'))) {
         try {
           hydrationExportedDays = await _exportHydration(
             recentWindows,
             offsetMinutes,
           );
         } catch (e) {
+          failures.add('饮水写回');
           _log.warning('Hydration export failed: $e');
         }
       }
     }
 
-    final permStatus = await getPermissionStatus();
     final snapshot = await readTodaySnapshot();
+    if(snapshot.failed) failures.add("看板读取");
     return HealthFullSyncResult(
+      failures: failures,
       activitiesSynced: activitiesSynced,
       weightsImported: weightsImported,
       hydrationImportedDays: hydrationImportedDays,
@@ -278,14 +299,14 @@ class HealthFullSyncService {
     // Keep the latest reading per calendar day.
     final latestByDay = <String, ExternalWeightRecord>{};
     for (final rec in external) {
-      final key = _dayKey(rec.time);
+      final key = _dayKey(rec.localReading);
       final prev = latestByDay[key];
       if (prev == null || rec.time.isAfter(prev.time)) {
         latestByDay[key] = rec;
       }
     }
 
-    final existingList = await _getWeightLogUsecase.getEntriesInRange(from, now);
+    final existingList = await _getWeightLogUsecase.getAllEntries();
     final existingByDay = <String, WeightLogEntity>{
       for (final e in existingList) _dayKey(e.filedDay ?? e.date): e,
     };
@@ -301,7 +322,7 @@ class HealthFullSyncService {
       }
       await _addWeightLogUsecase.addEntry(
         WeightLogEntity(
-          date: rec.time,
+          date: rec.localReading,
           weightKg: double.parse(rec.weightKg.toStringAsFixed(2)),
           note: _hcWeightNote,
         ),
@@ -340,7 +361,8 @@ class HealthFullSyncService {
       await _addWaterIntakeUsecase.addEntry(
         WaterIntakeEntity(
           id: '$_hcWaterIdPrefix${w.dayKey}_${DateTime.now().millisecondsSinceEpoch}',
-          dateTime: w.to,
+          // The exclusive end of a historical window belongs to tomorrow.
+          dateTime: w.from,
           amountMl: delta,
         ),
       );
@@ -412,16 +434,21 @@ class HealthFullSyncService {
 
   Future<int> _exportWeights(DateTime now) async {
     final cutoff = now.subtract(const Duration(days: _weightLookbackDays));
-    final entries = await _getWeightLogUsecase.getEntriesInRange(cutoff, now);
+    final entries = await _getWeightLogUsecase.getAllEntries();
     final items = <Map<String, dynamic>>[];
 
     for (final e in entries) {
       if (e.note == _hcWeightNote) continue;
       if (e.weightKg <= 0) continue;
-      final dayKey = _dayKey(e.filedDay ?? e.date);
+      final day = e.filedDay ?? e.date;
+      if (day.isBefore(DateTime(cutoff.year, cutoff.month, cutoff.day))) continue;
+      final dayKey = _dayKey(day);
+      final reading = _dayKey(e.date) == dayKey ? e.date :
+          DateTime(day.year, day.month, day.day, e.date.hour, e.date.minute, e.date.second);
+      if (reading.isAfter(now)) continue;
       items.add(<String, dynamic>{
         'clientRecordId': 'qingshu_weight_$dayKey',
-        'timeMillis': e.date.millisecondsSinceEpoch,
+        'timeMillis': reading.millisecondsSinceEpoch,
         'kg': e.weightKg,
         'version': now.millisecondsSinceEpoch,
       });

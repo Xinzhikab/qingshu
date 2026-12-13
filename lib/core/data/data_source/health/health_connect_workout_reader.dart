@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:logging/logging.dart';
 import 'package:opennutritracker/core/data/data_source/health/external_workout.dart';
+import 'package:opennutritracker/core/data/data_source/health/health_sync_preferences.dart';
 
 /// A logical day window `[from, to)` used to aggregate daily active calories
 /// from Health Connect.
@@ -36,7 +37,7 @@ class HealthPermissionStatus {
 
   static const empty = HealthPermissionStatus(
     grantedCount: 0,
-    totalCount: 12,
+    totalCount: 0,
     granted: <String>{},
   );
 }
@@ -49,11 +50,15 @@ class HealthTodaySnapshot {
   final int totalCaloriesCoveredSec;
   final int? steps;
   final double? hydrationMl;
+  final bool failed;
+  final String? latestWeightSource;
   final double? latestWeightKg;
   final DateTime? latestWeightAt;
   final double? latestBodyFatPct;
 
   const HealthTodaySnapshot({
+    this.failed = false,
+    this.latestWeightSource,
     this.activeCaloriesKcal,
     this.totalCaloriesKcal,
     this.totalCaloriesSource,
@@ -75,7 +80,17 @@ class ExternalWeightRecord {
   final DateTime time;
   final String? sourceName;
 
+  final int? offsetSeconds;
+
+  // Keep the calendar date at measurement, even after travelling.
+  DateTime get localReading {
+    if (offsetSeconds == null) return time.toLocal();
+    final wall = time.toUtc().add(Duration(seconds: offsetSeconds!));
+    return DateTime(wall.year, wall.month, wall.day, wall.hour, wall.minute, wall.second);
+  }
+
   const ExternalWeightRecord({
+    this.offsetSeconds,
     required this.uuid,
     required this.weightKg,
     required this.time,
@@ -198,15 +213,28 @@ class HealthConnectWorkoutReader {
   Future<HealthTodaySnapshot> readTodaySnapshot({
     required DateTime from,
     required DateTime to,
+    HealthSyncPreferences prefs = const HealthSyncPreferences(),
   }) async {
     final raw = await _methodChannel.invokeMapMethod<String, dynamic>(
       'readTodaySnapshot',
       <String, dynamic>{
+        'metrics': [
+          if (prefs.readActiveCalories) 'energy',
+          if (prefs.readSteps) 'steps',
+          if (prefs.readWeight) 'weight',
+          if (prefs.readHydration) 'hydration',
+        ],
         'fromMillis': from.millisecondsSinceEpoch,
         'toMillis': to.millisecondsSinceEpoch,
       },
     );
-    if (raw == null) return HealthTodaySnapshot.empty;
+    if (raw == null) return const HealthTodaySnapshot(failed: true);
+    raw.removeWhere((key, _) => switch (key) {
+      'steps' => !prefs.readSteps,
+      'hydrationMl' => !prefs.readHydration,
+      _ when key.startsWith('latest') => !prefs.readWeight,
+      _ => !prefs.readActiveCalories,
+    });
     final weightMillis = (raw['latestWeightMillis'] as num?)?.toInt();
     return HealthTodaySnapshot(
       activeCaloriesKcal: (raw['activeCaloriesKcal'] as num?)?.toDouble(),
@@ -216,6 +244,7 @@ class HealthConnectWorkoutReader {
           (raw['totalCaloriesCoveredSec'] as num?)?.toInt() ?? 0,
       steps: (raw['steps'] as num?)?.toInt(),
       hydrationMl: (raw['hydrationMl'] as num?)?.toDouble(),
+      latestWeightSource: raw['latestWeightSource'] as String?,
       latestWeightKg: (raw['latestWeightKg'] as num?)?.toDouble(),
       latestWeightAt: weightMillis == null
           ? null
@@ -249,6 +278,7 @@ class HealthConnectWorkoutReader {
           uuid: uuid,
           weightKg: kg.toDouble(),
           time: DateTime.fromMillisecondsSinceEpoch(timeMillis),
+          offsetSeconds: row["offsetSeconds"] as int?,
           sourceName: row['sourceName'] as String?,
         ),
       );
@@ -369,7 +399,11 @@ class HealthConnectWorkoutReader {
       return null;
     }
     final sourceName = session['sourceName'];
+    final self = session['selfPackage'] as String?;
+    if (self != null && self == sourceName) return null;
     return ExternalWorkout(
+      selfPackage: self,
+      canReadTotal: session['canReadTotal'] != false,
       id: id,
       start: DateTime.fromMillisecondsSinceEpoch(start),
       end: DateTime.fromMillisecondsSinceEpoch(end),

@@ -161,6 +161,36 @@ void main() {
       expect(totals.sodiumMg, 0.0);
       expect(totals.vitaminDMcg, 0.0);
     });
+
+    test('does not multiply naturally low-sodium foods (< 5 mg/100g) by 1000', () {
+      // 橘柑子［宽皮桂］ 57g，标准钠 0.8 mg/100g → 应为 0.456 mg，绝不能算成 456 mg
+      final tangerine = _intake(
+        amountGrams: 57,
+        meal: _meal(sodium: 0.8),
+      );
+      final totals = NutrientPanelTotals.fromIntakes(
+        [tangerine],
+        fallbackByCode: {
+          'test': _meal(sodium: 0.8).nutriments,
+        },
+      );
+      expect(totals.sodiumMg, closeTo(0.456, 1e-6));
+    });
+
+    test('repairs legacy gram-stored sodium when fallback matches 1000x ratio', () {
+      // 旧版曾把 1100 mg/100g 误存成 1.1；对照当前食物库 1100 mg/100g 应恢复为 1100 mg/100g
+      final legacySalty = _intake(
+        amountGrams: 100,
+        meal: _meal(sodium: 1.1),
+      );
+      final totals = NutrientPanelTotals.fromIntakes(
+        [legacySalty],
+        fallbackByCode: {
+          'test': _meal(sodium: 1100.0).nutriments,
+        },
+      );
+      expect(totals.sodiumMg, closeTo(1100.0, 1e-6));
+    });
   });
 
   group('NutrientPanelTotals.fromIntakes — week view', () {

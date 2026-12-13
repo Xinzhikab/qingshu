@@ -60,6 +60,8 @@ class HomeLoadedState extends HomeState {
   final int waterMlToday;
   final int waterGoalMl;
   final List<WaterIntakeEntity> waterIntakes;
+  final DateTime? currentDay;
+  final int dayStartOffsetTotalMinutes;
   final DateTime selectedDay;
   final Map<String, double> recentDayFillRatios;
 
@@ -96,6 +98,8 @@ class HomeLoadedState extends HomeState {
     required this.waterMlToday,
     required this.waterGoalMl,
     required this.waterIntakes,
+    this.currentDay,
+    this.dayStartOffsetTotalMinutes = 0,
     required this.selectedDay,
     this.recentDayFillRatios = const {},
     this.showActivityTracking = true,
@@ -104,6 +108,7 @@ class HomeLoadedState extends HomeState {
 
   @override
   List<Object?> get props => [
+    userActivityList,
     breakfastIntakeList,
     lunchIntakeList,
     dinnerIntakeList,
@@ -115,6 +120,8 @@ class HomeLoadedState extends HomeState {
     waterMlToday,
     waterGoalMl,
     waterIntakes,
+    currentDay,
+    dayStartOffsetTotalMinutes,
     selectedDay,
     recentDayFillRatios,
     showActivityTracking,

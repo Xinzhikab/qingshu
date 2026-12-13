@@ -9,6 +9,7 @@ import 'package:opennutritracker/core/styles/dimens.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/features/profile/presentation/bloc/profile_bloc.dart';
 import 'package:opennutritracker/features/profile/presentation/utils/profile_display_format.dart';
+import 'package:opennutritracker/features/profile/presentation/utils/save_profile_weight.dart';
 import 'package:opennutritracker/features/profile/presentation/widgets/set_gender_dialog.dart';
 import 'package:opennutritracker/features/profile/presentation/widgets/set_height_dialog.dart';
 import 'package:opennutritracker/features/profile/presentation/widgets/set_pal_category_dialog.dart';
@@ -95,14 +96,13 @@ class PersonalInfoPage extends StatelessWidget {
                         ),
                       );
                       if (entered != null) {
-                        await locator<AddWeightLogUsecase>().addEntry(
+                        await saveProfileWeight(
+                          locator<AddWeightLogUsecase>(),
                           WeightLogEntity(
                             date: entered.date,
                             weightKg: entered.weight,
                           ),
                         );
-                        user.weightKG = entered.weight;
-                        await profileBloc.updateUser(user);
                       }
                     },
                   ),

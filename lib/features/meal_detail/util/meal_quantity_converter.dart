@@ -26,7 +26,7 @@ double convertQuantityToBaseUnit(
   // a fresh backend search result — so nothing that worked before changes.
   if (isPortionUnit(unit) && meal.portions.isNotEmpty) {
     final index = effectivePortionIndex(unit);
-    if (index < meal.portions.length) {
+    if (index >= 0 && index < meal.portions.length) {
       return quantity * meal.portions[index].gramWeight;
     }
     // An index past the end means the food changed under a chosen unit.
@@ -58,6 +58,29 @@ double convertQuantityToBaseUnit(
     return UnitCalc.flOzToMl(quantity);
   }
   return quantity;
+}
+
+/// Convert through the same scale used by the nutrition calculation.
+double quantityInUnit(double baseAmount, String unit, MealEntity meal) {
+  final scale = convertQuantityToBaseUnit(1, unit, meal);
+  return scale.isFinite && scale > 0 ? baseAmount / scale : 0;
+}
+
+double? positiveQuantity(String text) {
+  final input = text.trim().replaceAll(',', '.');
+  if (!RegExp(r'^\d*\.?\d*$').hasMatch(input)) return null;
+  final n = double.tryParse(input);
+  return n != null && n.isFinite && n > 0 ? n : null;
+}
+
+/// Formats a positive quantity for text inputs (up to 2 decimals, no trailing
+/// zeros, never rounding a positive value down to "0").
+String formatQuantityInput(double value) {
+  if (!value.isFinite || value <= 0) return '';
+  if (value == value.roundToDouble()) return value.round().toString();
+  final two = value.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+  if (two != '0') return two;
+  return value.toStringAsFixed(4).replaceFirst(RegExp(r'\.?0+$'), '');
 }
 
 /// Energy for [quantity] of [meal] entered in [unit], or null when the meal

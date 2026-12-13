@@ -1,8 +1,26 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:health/health.dart' show Health;
+import 'package:opennutritracker/core/data/data_source/health/health_sync_preferences.dart';
+import 'package:opennutritracker/core/data/data_source/health/health_package_service.dart';
+import 'package:opennutritracker/core/data/data_source/intake_data_source.dart';
+import 'package:opennutritracker/core/data/data_source/water_intake_data_source.dart';
+import 'package:opennutritracker/core/data/data_source/weight_log_data_source.dart';
+import 'package:opennutritracker/core/data/dbo/weight_log_dbo.dart';
+import 'package:opennutritracker/core/data/dbo/water_intake_dbo.dart';
+import 'package:opennutritracker/core/data/repository/weight_log_repository.dart';
+import 'package:opennutritracker/core/data/repository/intake_repository.dart';
+import 'package:opennutritracker/core/data/repository/water_intake_repository.dart';
+import 'package:opennutritracker/core/domain/usecase/get_weight_log_usecase.dart';
+import 'package:opennutritracker/core/domain/usecase/add_weight_log_usecase.dart';
+import 'package:opennutritracker/core/domain/usecase/get_water_intake_usecase.dart';
+import 'package:opennutritracker/core/domain/usecase/add_water_intake_usecase.dart';
+import 'package:opennutritracker/core/domain/usecase/health_full_sync_service.dart';
 import 'package:opennutritracker/core/data/data_source/config_data_source.dart';
 import 'package:opennutritracker/core/data/data_source/health/external_workout.dart';
 import 'package:opennutritracker/core/data/data_source/health/health_connect_workout_reader.dart';
@@ -45,6 +63,8 @@ import '../helpers/hive_test_setup.dart';
 /// Stands in for the platform health store. The `health` plugin can't run
 /// under `flutter test` at all, which is exactly why every call to it sits
 /// behind [HealthService].
+class _UnusedHealth extends Fake implements Health {}
+
 class _FakeHealthService extends Fake implements HealthService {
   List<ExternalWorkout> workouts = const [];
   Map<String, double> dailyActiveCalories = const {};
@@ -144,8 +164,11 @@ void main() {
     registerHiveAdaptersOnce();
   });
 
+  late Directory temp;
   setUp(() async {
-    Hive.init('.');
+    SharedPreferences.setMockInitialValues({});
+    temp = Directory.systemTemp.createTempSync('health_import_');
+    Hive.init(temp.path);
     configBox = await Hive.openBox<ConfigDBO>('health_import_config_test');
     activityBox = await Hive.openBox<UserActivityDBO>(
       'health_import_activity_test',
@@ -171,6 +194,8 @@ void main() {
       trackedDayBox: trackedDayBox,
       userBox: userBox,
       intakeBox: intakeBox,
+      weightLogBox: await Hive.openBox<WeightLogDBO>('weight'),
+      waterIntakeBox: await Hive.openBox<WaterIntakeDBO>('water'),
     );
 
     configDataSource = ConfigDataSource(provider);
@@ -222,7 +247,77 @@ void main() {
   tearDown(() async {
     ImportWorkoutsUsecase.clock = DateTime.now;
     await Hive.close();
-    await Hive.deleteFromDisk();
+    await temp.delete(recursive: true);
+  });
+
+  const bridge = MethodChannel('health-p0-test');
+  final reader = HealthConnectWorkoutReader(channel: bridge);
+  void mockBridge(Future<Object?> Function(MethodCall) handler) {
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(bridge, handler);
+    addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+  }
+
+  test('only total calories permitted still reaches daily native fallback', () async {
+    final calls = <String>[];
+    mockBridge((call) async {
+      calls.add(call.method);
+      if (call.method == 'readDailyActiveCalories') return [{'dayKey':'2026-05-23','kcal':145}];
+      return false;
+    });
+    final service = HealthPackageService(_UnusedHealth(),workoutReader:reader,platform:HealthTargetPlatform.android);
+    expect(await service.readDailyActiveCalories([DailyCalorieWindow(dayKey:'2026-05-23',from:DateTime(2026,5,23),to:now)]),{'2026-05-23':145});
+    expect(calls,['readDailyActiveCalories']);
+  });
+
+  test('disabled steps omitted at bridge and discarded if returned', () async {
+    mockBridge((call) async {
+      expect(call.arguments['metrics'],['energy','weight','hydration']);
+      return {'steps':123,'latestWeightSource':'watch','latestWeightKg':67.0};
+    });
+    final snap = await reader.readTodaySnapshot(from:DateTime(2026,5,23),to:now,prefs:const HealthSyncPreferences(readSteps:false));
+    expect(snap.steps,isNull);
+    expect(snap.latestWeightSource,'watch');
+  });
+
+  test('self-written sessions are excluded for the runtime package', () async {
+    mockBridge((call) async => [
+      for (final source in ['self.dev','watch'])
+        {'uuid':source,'sourceName':source,'selfPackage':'self.dev','activityTypeName':'RUNNING','startMillis':1,'endMillis':2},
+    ]);
+    expect((await reader.readExerciseSessions(from:DateTime(2026,5,23),to:now)).single.id,'watch');
+  });
+
+  test('three full syncs keep one daily credit, weight and historical drink', () async {
+    final weights = WeightLogRepository(WeightLogDataSource(provider));
+    final water = WaterIntakeRepository(WaterIntakeDataSource(provider));
+    final service = HealthFullSyncService(usecase,configRepository,userActivityRepository,
+      IntakeRepository(IntakeDataSource(provider)),GetWeightLogUsecase(weights),
+      AddWeightLogUsecase(weights,UserRepository(UserDataSource(provider))),
+      GetWaterIntakeUsecase(water),AddWaterIntakeUsecase(water),reader:reader,android:true);
+    await const HealthSyncPreferences(readSteps:false,writeExercise:false,writeHydration:false,writeNutrition:false,writeWeight:false).save();
+    healthService.dailyActiveCalories = {'2026-05-23':310};
+    final calls = <String>[];
+    mockBridge((call) async {
+      calls.add(call.method);
+      switch(call.method) {
+        case 'getPermissionStatus': return {'granted':['READ_TOTAL_CALORIES_BURNED','READ_WEIGHT','READ_HYDRATION','WRITE_WEIGHT','WRITE_HYDRATION','WRITE_EXERCISE','WRITE_NUTRITION'],'totalCount':12};
+        case 'readTodaySnapshot': return <String,Object>{};
+        case 'readWeightRecords': return [{'uuid':'watch','kg':69.5,'timeMillis':DateTime.utc(2026,5,22,16,30).millisecondsSinceEpoch,'offsetSeconds':28800}];
+        case 'readDailyHydration': return [{'dayKey':call.arguments['windows'][1]['dayKey'],'ml':550}];
+        default: throw StateError(call.method);
+      }
+    });
+    for(var i=0;i<3;i++){
+      final result = await service.syncNow();
+      expect(result.failures,isEmpty);
+      expect(result.weightsImported,i==0?1:0);
+      expect(result.hydrationImportedDays,i==0?1:0);
+      expect(provider.weightLogBox.keys.single,'2026-05-23');
+      expect(provider.waterIntakeBox.values.single.amountMl,550);
+      expect(activityBox.values.single.burnedKcal,310);
+    }
+    expect(calls.where((c)=>c.startsWith('upsert')),isEmpty);
   });
 
   group('ImportWorkoutsUsecase budget invariant', () {
@@ -841,6 +936,23 @@ void main() {
   });
 
   group('ImportWorkoutsUsecase daily active calories', () {
+    test('late totals replace session credit across three syncs and gaps', () async {
+      healthService.workouts = [_workout(start: DateTime(2026, 5, 23, 8))];
+      await usecase.importNow();
+      final first = (await userActivityRepository.getAllUserActivityDBO()).single;
+      final base = trackedDayBox.get('2026-05-23')!.calorieGoal - first.burnedKcal;
+      healthService.dailyActiveCalories = {'2026-05-23': 420};
+      for (var i = 0; i < 3; i++) {
+        await usecase.importNow();
+        final rows = await userActivityRepository.getAllUserActivityDBO();
+        expect(rows.fold<double>(0,(sum,row)=>sum+row.burnedKcal),420);
+        expect(trackedDayBox.get('2026-05-23')!.calorieGoal,closeTo(base+420,0.01));
+      }
+      healthService.dailyActiveCalories = {};
+      healthService.workouts = [_workout(id:'late',start: DateTime(2026,5,23,9))];
+      expect(await usecase.importNow(),0);
+    });
+
     test('syncs daily active calories and updates in place without duplicating', () async {
       healthService.dailyActiveCalories = {'2026-05-23': 200};
 

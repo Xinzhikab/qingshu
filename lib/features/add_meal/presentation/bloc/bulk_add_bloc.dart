@@ -86,6 +86,30 @@ class BulkAddRow extends Equatable {
   /// second marker on the rows would draw the eye to the smaller of the two
   /// judgements. #1159.
   final bool fromPhoto;
+  final bool replacementNeedsCheck;
+  final double? previousTotal;
+
+  bool get unsafeVolume {
+    final food = meal;
+    if (food == null) return false;
+    final volume = unit == 'ml' || unit == UnitDropdownItem.flOz.toString();
+    final mass = unit == 'g' || unit == 'oz';
+    final sensitive = RegExp('油|蜂蜜|酱|糖浆|oil|honey|sauce', caseSensitive:false)
+        .hasMatch(food.name ?? '');
+    if (volume && sensitive && !MealEntity.liquidUnits.contains(food.mealUnit)) return true;
+    if (volume && food.isSolid) {
+      return !RegExp(r'^(水|纯净水|牛奶|无糖豆浆|豆浆|water|milk)$',caseSensitive:false)
+          .hasMatch(food.name?.trim() ?? '');
+    }
+    return mass && food.isLiquid && !MealEntity.solidUnits.contains(food.mealUnit);
+  }
+
+  bool get invalidServing {
+    if (!isPortionUnit(unit) || meal == null) return false;
+    if (!allowedUnits.contains(unit)) return true;
+    final size = convertQuantityToBaseUnit(1, unit, meal!);
+    return size <= 0 || !size.isFinite;
+  }
 
   /// True while the amount and unit are still what the bloc derived, so
   /// re-deriving them against a newly picked candidate cannot overwrite
@@ -101,6 +125,8 @@ class BulkAddRow extends Equatable {
     this.unitChosenByUser = false,
     this.amountEditedByUser = false,
     this.fromPhoto = false,
+    this.replacementNeedsCheck = false,
+    this.previousTotal,
   });
 
   bool get isResolved => resolved.isResolved;
@@ -110,7 +136,7 @@ class BulkAddRow extends Equatable {
   /// picks a candidate themselves, the machine's doubt is no longer
   /// relevant and the flag clears.
   bool get isLowConfidence =>
-      resolved.isLowConfidence && selectedIndex == resolved.selectedIndex;
+      (resolved.isLowConfidence || resolved.closeMatch) && selectedIndex == resolved.selectedIndex;
 
   MealEntity? get meal =>
       isResolved ? resolved.candidates[selectedIndex] : null;
@@ -156,7 +182,7 @@ class BulkAddRow extends Equatable {
   /// also true for a record carrying only unparseable `servingSize` text
   /// ("1 egg"), which `convertQuantityToBaseUnit` cannot scale. Only
   /// `servingQuantity` makes a count convertible.
-  bool get amountNeedsCheck =>
+  bool get amountNeedsCheck => replacementNeedsCheck || unsafeVolume || invalidServing ||
       !unitChosenByUser &&
       // An unresolved row has no food to count, and already says so. A
       // second complaint about its amount is noise on a row that cannot be
@@ -321,6 +347,7 @@ class BulkAddRow extends Equatable {
   /// * **The conversion moves the number**, `4oz` against a record that
   ///   cannot honour ounces being the plain case.
   bool get amountWouldBeWrong {
+    if (replacementNeedsCheck || unsafeVolume || invalidServing) return true;
     if (!amountNeedsCheck) return false;
     // Nothing to compare against: the count has no unit and no serving to
     // land on.
@@ -375,6 +402,8 @@ class BulkAddRow extends Equatable {
     bool? skipped,
     bool? unitChosenByUser,
     bool? amountEditedByUser,
+    bool? replacementNeedsCheck,
+    double? previousTotal,
   }) => BulkAddRow(
     resolved: resolved,
     selectedIndex: selectedIndex ?? this.selectedIndex,
@@ -384,6 +413,8 @@ class BulkAddRow extends Equatable {
     unitChosenByUser: unitChosenByUser ?? this.unitChosenByUser,
     amountEditedByUser: amountEditedByUser ?? this.amountEditedByUser,
     fromPhoto: fromPhoto,
+    replacementNeedsCheck: replacementNeedsCheck ?? this.replacementNeedsCheck,
+    previousTotal: replacementNeedsCheck == false ? null : previousTotal ?? this.previousTotal,
   );
 
   @override
@@ -396,6 +427,8 @@ class BulkAddRow extends Equatable {
     unitChosenByUser,
     amountEditedByUser,
     fromPhoto,
+    replacementNeedsCheck,
+    previousTotal,
   ];
 }
 
@@ -425,6 +458,10 @@ class BulkAddBloc extends Bloc<BulkAddEvent, BulkAddState> {
     on<ReadMealPhotoFailedEvent>(
       (event, emit) => emit(BulkAddPhotoErrorState(event.error)),
     );
+    on<SwitchToTextEvent>((event, emit) {
+      _attempt++;
+      emit(const BulkAddInitial());
+    });
     on<CancelBulkReadEvent>(_onCancel);
     on<ChangeRowCandidateEvent>(_onChangeCandidate);
     on<ChangeRowAmountEvent>(_onChangeAmount);
@@ -689,18 +726,31 @@ class BulkAddBloc extends Bloc<BulkAddEvent, BulkAddState> {
     final imperial = current is BulkAddLoadedState && current.usesImperialUnits;
 
     _updateRow(event.rowIndex, emit, (row) {
-      final moved = row.copyWith(selectedIndex: event.candidateIndex);
-      // A different food means different defaults. Re-derive them, or the
-      // row keeps the previous candidate's unit — picking a countable
-      // record after an uncountable one cleared the "check the unit"
-      // warning while the amount stayed a weight, which is the #622
-      // failure again with the warning switched off. Only for a pristine
-      // row: anything the user typed or chose outranks a default.
-      if (!moved.isPristine) return moved;
-      return moved.copyWith(
-        amountText: _initialAmount(row.resolved.parsed, moved.meal, imperial),
-        unit: _initialUnit(row.resolved.parsed, moved.meal, imperial),
-      );
+      if (event.candidateIndex == row.selectedIndex) return row;
+      var moved = row.copyWith(selectedIndex: event.candidateIndex,
+          replacementNeedsCheck: false);
+      if (row.isPristine) {
+        moved = moved.copyWith(
+          amountText: _initialAmount(row.resolved.parsed, moved.meal, imperial),
+          unit: _initialUnit(row.resolved.parsed, moved.meal, imperial),
+        );
+      }
+      if (row.meal == null || moved.meal == null) return moved;
+      if (isPortionUnit(row.unit) && !row.invalidServing) {
+        final oldSize = convertQuantityToBaseUnit(1, row.unit, row.meal!);
+        final sameBase = row.meal!.isLiquid == moved.meal!.isLiquid;
+        if (!sameBase || !isPortionUnit(moved.unit) || moved.invalidServing ||
+            oldSize != convertQuantityToBaseUnit(1, moved.unit, moved.meal!)) {
+          final count = double.tryParse(row.amountText.replaceAll(',', '.'));
+          return moved.copyWith(replacementNeedsCheck: true,
+              previousTotal: sameBase && count != null ? count * oldSize : null);
+        }
+      }
+      if (!moved.allowedUnits.contains(moved.unit) ||
+          (row.unit == 'g/ml' && row.meal!.isLiquid != moved.meal!.isLiquid)) {
+        return moved.copyWith(replacementNeedsCheck: true);
+      }
+      return moved;
     });
   }
 
@@ -719,7 +769,16 @@ class BulkAddBloc extends Bloc<BulkAddEvent, BulkAddState> {
       emit,
       // Picking a unit answers the question `amountNeedsCheck` was asking,
       // so the row stops asking it.
-      (row) => row.copyWith(unit: event.unit, unitChosenByUser: true),
+      (row) {
+        if (!row.allowedUnits.contains(event.unit)) return row;
+        if (event.keepTotal && row.previousTotal != null) {
+          return row.copyWith(unit: event.unit, unitChosenByUser: true,
+              amountText: _amountText(row.previousTotal!), amountEditedByUser: true,
+              replacementNeedsCheck: false);
+        }
+        return row.copyWith(unit: event.unit, unitChosenByUser: true,
+            replacementNeedsCheck: false);
+      },
     );
   }
 

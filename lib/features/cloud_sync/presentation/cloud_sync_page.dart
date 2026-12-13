@@ -204,7 +204,7 @@ class _CloudSyncPageState extends State<CloudSyncPage> {
       builder: (ctx) => AlertDialog(
         title: const Text('恢复云端全量快照'),
         content: Text(
-          '将下载「${snap.label}」并恢复全量饮食、运动、体重、饮水、断食、自建食物库、日用库存与配置。确定继续吗？',
+          '将下载「${snap.label}」并恢复全量饮食、运动、体重、饮水、断食、自建食物库、日用库存与配置。同标识记录将被覆盖，其他本地记录保留。恢复结果将在下次同步时参与合并。确定继续吗？',
         ),
         actions: [
           TextButton(

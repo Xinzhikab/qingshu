@@ -1,3 +1,4 @@
+import 'package:opennutritracker/features/add_meal/util/portion_unit.dart';
 import 'dart:async';
 
 import 'package:equatable/equatable.dart';
@@ -33,6 +34,8 @@ part 'meal_detail_event.dart';
 part 'meal_detail_state.dart';
 
 class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
+  ({MealEntity meal, String unit, double raw, double base})? _selection;
+
   final log = Logger('MealDetailBloc');
   final AddIntakeUsecase _addIntakeUseCase;
   final AddTrackedDayUsecase _addTrackedDayUsecase;
@@ -73,22 +76,20 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
         ) {
     on<UpdateKcalEvent>((event, emit) async {
       try {
-        final selectedTotalQuantity =
-            event.totalQuantity ?? state.totalQuantityConverted;
         final selectedUnit = event.selectedUnit ?? state.selectedUnit;
-
-        if (selectedUnit.isEmpty || selectedTotalQuantity.isEmpty) {
-          return;
-        }
+        if (selectedUnit.isEmpty) return;
+        final quantity = event.totalQuantity == null
+            ? quantityInUnit(
+                double.parse(state.totalQuantityConverted),
+                selectedUnit,
+                event.meal,
+              )
+            : positiveQuantity(event.totalQuantity!) ?? 0.0;
 
         final energyPerUnit = (event.meal.nutriments.energyPerUnit ?? 0);
         final carbsPerUnit = (event.meal.nutriments.carbohydratesPerUnit ?? 0);
         final fatPerUnit = (event.meal.nutriments.fatPerUnit ?? 0);
         final proteinPerUnit = (event.meal.nutriments.proteinsPerUnit ?? 0);
-
-        final quantity = double.parse(
-          selectedTotalQuantity.replaceAll(',', '.'),
-        );
 
         // Shared with the bulk-add screen so the two paths cannot drift.
         final convertedQuantity = convertQuantityToBaseUnit(
@@ -97,6 +98,12 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
           event.meal,
         );
 
+        _selection = (
+          meal: event.meal,
+          unit: selectedUnit,
+          raw: quantity,
+          base: convertedQuantity,
+        );
         emit(
           state.copyWith(
             totalQuantityConverted: convertedQuantity.toString(),
@@ -184,9 +191,17 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
   ) async {
     final quantity = double.parse(amountText.replaceAll(',', '.'));
 
+    final selection = _selection;
+    final rawAmount =
+        selection != null &&
+            identical(selection.meal, meal) &&
+            selection.unit == unit &&
+            selection.base == quantity
+        ? selection.raw
+        : quantityInUnit(quantity, unit, meal);
     final intakeEntity = IntakeEntity(
       id: IdGenerator.getUniqueID(),
-      unit: unit,
+      unit: storedUnit(unit),
       amount: quantity,
       type: type,
       meal: meal,
@@ -227,7 +242,8 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
     unawaited(
       LastPortionStore.save(
         key: mealKey,
-        amount: quantity,
+        // addIntake also receives converted amounts from the multi-food tray.
+        amount: rawAmount,
         unit: unit,
         fallbackNameKey: mealNameKey,
       ),

@@ -8,13 +8,11 @@ import 'package:opennutritracker/core/domain/usecase/get_user_usecase.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/navigation_options.dart';
-import 'package:opennutritracker/core/utils/reload_diary_and_trends.dart';
 import 'package:opennutritracker/features/add_meal/presentation/screens/bulk_add_screen.dart';
 import 'package:opennutritracker/features/food_library/presentation/food_library_page.dart';
-import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 import 'package:opennutritracker/features/home/presentation/widgets/quick_activity_sheet.dart';
 import 'package:opennutritracker/features/home/presentation/widgets/quick_water_sheet.dart';
-import 'package:opennutritracker/features/profile/presentation/bloc/profile_bloc.dart';
+import 'package:opennutritracker/features/profile/presentation/utils/save_profile_weight.dart';
 import 'package:opennutritracker/features/profile/presentation/widgets/set_weight_dialog.dart';
 
 /// 吃有数同款底栏居中 `+` 浮层面板（MD3 × iOS 风格）：
@@ -75,14 +73,10 @@ class AddItemBottomSheet extends StatelessWidget {
       ),
     );
     if (entered == null) return;
-    final weightKg = entered.weight;
-    await locator<AddWeightLogUsecase>().addEntry(
-      WeightLogEntity(date: entered.date, weightKg: weightKg),
+    await saveProfileWeight(
+      locator<AddWeightLogUsecase>(),
+      WeightLogEntity(date: entered.date, weightKg: entered.weight),
     );
-    user.weightKG = weightKg;
-    await locator<ProfileBloc>().updateUser(user);
-    locator<HomeBloc>().add(const LoadItemsEvent());
-    reloadDiaryAndTrends();
   }
 
   @override

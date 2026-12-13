@@ -1,3 +1,5 @@
+import 'package:opennutritracker/generated/l10n.dart';
+import 'package:opennutritracker/features/meal_detail/util/meal_quantity_converter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:opennutritracker/core/domain/entity/intake_type_entity.dart';
@@ -89,20 +91,30 @@ class _LogRecipeSheetState extends State<_LogRecipeSheet> {
 
   Future<void> _submit() async {
     final g = _effectiveGrams;
-    if (g <= 0 || _saving) return;
+    if (!g.isFinite || g <= 0 || _saving) return;
     setState(() => _saving = true);
     HapticFeedback.lightImpact();
 
-    final meal = widget.recipe.toMealEntity();
-    final bloc = locator<MealDetailBloc>();
-    await bloc.addIntake(
-      context,
-      'g',
-      g.toStringAsFixed(1),
-      _mealType,
-      meal,
-      widget.day,
-    );
+    try {
+      final meal = widget.recipe.toMealEntity();
+      final bloc = locator<MealDetailBloc>();
+      await bloc.addIntake(
+        context,
+        'g',
+        g.toString(),
+        _mealType,
+        meal,
+        widget.day,
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(S.of(context).logTrayLogFailedLabel)),
+        );
+      }
+      return;
+    }
     locator<HomeBloc>().add(const LoadItemsEvent());
     reloadDiaryAndTrends();
     if (!mounted) return;
@@ -237,8 +249,12 @@ class _LogRecipeSheetState extends State<_LogRecipeSheet> {
                 final toServing = sel.first;
                 setState(() {
                   _byServing = toServing;
+                  if (_grams <= 0) {
+                    _inputCtrl.clear();
+                    return;
+                  }
                   if (toServing) {
-                    _servings = (_grams / _gramsPerServing).clamp(0.1, 20.0);
+                    _servings = _grams / _gramsPerServing;
                     _inputCtrl.text = _fmtNum(_servings);
                   } else {
                     _grams = _servings * _gramsPerServing;
@@ -305,17 +321,12 @@ class _LogRecipeSheetState extends State<_LogRecipeSheet> {
                 ),
               ),
               onChanged: (v) {
-                final n = double.tryParse(v.trim().replaceAll(',', '.'));
-                if (n != null && n > 0) {
-                  setState(() {
-                    if (_byServing) {
-                      _servings = n;
-                      _grams = n * _gramsPerServing;
-                    } else {
-                      _grams = n;
-                    }
-                  });
-                }
+                final input = positiveQuantity(v) ?? 0.0;
+                final n = (input * _gramsPerServing).isFinite ? input : 0.0;
+                setState(() {
+                  _servings = _byServing ? n : n / _gramsPerServing;
+                  _grams = _byServing ? n * _gramsPerServing : n;
+                });
               },
             ),
             const SizedBox(height: 16),
@@ -324,7 +335,7 @@ class _LogRecipeSheetState extends State<_LogRecipeSheet> {
               width: double.infinity,
               height: 48,
               child: FilledButton(
-                onPressed: _saving ? null : _submit,
+                onPressed: _saving || g <= 0 || !g.isFinite ? null : _submit,
                 style: FilledButton.styleFrom(
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14),

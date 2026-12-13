@@ -130,6 +130,9 @@ class BulkAddLoadedState extends BulkAddState {
   Iterable<BulkAddRow> get loggableRows =>
       rows.where((row) => row.willBeLogged);
 
+  bool get fullyReviewed => parseErrors.isEmpty && rows.isNotEmpty &&
+      rows.every((row) => row.skipped || row.willBeLogged);
+
   int get loggableCount => loggableRows.length;
 
   bool get hasUnresolved => rows.any((row) => !row.isResolved);

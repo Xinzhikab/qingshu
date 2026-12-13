@@ -432,13 +432,13 @@ void main() {
       expect(merged, hasLength(2));
     });
 
-    test('keeps a loosely-matching own meal ahead of a closely-matching remote one', () {
+    test('ranks an exact remote name ahead of a loose custom match', () {
       final ownMeal = _meal(name: 'My Milk Blend', source: MealSourceEntity.custom);
       final remoteMeal = _meal(name: 'Milk', source: MealSourceEntity.off);
 
       final merged = mergeAndRankMeals([remoteMeal], [ownMeal], 'milk');
 
-      expect(merged, [ownMeal, remoteMeal]);
+      expect(merged, [remoteMeal, ownMeal]);
     });
 
     test('relevance-sorts within the own-meals tier instead of leaving source order', () {

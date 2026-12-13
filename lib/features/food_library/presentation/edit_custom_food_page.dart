@@ -3,11 +3,15 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:opennutritracker/core/domain/entity/intake_type_entity.dart';
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/utils/id_generator.dart';
 import 'package:opennutritracker/features/add_meal/data/data_sources/cn_food_data_source.dart';
+import 'package:opennutritracker/features/food_library/data/food_meal_slot_store.dart';
+import 'package:opennutritracker/features/food_library/data/food_photo_store.dart';
 import 'package:opennutritracker/features/food_library/data/nutrition_label_ai_service.dart';
+import 'package:opennutritracker/features/food_library/presentation/widgets/food_cover_avatar.dart';
 import 'package:opennutritracker/features/supplies/data/supplies_repository.dart';
 
 enum _DuplicateNameAction { overwriteExisting, saveWithSuggestedName, cancel }
@@ -71,6 +75,12 @@ class _EditCustomFoodPageState extends State<EditCustomFoodPage> {
   bool _showAdvanced = false;
   bool _pinFavorite = false;
   String? _timingTag;
+  final Set<IntakeTypeEntity> _mealSlots = <IntakeTypeEntity>{};
+  String? _existingPhotoAbsPath;
+  String? _pendingPhotoSourcePath;
+  bool _removeExistingPhoto = false;
+  bool _savedSuccessfully = false;
+  int _photoRevision = 0;
   final List<FoodServingOption> _servings = [];
   final Map<String, String> _micronutrients = {};
   double _microBaseGrams = 100.0;
@@ -158,7 +168,87 @@ class _EditCustomFoodPageState extends State<EditCustomFoodPage> {
     } else if (widget.defaultSupplement) {
       _microBaseGrams = 30.0;
     }
+
+    if (e != null && e.id.isNotEmpty) {
+      _loadExistingExtras(e.id);
+    }
   }
+
+  Future<void> _loadExistingExtras(String foodId) async {
+    final results = await Future.wait([
+      FoodPhotoStore.instance.getRelativePath(foodId),
+      FoodPhotoStore.instance.getDocsDirPath(),
+      FoodMealSlotStore.instance.getSlots(foodId),
+    ]);
+    if (!mounted) return;
+    final rel = results[0] as String?;
+    final docsDir = results[1] as String;
+    final slots = results[2] as Set<IntakeTypeEntity>;
+    final abs = FoodPhotoStore.resolveAbsolutePath(docsDir, rel);
+    setState(() {
+      _existingPhotoAbsPath = abs;
+      _mealSlots
+        ..clear()
+        ..addAll(slots);
+    });
+  }
+
+  String? get _effectivePreviewPhotoPath {
+    if (_pendingPhotoSourcePath != null) return _pendingPhotoSourcePath;
+    if (_removeExistingPhoto) return null;
+    return _existingPhotoAbsPath;
+  }
+
+  Future<void> _deleteTempPendingPhoto(String? path) async {
+    if (path == null || path.isEmpty) return;
+    try {
+      final f = File(path);
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
+  }
+
+  Future<void> _pickCoverPhoto() async {
+    final hasPhoto = _effectivePreviewPhotoPath != null;
+    final title =
+        _nameCtrl.text.trim().isNotEmpty ? _nameCtrl.text.trim() : '该食物';
+    final action = await FoodPhotoActions.showPickSheet(
+      context,
+      title: title,
+      hasPhoto: hasPhoto,
+    );
+    if (action == null || !mounted) return;
+    if (action == FoodPhotoSheetAction.remove) {
+      final oldPending = _pendingPhotoSourcePath;
+      setState(() {
+        _pendingPhotoSourcePath = null;
+        _removeExistingPhoto = true;
+        _photoRevision++;
+      });
+      await _deleteTempPendingPhoto(oldPending);
+      return;
+    }
+    final source = action == FoodPhotoSheetAction.camera
+        ? ImageSource.camera
+        : ImageSource.gallery;
+    final picked = await FoodPhotoActions.pickImage(source);
+    if (picked == null || !mounted) return;
+    final oldPending = _pendingPhotoSourcePath;
+    setState(() {
+      _pendingPhotoSourcePath = picked.path;
+      _removeExistingPhoto = false;
+      _photoRevision++;
+    });
+    if (oldPending != null && oldPending != picked.path) {
+      await _deleteTempPendingPhoto(oldPending);
+    }
+  }
+
+  static String _mealSlotLabel(IntakeTypeEntity t) => switch (t) {
+        IntakeTypeEntity.breakfast => '早餐',
+        IntakeTypeEntity.lunch => '午餐',
+        IntakeTypeEntity.dinner => '晚餐',
+        IntakeTypeEntity.snack => '加餐',
+      };
 
   @override
   void dispose() {
@@ -176,6 +266,9 @@ class _EditCustomFoodPageState extends State<EditCustomFoodPage> {
     _sugarsCtrl.dispose();
     _satFatCtrl.dispose();
     _sodiumCtrl.dispose();
+    if (!_savedSuccessfully && _pendingPhotoSourcePath != null) {
+      _deleteTempPendingPhoto(_pendingPhotoSourcePath);
+    }
     super.dispose();
   }
 
@@ -714,6 +807,20 @@ class _EditCustomFoodPageState extends State<EditCustomFoodPage> {
     );
 
     await CnFoodDataSource.instance.upsertCustomFood(item);
+    if (_pendingPhotoSourcePath != null) {
+      await FoodPhotoStore.instance.saveFromFile(
+        foodId: id,
+        sourcePath: _pendingPhotoSourcePath!,
+        deleteSource: true,
+      );
+      _pendingPhotoSourcePath = null;
+      FoodPhotoActions.evictImageCache();
+    } else if (_removeExistingPhoto) {
+      await FoodPhotoStore.instance.remove(id);
+      FoodPhotoActions.evictImageCache();
+    }
+    await FoodMealSlotStore.instance.setSlots(id, _mealSlots);
+
     if (oldEditingIdToRemove != null) {
       await SuppliesRepository().remapLinkedFoodId(
         fromFoodIds: [oldEditingIdToRemove],
@@ -730,6 +837,7 @@ class _EditCustomFoodPageState extends State<EditCustomFoodPage> {
         await CnFoodDataSource.instance.toggleFavorite(id);
       }
     }
+    _savedSuccessfully = true;
     if (!mounted) return;
     Navigator.of(context).pop(item);
   }
@@ -810,6 +918,104 @@ class _EditCustomFoodPageState extends State<EditCustomFoodPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text('基础信息', style: text.titleSmall),
+                const SizedBox(height: 12),
+                // 紧凑封面实拍图选择器（拍照 / 相册 / 移除）
+                Row(
+                  children: [
+                    Semantics(
+                      identifier: 'food-library-edit-photo',
+                      button: true,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: _pickCoverPhoto,
+                        child: FoodCoverAvatar(
+                          category: _category,
+                          isSupplement: _isSupplement,
+                          absPhotoPath: _effectivePreviewPhotoPath,
+                          size: 64,
+                          borderRadius: 14,
+                          showEmptyCameraBadge: true,
+                          photoRevision: _photoRevision,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _effectivePreviewPhotoPath != null
+                                ? '已添加食物实拍图'
+                                : '添加食物实拍图（选填）',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.labelLarge?.copyWith(
+                              color: palette.textStrong,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '拍照或从相册选一张，在食物库一眼就能认出',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.labelSmall?.copyWith(
+                              color: palette.textMuted,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            children: [
+                              OutlinedButton.icon(
+                                onPressed: _pickCoverPhoto,
+                                style: OutlinedButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 4,
+                                  ),
+                                ),
+                                icon: const Icon(
+                                  Icons.photo_camera_outlined,
+                                  size: 15,
+                                ),
+                                label: Text(
+                                  _effectivePreviewPhotoPath != null
+                                      ? '更换图片'
+                                      : '拍照 / 相册',
+                                ),
+                              ),
+                              if (_effectivePreviewPhotoPath != null)
+                                TextButton(
+                                  onPressed: () async {
+                                    final oldPending = _pendingPhotoSourcePath;
+                                    setState(() {
+                                      _pendingPhotoSourcePath = null;
+                                      _removeExistingPhoto = true;
+                                      _photoRevision++;
+                                    });
+                                    await _deleteTempPendingPhoto(oldPending);
+                                  },
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    foregroundColor: scheme.error,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                  ),
+                                  child: const Text('移除'),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: _nameCtrl,
@@ -894,6 +1100,38 @@ class _EditCustomFoodPageState extends State<EditCustomFoodPage> {
                     }).toList(),
                   ),
                 ],
+                const SizedBox(height: 12),
+                Text(
+                  '常吃时段（多选，打开食物库对应餐次优先展示）',
+                  style: text.labelSmall?.copyWith(color: palette.textMuted),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: IntakeTypeEntity.values.map((slot) {
+                    final selected = _mealSlots.contains(slot);
+                    return Semantics(
+                      identifier:
+                          'food-library-edit-slot-${FoodMealSlotStore.encodeSlot(slot)}',
+                      child: FilterChip(
+                        label: Text(_mealSlotLabel(slot)),
+                        selected: selected,
+                        onSelected: (v) {
+                          HapticFeedback.selectionClick();
+                          setState(() {
+                            if (v) {
+                              _mealSlots.add(slot);
+                            } else {
+                              _mealSlots.remove(slot);
+                            }
+                          });
+                        },
+                        selectedColor: scheme.primary.withValues(alpha: 0.22),
+                      ),
+                    );
+                  }).toList(),
+                ),
               ],
             ),
           ),

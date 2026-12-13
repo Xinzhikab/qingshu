@@ -17,6 +17,14 @@ class DiaryBloc extends Bloc<DiaryEvent, DiaryState> {
   final GetConfigUsecase _getConfigUsecase;
   final GetIntakeUsecase _getIntakeUsecase;
 
+  int _generation = 0;
+
+  @override
+  Future<void> close() {
+    ++_generation;
+    return super.close();
+  }
+
   DateTime currentDay = DateTime.now();
 
   DiaryBloc(
@@ -26,6 +34,7 @@ class DiaryBloc extends Bloc<DiaryEvent, DiaryState> {
   )
       : super(DiaryInitial()) {
     on<LoadDiaryYearEvent>((event, emit) async {
+      final request = ++_generation;
       if (state is! DiaryLoadedState) {
         emit(DiaryLoadingState());
       }
@@ -38,15 +47,16 @@ class DiaryBloc extends Bloc<DiaryEvent, DiaryState> {
       // #139: pin currentDay to the user's logical "today" so the
       // diary calendar's today-marker shifts with the configured boundary.
       // Follow-up: total minutes lets a 04:30 boundary land precisely.
-      currentDay = DayBoundaryCalc.currentLogicalDayMinutes(
+      if (request != _generation) return;
+      final today = DayBoundaryCalc.currentLogicalDayMinutes(
         config.dayStartOffsetTotalMinutes,
       );
       // #292: Extended to match calendar range (5 years back)
       const yearDuration = Duration(days: 365 * 5);
 
       final trackedDaysFuture = _getDayTrackedUsecase.getTrackedDaysByRange(
-        currentDay.subtract(yearDuration),
-        currentDay.add(yearDuration),
+        today.subtract(yearDuration),
+        today.add(yearDuration),
       );
       // The calendar marks a day by what is logged on it, not by its row:
       // a row stays for its goals when a boundary move empties its day.
@@ -63,6 +73,8 @@ class DiaryBloc extends Bloc<DiaryEvent, DiaryState> {
           _formatDayKey(trackedDay.day): trackedDay,
       };
 
+      if (request != _generation) return;
+      currentDay = today;
       emit(DiaryLoadedState(
         trackedDaysMap,
         usesImperialUnits,
@@ -70,6 +82,7 @@ class DiaryBloc extends Bloc<DiaryEvent, DiaryState> {
         showMealMacros: showMealMacros,
         showActivityTracking: showActivityTracking,
         currentDay: currentDay,
+        dayStartOffsetTotalMinutes: config.dayStartOffsetTotalMinutes,
       ));
     });
   }

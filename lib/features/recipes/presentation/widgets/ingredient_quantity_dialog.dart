@@ -1,3 +1,4 @@
+import 'package:opennutritracker/features/meal_detail/util/meal_quantity_converter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
@@ -54,6 +55,7 @@ class _IngredientQuantitySheetState extends State<_IngredientQuantitySheet> {
   late String _unit;
   FoodLibraryItem? _libraryItem;
   double _amount = 100.0;
+  bool _edited = false;
 
   @override
   void initState() {
@@ -89,7 +91,7 @@ class _IngredientQuantitySheetState extends State<_IngredientQuantitySheet> {
     if (!mounted || match == null) return;
     setState(() {
       _libraryItem = match;
-      if (widget.initialAmount == null) {
+      if (!_edited && widget.initialAmount == null) {
         final primary = match!.primaryServing;
         if (primary != null && primary.grams > 0) {
           _unit = match.baseUnit;
@@ -109,7 +111,7 @@ class _IngredientQuantitySheetState extends State<_IngredientQuantitySheet> {
   }
 
   String _defaultUnit(MealEntity meal) {
-    if (meal.hasServingValues) return 'serving';
+    if (meal.scalableServingQuantity != null) return 'serving';
     if (meal.isLiquid) return 'ml';
     return 'g';
   }
@@ -119,16 +121,13 @@ class _IngredientQuantitySheetState extends State<_IngredientQuantitySheet> {
     return v.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
   }
 
-  double get _effectiveGrams {
-    if (_unit == 'serving' && (widget.meal.servingQuantity ?? 0) > 0) {
-      return _amount * widget.meal.servingQuantity!;
-    }
-    return _amount;
-  }
+  double get _effectiveGrams =>
+      convertQuantityToBaseUnit(_amount, _unit, widget.meal);
 
   void _selectAmount(double value, {String? unit}) {
     HapticFeedback.selectionClick();
     setState(() {
+      _edited = true;
       if (unit != null) _unit = unit;
       _amount = value;
       _amountController.text = _fmtNum(value);
@@ -136,14 +135,11 @@ class _IngredientQuantitySheetState extends State<_IngredientQuantitySheet> {
   }
 
   void _confirm() {
-    final parsed =
-        double.tryParse(_amountController.text.trim().replaceAll(',', '.')) ??
-            _amount;
-    if (parsed <= 0) return;
+    if (_amount <= 0 || !_effectiveGrams.isFinite) return;
     HapticFeedback.lightImpact();
-    Navigator.of(context).pop(
-      IngredientQuantitySelection(amount: parsed, unit: _unit),
-    );
+    Navigator.of(
+      context,
+    ).pop(IngredientQuantitySelection(amount: _amount, unit: _unit));
   }
 
   @override
@@ -164,7 +160,7 @@ class _IngredientQuantitySheetState extends State<_IngredientQuantitySheet> {
     final primaryServing = _libraryItem?.primaryServing;
 
     final unitOptions = <String>[
-      if (widget.meal.hasServingValues) 'serving',
+      if (widget.meal.scalableServingQuantity != null) 'serving',
       'g',
       'ml',
     ];
@@ -247,7 +243,7 @@ class _IngredientQuantitySheetState extends State<_IngredientQuantitySheet> {
                     },
                   ),
                 ],
-              ] else if (widget.meal.hasServingValues) ...[
+              ] else if (widget.meal.scalableServingQuantity != null) ...[
                 for (final s in const [0.5, 1.0, 1.5, 2.0])
                   ChoiceChip(
                     label: Text('${_fmtNum(s)} 份'),
@@ -283,10 +279,8 @@ class _IngredientQuantitySheetState extends State<_IngredientQuantitySheet> {
                     ),
                   ],
                   onChanged: (v) {
-                    final n = double.tryParse(v.replaceAll(',', '.'));
-                    if (n != null && n >= 0) {
-                      setState(() => _amount = n);
-                    }
+                    _edited = true;
+                    setState(() => _amount = positiveQuantity(v) ?? 0);
                   },
                   onSubmitted: (_) => _confirm(),
                   decoration: InputDecoration(
@@ -323,11 +317,13 @@ class _IngredientQuantitySheetState extends State<_IngredientQuantitySheet> {
                     HapticFeedback.selectionClick();
                     final next = sel.first;
                     setState(() {
+                      _edited = true;
+                      final base = _effectiveGrams;
                       _unit = next;
-                      if (next == 'serving' && _amount > 10) {
-                        _amount = 1;
-                        _amountController.text = '1';
-                      }
+                      _amount = quantityInUnit(base, next, widget.meal);
+                      _amountController.text = _amount > 0
+                          ? _fmtNum(_amount)
+                          : '';
                     });
                   },
                 ),
@@ -340,7 +336,7 @@ class _IngredientQuantitySheetState extends State<_IngredientQuantitySheet> {
             width: double.infinity,
             height: 48,
             child: FilledButton(
-              onPressed: _amount > 0 ? _confirm : null,
+              onPressed: _amount > 0 && grams.isFinite ? _confirm : null,
               style: FilledButton.styleFrom(
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),

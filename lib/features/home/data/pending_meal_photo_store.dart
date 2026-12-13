@@ -128,6 +128,56 @@ class PendingMealPhotoStore {
     return record;
   }
 
+  static final _saving = <String>{};
+
+  // Persist progress on the photo itself. A crash between the two Hive
+  // writes is ambiguous: stop for reconciliation instead of replaying it.
+  static Future<void> saveBatch({
+    required String id,
+    required String imagePath,
+    required List<String> keys,
+    required Future<void> Function(int) write,
+    required bool complete,
+  }) async {
+    if (keys.isEmpty) return;
+    if (!_saving.add(id)) throw StateError('正在保存这张照片');
+    try {
+      final box = await _openBox();
+      final raw = box.get(id);
+      if (raw == null) throw StateError('照片已处理');
+      final record = jsonDecode(raw) as Map<String,dynamic>;
+      if (record['imagePath'] != imagePath || record['saving'] != null) {
+        throw StateError('请先核对日记中的记录');
+      }
+      final done = List<String>.from(record['saved'] ?? const []);
+      final remaining = [...done];
+      for (final key in keys) {
+        remaining.remove(key);
+      }
+      if (remaining.isNotEmpty) throw StateError('已入账项目发生变化，请先核对日记');
+      final skip = [...done];
+      for (var i = 0; i < keys.length; i++) {
+        if (skip.remove(keys[i])) continue;
+        record['saving'] = keys[i];
+        await box.put(id, jsonEncode(record));
+        try {
+          await write(i);
+        } catch (_) {
+          record.remove('saving');
+          await box.put(id, jsonEncode(record));
+          rethrow;
+        }
+        done.add(keys[i]);
+        record.remove('saving');
+        record['saved'] = done;
+        await box.put(id, jsonEncode(record));
+      }
+      if (complete) await remove(id);
+    } finally {
+      _saving.remove(id);
+    }
+  }
+
   static Future<void> remove(String id) async {
     final box = await _openBox();
     final raw = box.get(id);

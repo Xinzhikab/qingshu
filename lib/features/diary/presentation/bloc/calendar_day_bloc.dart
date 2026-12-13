@@ -84,6 +84,8 @@ class CalendarDayBloc extends Bloc<CalendarDayEvent, CalendarDayState> {
   static DateTime _dateLabel(DateTime day) =>
       DateTime(day.year, day.month, day.day);
 
+  int _generation = 0;
+
   Future<void> _loadCalendarDay(
     DateTime day,
     Emitter<CalendarDayState> emit,
@@ -93,6 +95,7 @@ class CalendarDayBloc extends Bloc<CalendarDayEvent, CalendarDayState> {
     // before the boundary roll into the previous day's column. The
     // follow-up to #139 adds a minutes companion that travels alongside
     // the hours value through the same call chain.
+    final request = ++_generation;
     final config = await _getConfigUsecase.getConfig();
     final dayStartOffsetHours = config.dayStartOffsetHours;
     final dayStartOffsetMinutes = config.dayStartOffsetMinutes;
@@ -167,7 +170,7 @@ class CalendarDayBloc extends Bloc<CalendarDayEvent, CalendarDayState> {
     // left can finish last: a Refresh of the old day racing the Load of
     // the new "today" after a day-boundary change (#1360), or two quick
     // taps on the calendar. Only the day last asked for may be shown.
-    if (day != _currentDay) return;
+    if (request != _generation || day != _currentDay) return;
 
     emit(
       CalendarDayLoaded(

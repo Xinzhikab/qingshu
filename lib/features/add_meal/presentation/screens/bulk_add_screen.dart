@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:opennutritracker/features/home/data/pending_meal_photo_store.dart';
+import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
 import 'dart:math' as math;
 
 import 'package:auto_size_text/auto_size_text.dart';
@@ -52,6 +55,7 @@ class BulkAddScreenArguments {
   /// Optional path to an already-saved meal photo (e.g. from "先拍后记"),
   /// sent straight to AI recognition without re-picking.
   final String? initialPhotoPath;
+  final String? pendingPhotoId;
 
   /// The add-food screen's "To log" list. With one, the button puts the
   /// checked rows on it and returns there instead of logging them.
@@ -64,6 +68,7 @@ class BulkAddScreenArguments {
     this.initialText,
     this.startWithPhoto = false,
     this.initialPhotoPath,
+    this.pendingPhotoId,
     this.logTray,
   });
 }
@@ -86,6 +91,7 @@ class BulkAddScreen extends StatefulWidget {
 class _BulkAddScreenState extends State<BulkAddScreen> {
   final _log = Logger('BulkAddScreen');
   final _bloc = locator<BulkAddBloc>();
+  final _textFocus = FocusNode();
   final _textController = TextEditingController();
   final _voice = GlobalKey<VoiceInputButtonState>();
 
@@ -103,7 +109,9 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
   /// whole batch, so reporting one at a time asks the user to resubmit for
   /// each. #1013.
   final _quantityErrors = <int, BulkAddQuantityError>{};
-  Uint8List? _lastPhotoBytes;
+  MealPhoto? _lastPhoto;
+  String? _pendingId;
+  Uint8List? get _lastPhotoBytes => _lastPhoto?.bytes;
 
   /// Whether the photo action is offered at all. Held rather than resolved
   /// inside `build` — a future rebuilt on every frame would re-read the
@@ -372,7 +380,8 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       _bloc.add(const ReadMealPhotoFailedEvent(BulkAddPhotoError.unreadable));
       return;
     }
-    setState(() => _lastPhotoBytes = photo!.bytes);
+    _pendingId = _args.pendingPhotoId;
+    setState(() => _lastPhoto = photo);
     _resetAmountControllers();
     _bloc.add(
       ReadMealPhotoEvent(
@@ -409,6 +418,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
     // registerFactory hands out a new instance per navigation, so this
     // screen owns it and has to close it.
     _bloc.close();
+    _textFocus.dispose();
     _textController.dispose();
     for (final controller in _amountControllers.values) {
       controller.dispose();
@@ -418,13 +428,16 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return AbsorbPointer(absorbing: _submitting, child: Scaffold(
       appBar: AppBar(
         // Once there are rows the screen is a review, whichever way in the
         // user came — typed here, described on the add-food screen, or
         // photographed.
         title: BlocBuilder<BulkAddBloc, BulkAddState>(
           bloc: _bloc,
+          buildWhen: (old, next) => old is! BulkAddLoadedState ||
+              next is! BulkAddLoadedState || old.rows.length != next.rows.length ||
+              old.source != next.source,
           builder: (context, state) => Text(
             state is BulkAddLoadedState && state.rows.isNotEmpty
                 ? S.of(context).bulkAddReviewTitle
@@ -453,6 +466,9 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       body: SafeArea(
         child: BlocBuilder<BulkAddBloc, BulkAddState>(
           bloc: _bloc,
+          buildWhen: (old, next) => old is! BulkAddLoadedState ||
+              next is! BulkAddLoadedState || old.rows.length != next.rows.length ||
+              old.source != next.source,
           builder: (context, state) => LayoutBuilder(
             builder: (context, constraints) => Column(
               children: [
@@ -483,13 +499,18 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
                 const Divider(height: 1),
                 Expanded(child: _buildBody(context, state)),
                 if (state is BulkAddLoadedState)
-                  _buildSubmitBar(context, state),
+                  BlocBuilder<BulkAddBloc,BulkAddState>(
+                    bloc: _bloc,
+                    buildWhen: (_, next) => next is BulkAddLoadedState,
+                    builder: (context, current) => current is BulkAddLoadedState
+                        ? _buildSubmitBar(context, current) : const SizedBox.shrink(),
+                  ),
               ],
             ),
           ),
         ),
       ),
-    );
+    ));
   }
 
   /// Puts the hint above [body] without letting it push anything off screen.
@@ -658,6 +679,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
           child: Semantics(
             identifier: 'bulk-add-input',
             child: TextField(
+              focusNode: _textFocus,
               controller: _textController,
               minLines: 2,
               maxLines: 4,
@@ -709,23 +731,15 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
     if (state is BulkAddLoadingState) {
       return FutureBuilder<bool>(
         future: _waitsOnOwnServer,
-        // The bare spinner until the keystore answers, and for good on the
-        // hosted three: they answer in seconds, and #1148 keys the richer
-        // state on the one provider whose wait is legitimately long.
-        //
-        // Keyed by attempt so a Search tapped mid-wait starts the count
-        // again for the request now in flight, rather than carrying on
-        // from the one it replaced.
-        builder: (context, snapshot) => snapshot.data == true
-            ? OwnServerWaitIndicator(
-                key: ValueKey(state.attempt),
-                onCancel: () => _bloc.add(const CancelBulkReadEvent()),
-              )
-            : const Center(child: CircularProgressIndicator()),
+        builder: (context, snapshot) => _ReadProgress(
+          key: ValueKey(state.attempt),
+          ownServer: snapshot.data == true,
+          cancel: () => _bloc.add(const CancelBulkReadEvent()),
+        ),
       );
     }
     if (state is BulkAddErrorState) {
-      return _centeredMessage(context, S.of(context).bulkAddSearchFailedLabel);
+      return _centeredMessage(context, S.of(context).bulkAddSearchFailedLabel, recover: _lastPhoto != null);
     }
     if (state is BulkAddPhotoErrorState) {
       return _centeredMessage(
@@ -761,6 +775,8 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
         // case wants a different photograph, the transient case wants the
         // connection or another attempt, and the billing case is settled on the
         // provider's own site — its sentence says so.
+        recover: state.error == BulkAddPhotoError.transient ||
+            state.error == BulkAddPhotoError.unreadable || state.error == BulkAddPhotoError.camera,
         action: switch (state.error) {
           BulkAddPhotoError.unavailable ||
           BulkAddPhotoError.auth ||
@@ -800,7 +816,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
           _ when state.source == BulkAddReadSource.photo =>
             S.of(context).bulkAddPhotoNoFoodLabel,
           _ => S.of(context).bulkAddNothingToLogLabel,
-        }),
+        }, recover: state.source == BulkAddReadSource.photo),
       );
     }
 
@@ -816,7 +832,15 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
           if (index == state.rows.length) {
             return _buildParseErrors(context, state.parseErrors);
           }
-          return _buildRow(context, state, index);
+          return BlocBuilder<BulkAddBloc,BulkAddState>(
+            bloc: _bloc,
+            buildWhen: (old, next) => next is BulkAddLoadedState &&
+                index < next.rows.length && (old is! BulkAddLoadedState ||
+                index >= old.rows.length || !identical(old.rows[index], next.rows[index])),
+            builder: (context, current) => current is BulkAddLoadedState &&
+                index < current.rows.length ? _buildRow(context, current, index)
+                : const SizedBox.shrink(),
+          );
         },
       ),
     );
@@ -1030,6 +1054,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
     BuildContext context,
     String message, {
     VoidCallback? action,
+    bool recover = false,
   }) => Padding(
     padding: const EdgeInsets.all(24),
     // Scrollable rather than clipped, for the reason #777 settled: this
@@ -1045,6 +1070,27 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(message, textAlign: TextAlign.center),
+            if (recover) Wrap(alignment: WrapAlignment.center, children: [
+              if (_lastPhoto != null)
+                Semantics(identifier: 'bulk-retry-photo', child: TextButton(
+                  onPressed: () {
+                    _resetAmountControllers();
+                    _bloc.add(ReadMealPhotoEvent(photo: _lastPhoto!,
+                      localeCode: Localizations.localeOf(context).languageCode,
+                      usesImperialUnits: _args.usesImperialUnits));
+                  }, child: const Text('原图重试'))),
+              Semantics(identifier:'bulk-repick-photo', child: TextButton(
+                onPressed: _onPhotoPressed, child: const Text('重选照片'))),
+              Semantics(identifier:'bulk-text-recovery', child: TextButton(
+                onPressed: () {
+                  _bloc.add(const SwitchToTextEvent());
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) _textFocus.requestFocus();
+                  });
+                }, child: const Text('改用文字记'))),
+              Semantics(identifier:'bulk-manual-recovery', child: TextButton(
+                onPressed: _showQuickAdd, child: const Text('手动录入'))),
+            ]),
             if (action != null)
               Semantics(
                 identifier: 'bulk-add-message-action',
@@ -1232,6 +1278,20 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
                       ...buttons,
                     ],
                   ),
+                if (!faded && row.amountWouldBeWrong) ...[
+                  Text('待确认：请核对数量并重新选择单位后再保存。',
+                    style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error)),
+                  if (row.replacementNeedsCheck)
+                    Wrap(children: [
+                      if (row.previousTotal != null && meal != null)
+                        TextButton(onPressed: () => _bloc.add(ChangeRowUnitEvent(
+                          index, meal.isLiquid ? 'ml' : 'g', keepTotal: true)),
+                          child: Text('保留总量 ${_oneDecimal(row.previousTotal!)} ${meal.isLiquid ? "ml" : "g"}')),
+                      if (isPortionUnit(row.unit) && !row.invalidServing)
+                        TextButton(onPressed: () => _bloc.add(ChangeRowUnitEvent(index,row.unit)),
+                            child: const Text('保留份数')),
+                    ]),
+                ],
                 if (!faded)
                   _buildAmountRow(context, state, index, row, available),
               ],
@@ -1312,7 +1372,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
     // widths in the app. #824.
     final fieldWidth = MediaQuery.textScalerOf(context).scale(84);
     final unitWidth = _unitDropdownWidth(context, row) + _unitPillPadding;
-    final energyText = _energyLabel(context, row);
+    final energyText = row.amountWouldBeWrong ? '—' : _energyLabel(context, row);
     final detailText = _energyDetailLabel(context, row);
     final energyWidth = math.max(
       _textWidth(context, energyText, theme.textTheme.titleSmall),
@@ -1403,11 +1463,13 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     SizedBox(width: fieldWidth, child: field),
-                    const SizedBox(width: 8),
-                    Flexible(child: unit),
+                    unit,
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -1490,10 +1552,11 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
     if (meal == null) return '';
     final quantity = double.tryParse(row.amountText.replaceAll(',', '.'));
     if (quantity == null || quantity <= 0) return '';
+    if (row.amountWouldBeWrong) return "";
     final unit = row.effectiveUnit;
     final base = convertQuantityToBaseUnit(quantity, unit, meal);
     final s = S.of(context);
-    if (isPortionUnit(unit)) {
+    if (isPortionUnit(unit) || unit == "oz" || unit == "fl oz" || unit == "fl.oz") {
       final baseUnit = meal.isLiquid ? s.milliliterUnit : s.gramUnit;
       return '≈ ${base.round()} $baseUnit';
     }
@@ -1652,6 +1715,8 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
   }
 
   void _onParsePressed() {
+    _pendingId = null;
+    _lastPhoto = null;
     FocusScope.of(context).unfocus();
     _resetAmountControllers();
     _bloc.add(
@@ -1741,6 +1806,8 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
     }
     // A cancelled picker is not a failure and says nothing to the user.
     if (picked == null || !mounted) return;
+    _pendingId = null;
+    _lastPhoto = null;
 
     final MealPhoto? photo;
     try {
@@ -1768,7 +1835,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       return;
     }
 
-    setState(() => _lastPhotoBytes = photo!.bytes);
+    setState(() => _lastPhoto = photo);
     // A photo replaces the previous batch, so the old controllers go with it.
     _resetAmountControllers();
 
@@ -1813,9 +1880,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
               for (var i = 0; i < row.resolved.candidates.length; i++)
                 ListTile(
                   title: Text(row.resolved.candidates[i].name ?? ''),
-                  subtitle: row.resolved.candidates[i].brands != null
-                      ? Text(row.resolved.candidates[i].brands!)
-                      : null,
+                  subtitle: Text(_candidateInfo(context, row.resolved.candidates[i])),
                   trailing: i == row.selectedIndex
                       ? const Icon(Icons.check)
                       : null,
@@ -1827,6 +1892,23 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       ),
     );
     if (chosen != null) _bloc.add(ChangeRowCandidateEvent(index, chosen));
+  }
+
+  String _candidateInfo(BuildContext context, MealEntity meal) {
+    final base = meal.isLiquid ? 'ml' : 'g';
+    final kcal = kcalForQuantity(100, base, meal);
+    final source = switch(meal.source) {
+      MealSourceEntity.fdc => '标准库',
+      MealSourceEntity.off => 'Open Food Facts',
+      MealSourceEntity.recipe => '食谱',
+      MealSourceEntity.custom => '自定义',
+      MealSourceEntity.unknown => '其他',
+    };
+    return [
+      source, if (meal.brands?.isNotEmpty == true) meal.brands!,
+      if (kcal != null) '${EnergyDisplay.formatWithUnit(context,kcal)}/100 $base',
+      if (meal.servingQuantity != null) '每份 ${_oneDecimal(meal.servingQuantity!)} $base',
+    ].join(' · ');
   }
 
   void _showQuickAdd() {
@@ -1852,6 +1934,7 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
   /// written — a half-logged meal with no rollback. Checking every row up
   /// front is what makes the batch all-or-nothing.
   Future<void> _onSubmitPressed(BulkAddLoadedState state) async {
+    if (_submitting || state != _bloc.state) return;
     // Validate the whole batch before writing any of it. addIntake parses
     // the amount with `double.parse` and no guard, so one bad row would
     // otherwise throw mid-loop and leave the rows before it already
@@ -1955,12 +2038,16 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       _submitting = true;
     });
 
+    final pending = _pendingId;
     final mealDetailBloc = locator<MealDetailBloc>();
     try {
       // Sequential, not concurrent. The tracked-day totals are accumulated
       // with a read-modify-write, so overlapping writes lose updates and
       // the day silently under-counts.
-      for (final write in writes) {
+
+      Future<void> save(int i) async {
+        if (!mounted) throw StateError('已退出核对页');
+        final write = writes[i];
         await mealDetailBloc.addIntake(
           context,
           // The suffix is a display device; the stored vocabulary stays
@@ -1973,12 +2060,28 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
           _args.day,
         );
       }
+      if (pending != null && state.source == BulkAddReadSource.photo) {
+        await PendingMealPhotoStore.saveBatch(
+          id: pending, imagePath: _args.initialPhotoPath!,
+          keys: [for (final w in writes) jsonEncode([
+            w.row.meal!.source.name, w.row.meal!.code, w.row.meal!.name,
+            w.amount, storedUnit(w.row.effectiveUnit),
+          ])],
+          complete: state.fullyReviewed,
+          write: save,
+        );
+      } else {
+        for (var i = 0; i < writes.length; i++) {
+          await save(i);
+        }
+      }
     } catch (e, stackTrace) {
       _log.severe('Bulk intake write failed', e, stackTrace);
       if (!mounted) return;
       setState(() => _submitting = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(S.of(context).bulkAddSearchFailedLabel)),
+        SnackBar(content: Text(pending == null ? S.of(context).bulkAddSearchFailedLabel :
+            e is StateError ? e.message : '保存未完成，原图已保留。重试时会跳过已保存项。')),
       );
       return;
     }
@@ -1996,4 +2099,40 @@ class _BulkAddScreenState extends State<BulkAddScreen> {
       context,
     ).popUntil(ModalRoute.withName(NavigationOptions.mainRoute));
   }
+}
+
+class _ReadProgress extends StatefulWidget {
+  final bool ownServer;
+  final VoidCallback cancel;
+  const _ReadProgress({super.key,required this.ownServer,required this.cancel});
+  @override
+  State<_ReadProgress> createState() => _ReadProgressState();
+}
+class _ReadProgressState extends State<_ReadProgress> {
+  int stage = 0;
+  late final Timer first, slow;
+  @override
+  void initState() {
+    super.initState();
+    first = Timer(const Duration(seconds:8),()=>setState(()=>stage=1));
+    slow = Timer(const Duration(seconds:20),()=>setState(()=>stage=2));
+  }
+  @override
+  void dispose() {
+    first.cancel();
+    slow.cancel();
+    super.dispose();
+  }
+  @override
+  Widget build(BuildContext context) => Center(child: SingleChildScrollView(
+    child: Column(mainAxisSize: MainAxisSize.min, children: [
+      if (stage > 0) Text(stage == 1 ? '正在分析菜品与份量…' : '响应较慢，可以继续等待或取消',
+          textAlign:TextAlign.center),
+      if (widget.ownServer) OwnServerWaitIndicator(onCancel:widget.cancel)
+      else ...[
+        const CircularProgressIndicator(),
+        Semantics(identifier:'bulk-cancel-read',child: TextButton(
+            onPressed:widget.cancel,child:const Text('取消'))),
+      ],
+    ])));
 }

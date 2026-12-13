@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -13,6 +14,7 @@ import 'package:opennutritracker/core/utils/meal_type_suggester.dart';
 import 'package:opennutritracker/core/utils/navigation_options.dart';
 import 'package:opennutritracker/core/utils/wallpaper_provider.dart';
 import 'package:opennutritracker/core/presentation/widgets/home_appbar.dart';
+import 'package:opennutritracker/features/food_library/data/food_visual_lookup.dart';
 import 'package:opennutritracker/features/home/home_page.dart';
 import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 import 'package:opennutritracker/core/presentation/widgets/main_appbar.dart';
@@ -84,6 +86,7 @@ class _MainScreenState extends State<MainScreen>
       }
     });
     _loadConfigDrivenUi();
+    unawaited(FoodVisualLookup.prewarmVisualIndex().catchError((_) {}));
     _checkUpdateOnStartup();
   }
 
@@ -195,6 +198,7 @@ class _MainScreenState extends State<MainScreen>
         useSafeArea: true,
         backgroundColor: Colors.transparent,
         elevation: 0,
+        shape: const RoundedRectangleBorder(),
         builder: (BuildContext context) {
           return AddItemBottomSheet(
             day: selectedDay,

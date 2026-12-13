@@ -460,7 +460,7 @@
   "kcalGoalInfoTdeeExplanation": "您的每日总能量消耗（TDEE）——即您在平常一天中消耗的能量——根据年龄、体重、身高和活动水平，用 IOM 2005 公式估算。",
   "kcalGoalInfoTdeeResultLabel": "您的 TDEE",
   "kcalGoalInfoTdeeSection": "第 1 步 · 维持能量（TDEE）",
-  "kcalLabel": "卡路里",
+  "kcalLabel": "千卡",
   "kjLabel": "千焦",
   "kcalLeftLabel": "剩余卡路里",
   "kcalTooMuchLabel": "卡路里过多",

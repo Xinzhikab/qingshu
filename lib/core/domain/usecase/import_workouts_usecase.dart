@@ -261,6 +261,28 @@ class ImportWorkoutsUsecase {
           window.from,
           offsetMinutes,
         );
+        // Late daily totals supersede previous session credits. Preserve
+        // each session's duration, source energy and id for the diary.
+        final rows = await _userActivityRepository.getAllUserActivityByDate(
+          logicalDay,
+          dayStartOffsetHours: offsetMinutes ~/ 60,
+          dayStartOffsetMinutes: offsetMinutes % 60,
+        );
+        var reconciled = false;
+        for (final row in rows) {
+          final id = row.externalId;
+          if (id == null ||
+              id.startsWith(dailyActiveExternalIdPrefix) ||
+              row.burnedKcal <= 0) {
+            continue;
+          }
+          await _userActivityRepository.updateUserActivity(
+            row.id, row.duration, 0, userKcal: 0,
+            sourceReportedKcal: row.sourceReportedKcal ?? row.burnedKcal,
+          );
+          await _logUserActivityUsecase.adjustDayGoals(logicalDay, -row.burnedKcal);
+          reconciled = true;
+        }
         if (existing == null) {
           final activity = UserActivityEntity(
             IdGenerator.getUniqueID(),
@@ -277,7 +299,7 @@ class ImportWorkoutsUsecase {
         }
 
         final delta = creditedKcal - existing.burnedKcal;
-        if (delta.abs() < 1.0) return false;
+        if (delta.abs() < 1.0) return reconciled;
         await _userActivityRepository.updateUserActivity(
           existing.id,
           0.0,
@@ -314,7 +336,13 @@ class ImportWorkoutsUsecase {
           config.dayStartOffsetTotalMinutes,
         ),
       );
-      if (syncedActiveDays.contains(workoutDayKey)) continue;
+      final dailyId = '$dailyActiveExternalIdPrefix$workoutDayKey';
+      if (syncedActiveDays.contains(workoutDayKey) ||
+          deletedExternalIds.contains(dailyId) ||
+          await _userActivityRepository.getActivityByExternalId(dailyId) !=
+              null) {
+        continue;
+      }
       // Re-checked per workout rather than once before the loop: logging an
       // activity is itself several awaits, so a long import has a switch
       // window between every row. Rows already written went to the right

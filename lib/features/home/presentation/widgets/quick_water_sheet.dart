@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
+import 'package:opennutritracker/features/home/domain/undo_water_and_supply.dart';
 import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 import 'package:opennutritracker/features/settings/presentation/widgets/water_goal_sheet.dart';
 import 'package:opennutritracker/features/supplies/data/supplies_repository.dart';
@@ -68,8 +69,11 @@ class _QuickWaterSheetState extends State<_QuickWaterSheet> {
 
   Future<void> _undoLast() async {
     HapticFeedback.lightImpact();
-    await locator<HomeBloc>().undoLastWaterIntake();
-    await WaterSupplyLinkStore.undoLastDeduction();
+    final removed = await undoWaterAndSupply(
+      locator<HomeBloc>().undoLastWaterIntake,
+      WaterSupplyLinkStore.undoLastDeduction,
+    );
+    if (!removed) return;
     if (!mounted) return;
     Navigator.of(context).pop();
   }
@@ -80,9 +84,10 @@ class _QuickWaterSheetState extends State<_QuickWaterSheet> {
       return '${selected.month}月${selected.day}日（补记）';
     }
     final now = DateTime.now();
+    final today = locator<HomeBloc>().currentDay;
     final hh = now.hour.toString().padLeft(2, '0');
     final mm = now.minute.toString().padLeft(2, '0');
-    return '${now.month}月${now.day}日 $hh:$mm';
+    return '${today.month}月${today.day}日 $hh:$mm';
   }
 
   @override

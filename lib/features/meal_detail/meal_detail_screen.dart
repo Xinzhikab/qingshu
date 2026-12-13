@@ -1,3 +1,5 @@
+import 'package:opennutritracker/features/meal_detail/util/meal_quantity_converter.dart';
+import 'package:opennutritracker/features/add_meal/util/portion_unit.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -28,6 +30,26 @@ import 'package:opennutritracker/features/meal_detail/presentation/widgets/meal_
 import 'package:opennutritracker/features/meal_detail/presentation/widgets/meal_title_expanded.dart';
 import 'package:opennutritracker/features/meal_detail/presentation/widgets/off_disclaimer.dart';
 import 'package:opennutritracker/generated/l10n.dart';
+
+/// A missing scale can become available after OFF hydration.
+double? restoredQuantity(LastPortionRecord record, MealEntity meal) {
+  final unit = record.unit;
+  final supported = switch (unit) {
+    'g' || 'oz' => !meal.isLiquid,
+    'ml' || 'fl.oz' => !meal.isSolid,
+    'g/ml' => true,
+    'serving' when meal.portions.isEmpty =>
+      (meal.scalableServingQuantity ?? 0) > 0,
+    _ => meal.portions.indexed.any(
+      (entry) => portionUnit(entry.$1) == unit && entry.$2.gramWeight > 0,
+    ),
+  };
+  if (!supported) return null;
+  final amount = record.isBaseAmount
+      ? quantityInUnit(record.amount, unit, meal)
+      : record.amount;
+  return amount.isFinite && amount > 0 ? amount : null;
+}
 
 class MealDetailScreen extends StatefulWidget {
   const MealDetailScreen({super.key});
@@ -67,6 +89,8 @@ class _MealDetailScreenState extends State<MealDetailScreen> {
   // reads the route arguments and requests hydration (see there).
   bool _argumentsRead = false;
   bool _userChangedSelection = false;
+  LastPortionRecord? _remembered;
+  bool _restored = false;
 
   /// True while `_applyInitialSelection` is running. The bottom sheet's
   /// text-change listener echoes every write to `quantityTextController`
@@ -124,7 +148,8 @@ class _MealDetailScreenState extends State<MealDetailScreen> {
     // still switches the very first render's dropdown to grams/oz.
     if (wasSelectionInitialised &&
         _defaultToRawFoodUnits &&
-        !_userChangedSelection) {
+        !_userChangedSelection &&
+        !_restored) {
       _initialUnit = "";
       _initialQuantity = "";
       _applyInitialSelection();
@@ -165,10 +190,7 @@ class _MealDetailScreenState extends State<MealDetailScreen> {
     super.didChangeDependencies();
   }
 
-  /// Pick the default unit and quantity from the meal's shape. Serving-based
-  /// meals default to 1 serving; otherwise to 100 g/ml (or 1 oz/fl oz in
-  /// imperial). Guarded so it only runs while the user hasn't chosen yet, and
-  /// re-run after hydration reveals serving values.
+  // Keep the record even when the thin product cannot scale it yet.
   Future<void> _restoreLastPortionForMeal() async {
     final key = LastPortionStore.keyForMeal(meal);
     final nameKey = (meal.name ?? '').trim().isNotEmpty
@@ -176,35 +198,27 @@ class _MealDetailScreenState extends State<MealDetailScreen> {
         : null;
     final rec = await LastPortionStore.load(key, fallbackNameKey: nameKey);
     if (!mounted || rec == null || _userChangedSelection) return;
-    final allowedUnits = <String>{
-      if (meal.scalableServingQuantity != null)
-        UnitDropdownItem.serving.toString(),
-      if (meal.isLiquid) ...[
-        UnitDropdownItem.ml.toString(),
-        UnitDropdownItem.flOz.toString(),
-      ] else if (meal.isSolid) ...[
-        UnitDropdownItem.g.toString(),
-        UnitDropdownItem.oz.toString(),
-      ] else ...[
-        UnitDropdownItem.gml.toString(),
-        UnitDropdownItem.g.toString(),
-        UnitDropdownItem.ml.toString(),
-        UnitDropdownItem.oz.toString(),
-        UnitDropdownItem.flOz.toString(),
-      ],
-    };
-    if (!allowedUnits.contains(rec.unit)) return;
+    _remembered = rec;
+    _applyRemembered(rec);
+  }
+
+  void _applyRemembered(LastPortionRecord rec) {
+    final amount = restoredQuantity(rec, meal);
+    if (amount == null) return;
+    final input = formatQuantityInput(amount);
+    if (input.isEmpty) return;
+    _restored = true;
     _applyingInitialSelection = true;
     try {
       setState(() {
         _initialUnit = rec.unit;
-        _initialQuantity = rec.formattedAmount;
-        quantityTextController.text = rec.formattedAmount;
+        _initialQuantity = input;
+        quantityTextController.text = input;
       });
       _mealDetailBloc.add(
         UpdateKcalEvent(
           meal: meal,
-          totalQuantity: rec.formattedAmount,
+          totalQuantity: input,
           selectedUnit: rec.unit,
         ),
       );
@@ -241,9 +255,6 @@ class _MealDetailScreenState extends State<MealDetailScreen> {
         } else {
           _initialUnit = UnitDropdownItem.gml.toString();
         }
-        _mealDetailBloc.add(
-          UpdateKcalEvent(meal: meal, selectedUnit: _initialUnit),
-        );
       }
 
       if (_initialQuantity == "") {
@@ -285,6 +296,11 @@ class _MealDetailScreenState extends State<MealDetailScreen> {
   /// against the fuller nutriments while keeping the user's selection.
   void _onMealHydrated(MealEntity full) {
     setState(() => meal = full);
+    if (!_userChangedSelection && _remembered != null) {
+      _restored = false;
+      _applyRemembered(_remembered!);
+      if (_restored) return;
+    }
     if (_userChangedSelection) {
       _mealDetailBloc.add(
         UpdateKcalEvent(
@@ -488,10 +504,9 @@ class _MealDetailScreenState extends State<MealDetailScreen> {
                       MealValueUnitText(
                         value: double.parse(totalQuantity),
                         meal: meal,
-                        displayUnit:
-                            selectedUnit == UnitDropdownItem.serving.toString()
-                                ? meal.servingUnit
-                                : selectedUnit,
+                        displayUnit: isPortionUnit(selectedUnit)
+                            ? meal.servingUnit
+                            : selectedUnit,
                         usesImperialUnits: _usesImperialUnits,
                         textStyle: Theme.of(context).textTheme.bodyMedium,
                         prefix: ' / ',

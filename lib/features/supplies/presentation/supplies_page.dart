@@ -66,35 +66,16 @@ class _SuppliesPageState extends State<SuppliesPage> {
 
   Future<void> _checkIn(SupplyItem item) async {
     HapticFeedback.lightImpact();
-    final todayKey = SupplyItem.todayDateKey();
-    final nextChecked = item.checkedTodayFor(todayKey) + 1;
-    final updated = item.copyWith(
-      consumedQuantity: item.consumedQuantity + item.consumePerUse,
-      lastCheckDateKey: todayKey,
-      checkedCountToday: nextChecked,
-    );
-    await _repo.upsert(updated);
-    await _load();
+    await _repo.checkIn(item.id);
   }
 
   Future<void> _undoOneCheckIn(SupplyItem item) async {
-    HapticFeedback.mediumImpact();
-    final todayKey = SupplyItem.todayDateKey();
-    final currentChecked = item.checkedTodayFor(todayKey);
-    final nextConsumed =
-        (item.consumedQuantity - item.consumePerUse).clamp(0.0, double.infinity);
-    final updated = item.copyWith(
-      consumedQuantity: nextConsumed,
-      lastCheckDateKey: todayKey,
-      checkedCountToday: currentChecked > 0 ? currentChecked - 1 : 0,
-    );
-    await _repo.upsert(updated);
-    await _load();
+    if (await _repo.undoManual(item.id)) HapticFeedback.mediumImpact();
   }
 
   Future<void> _quickRestockSheet(SupplyItem item) async {
     HapticFeedback.mediumImpact();
-    final ctrl = TextEditingController(text: SupplyItem.formatQty(item.capacity));
+    final ctrl = TextEditingController(text: SupplyItem.formatQty(item.packageQuantity));
     final addAmount = await showModalBottomSheet<double>(
       context: context,
       isScrollControlled: true,
@@ -127,7 +108,7 @@ class _SuppliesPageState extends State<SuppliesPage> {
               ),
               const SizedBox(height: 6),
               Text(
-                '当前剩余 ${SupplyItem.formatQty(item.remainingQuantity)} ${item.unit}（标准规格 ${SupplyItem.formatQty(item.capacity)} ${item.unit}）',
+                '当前剩余 ${SupplyItem.formatQty(item.remainingQuantity)} ${item.unit}（标准规格 ${SupplyItem.formatQty(item.packageQuantity)} ${item.unit}）',
                 style: text.bodySmall?.copyWith(color: palette.textMuted),
               ),
               const SizedBox(height: 14),
@@ -135,7 +116,7 @@ class _SuppliesPageState extends State<SuppliesPage> {
                 children: [
                   Expanded(
                     child: FilledButton.tonal(
-                      onPressed: () => Navigator.of(ctx).pop(item.capacity),
+                      onPressed: () => Navigator.of(ctx).pop(item.packageQuantity),
                       style: FilledButton.styleFrom(
                         minimumSize: const Size(0, 46),
                         shape: RoundedRectangleBorder(
@@ -143,7 +124,7 @@ class _SuppliesPageState extends State<SuppliesPage> {
                         ),
                       ),
                       child: Text(
-                        '+1 整份 (${SupplyItem.formatQty(item.capacity)}${item.unit})',
+                        '+1 整份 (${SupplyItem.formatQty(item.packageQuantity)}${item.unit})',
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                     ),
@@ -151,7 +132,7 @@ class _SuppliesPageState extends State<SuppliesPage> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: FilledButton.tonal(
-                      onPressed: () => Navigator.of(ctx).pop(item.capacity * 2),
+                      onPressed: () => Navigator.of(ctx).pop(item.packageQuantity * 2),
                       style: FilledButton.styleFrom(
                         minimumSize: const Size(0, 46),
                         shape: RoundedRectangleBorder(
@@ -159,7 +140,7 @@ class _SuppliesPageState extends State<SuppliesPage> {
                         ),
                       ),
                       child: Text(
-                        '+2 份 (${SupplyItem.formatQty(item.capacity * 2)}${item.unit})',
+                        '+2 份 (${SupplyItem.formatQty(item.packageQuantity * 2)}${item.unit})',
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                     ),
@@ -211,12 +192,7 @@ class _SuppliesPageState extends State<SuppliesPage> {
 
     if (addAmount != null && addAmount > 0) {
       HapticFeedback.lightImpact();
-      final updated = item.copyWith(
-        capacity: item.capacity + addAmount,
-        stockedAtMs: DateTime.now().millisecondsSinceEpoch,
-      );
-      await _repo.upsert(updated);
-      await _load();
+      await _repo.restock(item.id, amount: addAmount);
     }
   }
 
@@ -232,7 +208,11 @@ class _SuppliesPageState extends State<SuppliesPage> {
       ),
     );
     if (result != null) {
-      await _repo.upsert(result);
+      if (existing == null) {
+        await _repo.upsert(result);
+      } else {
+        await _repo.edit(result);
+      }
       await _load();
     }
   }
@@ -246,18 +226,12 @@ class _SuppliesPageState extends State<SuppliesPage> {
       builder: (sheetCtx) => _SupplyDetailSheet(
         item: item,
         onRestock: (addAmount) async {
-          final updated = item.copyWith(
-            capacity: item.capacity + addAmount,
-            stockedAtMs: DateTime.now().millisecondsSinceEpoch,
-          );
-          await _repo.upsert(updated);
+          await _repo.restock(item.id, amount: addAmount);
           if (sheetCtx.mounted) Navigator.pop(sheetCtx);
           await _load();
         },
         onStocktake: (actualRemaining) async {
-          final adj = item.capacity - item.consumedQuantity - actualRemaining;
-          final updated = item.copyWith(stocktakeAdjustment: adj);
-          await _repo.upsert(updated);
+          await _repo.stocktake(item.id, actualRemaining);
           if (sheetCtx.mounted) Navigator.pop(sheetCtx);
           await _load();
         },
@@ -635,7 +609,9 @@ class _SuppliesPageState extends State<SuppliesPage> {
         borderRadius: BorderRadius.circular(18),
         child: Dismissible(
           key: ValueKey('swipe_${item.id}'),
-          direction: DismissDirection.horizontal,
+          direction: checkedToday > 0
+              ? DismissDirection.horizontal
+              : DismissDirection.startToEnd,
           dismissThresholds: const {
             DismissDirection.startToEnd: 0.32,
             DismissDirection.endToStart: 0.32,
@@ -951,7 +927,7 @@ class _SupplyDetailSheetState extends State<_SupplyDetailSheet> {
   void initState() {
     super.initState();
     _restockCtrl = TextEditingController(
-      text: SupplyItem.formatQty(widget.item.capacity),
+      text: SupplyItem.formatQty(widget.item.packageQuantity),
     );
     _stocktakeCtrl = TextEditingController(
       text: SupplyItem.formatQty(widget.item.remainingQuantity),
@@ -1105,7 +1081,7 @@ class _SupplyEditSheetState extends State<_SupplyEditSheet> {
     _nameCtrl = TextEditingController(text: e?.name ?? '');
     _unitCtrl = TextEditingController(text: e?.unit ?? 'g');
     _capacityCtrl = TextEditingController(
-      text: e != null ? SupplyItem.formatQty(e.capacity) : '1000',
+      text: e != null ? SupplyItem.formatQty(e.packageQuantity) : '1000',
     );
     _consumeCtrl = TextEditingController(
       text: e != null ? SupplyItem.formatQty(e.consumePerUse) : '30',
@@ -1201,7 +1177,8 @@ class _SupplyEditSheetState extends State<_SupplyEditSheet> {
       name: name,
       category: _category,
       unit: unit,
-      capacity: cap > 0 ? cap : 100,
+      capacity: e?.capacity ?? (cap > 0 ? cap : 100),
+      packageQuantity: cap > 0 ? cap : 100,
       consumePerUse: perUse > 0 ? perUse : 1,
       usesPerDay: uses > 0 ? uses : 1,
       thresholdQuantity: threshold >= 0 ? threshold : 0,
@@ -1335,7 +1312,7 @@ class _SupplyEditSheetState extends State<_SupplyEditSheet> {
                     controller: _capacityCtrl,
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
-                    decoration: dec('总容量'),
+                    decoration: dec('每包规格（首次入库量）'),
                   ),
                 ),
                 const SizedBox(width: 8),

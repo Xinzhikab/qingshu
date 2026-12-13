@@ -9,6 +9,9 @@ import 'package:opennutritracker/core/domain/usecase/get_user_usecase.dart';
 import 'package:opennutritracker/core/domain/usecase/get_water_intake_usecase.dart';
 import 'package:opennutritracker/core/domain/usecase/get_weight_log_usecase.dart';
 import 'package:opennutritracker/core/utils/calc/calendar_day_calc.dart';
+import 'package:opennutritracker/core/domain/usecase/get_intake_usecase.dart';
+import 'package:opennutritracker/core/utils/locator.dart';
+import '../trends_calc.dart';
 
 part 'trends_event.dart';
 part 'trends_state.dart';
@@ -45,13 +48,13 @@ class TrendsBloc extends Bloc<TrendsEvent, TrendsState> {
         // Today's tracked day is stamped with the time it was created, so the
         // range end must cover the whole day or today drops out of the result
         // (the range filter is inclusive but compares against this instant).
-        final endOfToday = DateTime(now.year, now.month, now.day, 23, 59, 59);
+        final endOfToday = shiftDay(today, 1).subtract(const Duration(microseconds: 1));
         // rangeDays 0 is the "All" chip: pull a wide window and let the actual
         // span fall out of the earliest data point below.
         final isAll = event.rangeDays == 0;
         final fetchDays = isAll ? 3650 : event.rangeDays;
-        final days = await _getTrackedDayUsecase.getTrackedDaysByRange(
-          today.subtract(Duration(days: fetchDays - 1)),
+        final rows = await _getTrackedDayUsecase.getTrackedDaysByRange(
+          shiftDay(today, 1 - fetchDays),
           endOfToday,
         );
         // The full weight history; the chart windows it for display. This
@@ -60,14 +63,26 @@ class TrendsBloc extends Bloc<TrendsEvent, TrendsState> {
         final weight = await _getWeightLogUsecase.getAllEntries();
         weight.sort((a, b) => a.date.compareTo(b.date));
         // The 7 days before this week, for a week-over-week consistency delta.
-        final priorWeek = await _getTrackedDayUsecase.getTrackedDaysByRange(
-          today.subtract(const Duration(days: 13)),
-          DateTime(now.year, now.month, now.day - 7, 23, 59, 59),
+        final priorRows = await _getTrackedDayUsecase.getTrackedDaysByRange(
+          shiftDay(today, -13),
+          shiftDay(today, -6).subtract(const Duration(microseconds: 1)),
         );
         final user = await _getUserUsecase.getUserData();
         final config = await _getConfigUsecase.getConfig();
 
-        // Water totalled per calendar day; the card fills missing days with 0.
+        // Goal-only rows persist after deletion. Use the diary's entry keys
+        // to distinguish those from actual zero-calorie entries.
+        final keys = locator.isRegistered<GetIntakeUsecase>()
+            ? await locator<GetIntakeUsecase>()
+                .getDayKeysWithIntakes(config.dayStartOffsetTotalMinutes)
+            : null;
+        bool logged(TrackedDayEntity row) =>
+            keys == null
+                ? row.caloriesTracked > 0
+                : hasLoggedMeal(row.day, keys);
+        final days = rows.where(logged).toList();
+        final priorWeek = priorRows.where(logged).toList();
+
         final waterEntries = await _getWaterIntakeUsecase.getAllEntries();
         final waterByDay = <DateTime, int>{};
         for (final e in waterEntries) {

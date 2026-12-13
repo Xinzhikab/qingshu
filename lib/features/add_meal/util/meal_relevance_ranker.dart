@@ -1,6 +1,24 @@
 import 'package:collection/collection.dart';
 import 'package:opennutritracker/features/add_meal/domain/entity/meal_entity.dart';
 
+final _aliasSuffix = RegExp(r'[（(\[［].*$');
+final _aliasBracket = RegExp(r'[（(\[［]([^）)\]］]+)[）)\]］]');
+final _aliasDelimiter = RegExp(r'[、，,/／\s]+');
+
+/// Both inputs are normalized. Local search can supply its cached base name.
+int mealMatchTier(String name, String query, {String? baseName}) {
+  if (query.isEmpty) return 0;
+  if (name == query) return 4;
+  if ((baseName ?? name.replaceFirst(_aliasSuffix, '').trim()) == query) {
+    return 3;
+  }
+  for (final match in _aliasBracket.allMatches(name)) {
+    if (match[1]!.split(_aliasDelimiter).contains(query)) return 3;
+  }
+  if (name.startsWith(query)) return 2;
+  return name.contains(query) ? 1 : 0;
+}
+
 /// Scores [meal] against [query] on a 0.0-1.0 scale that is comparable
 /// across sources (OFF, Supabase backend, FDC, custom meals, ...). Existing
 /// per-source ranking signals (OFF's popularity/relevance fusion, Postgres
@@ -48,7 +66,7 @@ double scoreMealRelevance(MealEntity meal, String query) {
   return score.clamp(0.0, 1.0);
 }
 
-/// Stable sort of [meals] by [scoreMealRelevance] against [query], highest
+/// Stable sort by match tier and then [scoreMealRelevance], highest
 /// first. Meals that score equally keep their relative order from [meals]
 /// (e.g. the order their own source already ranked them in), so this only
 /// reorders across, not within, near-identical relevance tiers.
@@ -59,8 +77,19 @@ double scoreMealRelevance(MealEntity meal, String query) {
 /// sources (e.g. a not-yet-deduplicated OFF/Supabase pair) can compare equal
 /// and would otherwise collide onto the same map key.
 List<MealEntity> rankMealsByRelevance(List<MealEntity> meals, String query) {
-  final decorated = [for (final meal in meals) (meal: meal, score: scoreMealRelevance(meal, query))];
-  mergeSort(decorated, compare: (a, b) => b.score.compareTo(a.score));
+  final q = _normalize(query);
+  final decorated = [
+    for (final meal in meals)
+      (
+        meal: meal,
+        tier: mealMatchTier(_normalize(meal.scoringName), q),
+        score: scoreMealRelevance(meal, query),
+      ),
+  ];
+  mergeSort(decorated, compare: (a, b) {
+    final tier = b.tier.compareTo(a.tier);
+    return tier != 0 ? tier : b.score.compareTo(a.score);
+  });
   return [for (final entry in decorated) entry.meal];
 }
 
@@ -74,9 +103,7 @@ List<MealEntity> rankMealsByRelevance(List<MealEntity> meals, String query) {
 /// local lookups aren't filtered by source — and (2) the two lists are
 /// simply concatenated by the caller, so results are ordered by source
 /// first rather than by relevance to [query]. This dedupes across sources,
-/// then keeps the user's own content (custom meals, recipes) as a tier
-/// above everything else, relevance-sorting within each tier rather than
-/// leaving the arbitrary per-source order.
+/// then ranks across sources. Own meals win otherwise equal ties.
 ///
 /// Beyond exact-key duplicates, the same Open Food Facts product frequently
 /// exists as *separate* records (one product, several barcodes) — those
@@ -94,7 +121,7 @@ List<MealEntity> mergeAndRankMeals(List<MealEntity> a, List<MealEntity> b, Strin
     (isOwn ? own : rest).add(meal);
   }
   final collapsedRest = _collapseNearDuplicates(rest, query);
-  return [...rankMealsByRelevance(own, query), ...rankMealsByRelevance(collapsedRest, query)];
+  return rankMealsByRelevance([...own, ...collapsedRest], query);
 }
 
 /// Same dedup key as `SearchProductsUseCase._deduplicateMeals` (source +

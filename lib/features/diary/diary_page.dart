@@ -15,6 +15,7 @@ import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/features/add_meal/presentation/add_meal_type.dart';
 import 'package:opennutritracker/features/diary/presentation/bloc/calendar_day_bloc.dart';
 import 'package:opennutritracker/features/diary/presentation/bloc/diary_bloc.dart';
+import 'package:opennutritracker/features/diary/presentation/bloc/logical_day_timer.dart';
 import 'package:opennutritracker/features/diary/presentation/widgets/diary_table_calendar.dart';
 import 'package:opennutritracker/features/diary/presentation/widgets/day_info_widget.dart';
 import 'package:opennutritracker/features/meal_detail/presentation/bloc/meal_detail_bloc.dart';
@@ -55,6 +56,14 @@ class _DiaryPageState extends State<DiaryPage> with WidgetsBindingObserver {
   // it (a day-boundary change, or a resume past the boundary) moves the
   // day view along with it.
   DateTime? _loadedToday;
+  final _dayTimer = LogicalDayTimer();
+
+  void _scheduleRollover(int offsetMinutes) {
+    _dayTimer.schedule(offsetMinutes, () {
+      if (!mounted) return;
+      _diaryBloc.add(const LoadDiaryYearEvent());
+    });
+  }
 
   @override
   void initState() {
@@ -63,10 +72,12 @@ class _DiaryPageState extends State<DiaryPage> with WidgetsBindingObserver {
     _calendarDayBloc = locator<CalendarDayBloc>();
     _mealDetailBloc = locator<MealDetailBloc>();
     _activityDetailBloc = locator<ActivityDetailBloc>();
-    if (_diaryBloc.state is DiaryInitial) {
+    final diaryState = _diaryBloc.state;
+    if (diaryState is DiaryInitial) {
       _diaryBloc.add(const LoadDiaryYearEvent());
-    } else if (_diaryBloc.state is DiaryLoadedState) {
+    } else if (diaryState is DiaryLoadedState) {
       _loadedToday = _currentDate;
+      _scheduleRollover(diaryState.dayStartOffsetTotalMinutes);
       final dayState = _calendarDayBloc.state;
       if (dayState is CalendarDayInitial ||
           (dayState is CalendarDayLoaded &&
@@ -80,6 +91,7 @@ class _DiaryPageState extends State<DiaryPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _dayTimer.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -90,6 +102,7 @@ class _DiaryPageState extends State<DiaryPage> with WidgetsBindingObserver {
       bloc: _diaryBloc,
       listener: (context, state) {
         if (state is DiaryLoadedState) {
+          _scheduleRollover(state.dayStartOffsetTotalMinutes);
           _followToday();
           if (_calendarDayBloc.state is CalendarDayInitial) {
             _calendarDayBloc.add(LoadCalendarDayEvent(_selectedDate));
@@ -160,34 +173,39 @@ class _DiaryPageState extends State<DiaryPage> with WidgetsBindingObserver {
                   child: _getLoadingContent(),
                 );
               } else if (state is CalendarDayLoaded) {
-                return RepaintBoundary(
-                  child: DayInfoWidget(
-                    trackedDayEntity: state.trackedDayEntity,
-                    selectedDay: _selectedDate,
-                    currentDay: _currentDate,
-                    userActivities: state.userActivityList,
-                    breakfastIntake: state.breakfastIntakeList,
-                    lunchIntake: state.lunchIntakeList,
-                    dinnerIntake: state.dinnerIntakeList,
-                    snackIntake: state.snackIntakeList,
-                    onDeleteIntake: _onDeleteIntakeItem,
-                    onDeleteActivity: _onDeleteActivityItem,
-                    onCopyIntake: _onCopyIntakeItem,
-                    onCopyActivity: _onCopyActivityItem,
-                    onEditIntake: _onEditIntakeItem,
-                    onEditActivity: _onEditActivityItem,
-                    usesImperialUnits: usesImperialUnits,
-                    showMealMacros: showMealMacros,
-                    showActivityTracking: showActivityTracking,
-                    breakfastKcalTarget: state.breakfastKcalTarget,
-                    lunchKcalTarget: state.lunchKcalTarget,
-                    dinnerKcalTarget: state.dinnerKcalTarget,
-                    snackKcalTarget: state.snackKcalTarget,
-                    breakfastSharePct: state.breakfastSharePct,
-                    lunchSharePct: state.lunchSharePct,
-                    dinnerSharePct: state.dinnerSharePct,
-                    snackSharePct: state.snackSharePct,
-                    diarySortPreferences: state.diarySortPreferences,
+                final switching = state.day != null &&
+                    !DateUtils.isSameDay(state.day, _selectedDate);
+                return IgnorePointer(
+                  ignoring: switching,
+                  child: RepaintBoundary(
+                    child: DayInfoWidget(
+                      trackedDayEntity: state.trackedDayEntity,
+                      selectedDay: state.day ?? _selectedDate,
+                      currentDay: _currentDate,
+                      userActivities: state.userActivityList,
+                      breakfastIntake: state.breakfastIntakeList,
+                      lunchIntake: state.lunchIntakeList,
+                      dinnerIntake: state.dinnerIntakeList,
+                      snackIntake: state.snackIntakeList,
+                      onDeleteIntake: _onDeleteIntakeItem,
+                      onDeleteActivity: _onDeleteActivityItem,
+                      onCopyIntake: _onCopyIntakeItem,
+                      onCopyActivity: _onCopyActivityItem,
+                      onEditIntake: _onEditIntakeItem,
+                      onEditActivity: _onEditActivityItem,
+                      usesImperialUnits: usesImperialUnits,
+                      showMealMacros: showMealMacros,
+                      showActivityTracking: showActivityTracking,
+                      breakfastKcalTarget: state.breakfastKcalTarget,
+                      lunchKcalTarget: state.lunchKcalTarget,
+                      dinnerKcalTarget: state.dinnerKcalTarget,
+                      snackKcalTarget: state.snackKcalTarget,
+                      breakfastSharePct: state.breakfastSharePct,
+                      lunchSharePct: state.lunchSharePct,
+                      dinnerSharePct: state.dinnerSharePct,
+                      snackSharePct: state.snackSharePct,
+                      diarySortPreferences: state.diarySortPreferences,
+                    ),
                   ),
                 );
               }

@@ -52,6 +52,14 @@ class ResolvedMealItem {
 
   /// True when a match was found but is weak enough that the review screen
   /// should flag it rather than presenting it as settled.
+  bool get closeMatch {
+    if (candidates.length < 2) return false;
+    final counted = ResolveParsedMealsUseCase._isCounted(parsed);
+    double score(MealEntity m) =>
+        rankScoreForResolution(m, parsed.query, counted: counted);
+    return (score(candidates.first) - score(candidates[1])).abs() < 0.05;
+  }
+
   bool get isLowConfidence =>
       isResolved && confidence < kResolutionConfidenceFloor;
 
@@ -210,10 +218,6 @@ class ResolveParsedMealsUseCase {
   ) async {
     if (ranked.isEmpty) return ranked;
     final first = ranked.first;
-    if (first.source == MealSourceEntity.custom ||
-        first.source == MealSourceEntity.recipe) {
-      return ranked;
-    }
     final bar = rankScoreForResolution(first, query, counted: true);
     final thin = ranked
         .where(

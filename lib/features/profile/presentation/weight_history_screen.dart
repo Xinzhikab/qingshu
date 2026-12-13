@@ -18,6 +18,7 @@ import 'package:opennutritracker/core/utils/calc/unit_calc.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/reload_diary_and_trends.dart';
 import 'package:opennutritracker/features/profile/presentation/utils/profile_display_format.dart';
+import 'package:opennutritracker/features/profile/presentation/utils/save_profile_weight.dart';
 import 'package:opennutritracker/features/profile/presentation/widgets/body_weight_input.dart';
 import 'package:opennutritracker/features/profile/presentation/widgets/weight_trend_chart.dart';
 import 'package:opennutritracker/generated/l10n.dart';
@@ -591,7 +592,8 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
     );
     if (result == null) return;
 
-    await _addUsecase.addEntry(
+    await saveProfileWeight(
+      _addUsecase,
       WeightLogEntity(
         date: DateTime(result.date.year, result.date.month, result.date.day),
         weightKg: result.weightKg,
@@ -599,7 +601,6 @@ class _WeightHistoryScreenState extends State<WeightHistoryScreen> {
       ),
     );
     await _load();
-    reloadDiaryAndTrends();
   }
 
   Future<void> _onDelete(WeightLogEntity entry) async {

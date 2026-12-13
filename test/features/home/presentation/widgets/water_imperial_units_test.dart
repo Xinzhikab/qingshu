@@ -12,7 +12,8 @@ class _RecordingHomeBloc extends Fake implements HomeBloc {
   final List<int> addedMl = [];
 
   @override
-  Future<void> addWaterIntake(int amountMl) async => addedMl.add(amountMl);
+  Future<void> addWaterIntake(int amountMl, {DateTime? forDay}) async =>
+      addedMl.add(amountMl);
 }
 
 Widget _app(Widget child) => MaterialApp(
