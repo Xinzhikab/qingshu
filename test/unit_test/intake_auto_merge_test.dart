@@ -25,6 +25,8 @@ import 'package:opennutritracker/features/add_meal/domain/entity/meal_nutriments
 import 'package:opennutritracker/features/food_library/data/last_portion_store.dart';
 import 'package:opennutritracker/features/meal_detail/presentation/bloc/meal_detail_bloc.dart';
 import 'package:opennutritracker/features/meal_detail/util/intake_auto_merge_matcher.dart';
+import 'package:opennutritracker/features/supplies/data/supplies_repository.dart';
+import 'package:opennutritracker/features/supplies/domain/supply_item.dart';
 
 class _FakeContext extends Fake implements BuildContext {}
 
@@ -425,6 +427,64 @@ void main() {
       );
     });
   });
+
+  test(
+    'merged portions share one reversible intake across the day boundary',
+    () async {
+      final store = _Store();
+      final config = _FakeGetConfig()..offsetHours = 4;
+      final bloc = MealDetailBloc(
+        _FakeAddIntake(store),
+        _FakeTrackedDay(store),
+        _UnusedKcalGoal(),
+        _UnusedMacroGoal(),
+        _FakeGetTrackedDay(store),
+        _UnusedProducts(),
+        _UnusedCache(),
+        getIntake: _FakeGetIntake(store),
+        updateIntake: _FakeUpdateIntake(store),
+        getConfig: config,
+      );
+      addTearDown(bloc.close);
+      final repo = SuppliesRepository();
+      await repo.upsert(
+        const SupplyItem(
+          id: 'pack',
+          name: 'Chicken',
+          category: 'food',
+          unit: 'g',
+          capacity: 500,
+          consumePerUse: 35,
+          stockedAtMs: 1,
+          linkedFoodId: 'chicken',
+        ),
+      );
+      Future<SupplyItem> stock() async =>
+          (await repo.loadAll()).singleWhere((item) => item.id == 'pack');
+      DayBoundaryCalc.clock = () => DateTime(2026, 12, 13, 2);
+      addTearDown(() => DayBoundaryCalc.clock = DateTime.now);
+      for (final amount in ['35', '70']) {
+        await bloc.addIntake(
+          _FakeContext(),
+          'serving#1',
+          amount,
+          IntakeTypeEntity.lunch,
+          _meal(code: 'chicken'),
+          amount == '35' ? DateTime.utc(2026, 12, 12) : DayBoundaryCalc.clock(),
+        );
+        expect(bloc.lastSupplyDeductions.single.delta, double.parse(amount));
+      }
+      final intake = store.intakes.values.single;
+      expect((await stock()).remainingQuantity, 395);
+      expect((await stock()).checkedTodayFor('2026-12-12'), 3);
+      await repo.resizeIntake(intake.id, 70);
+      expect((await stock()).remainingQuantity, 430);
+      expect((await stock()).checkedCountToday, 2);
+      await repo.reverseRecord(sourceType: 'meal', sourceRecordId: intake.id);
+      expect((await stock()).remainingQuantity, 500);
+      expect((await stock()).checkedCountToday, 0);
+    },
+  );
 
   group('MealDetailBloc.addIntake auto-merge', () {
     late _Store store;

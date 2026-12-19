@@ -96,6 +96,10 @@ class SupplyItem {
           .where((e) => (e.linkedFoodId?.trim() ?? '') == code)
           .toList(growable: false);
       if (idMatches.isNotEmpty) return idMatches;
+      // Never fall back to a name when the explicit binding conflicts.
+      items = items
+          .where((e) => (e.linkedFoodId?.trim() ?? '').isEmpty)
+          .toList();
     }
 
     final raw = mealName?.trim() ?? '';
@@ -110,7 +114,9 @@ class SupplyItem {
         exactMatches.add(item);
       }
     }
-    if (exactMatches.isNotEmpty) return exactMatches;
+    if (exactMatches.isNotEmpty) {
+      return exactMatches.length == 1 ? exactMatches : const [];
+    }
 
     final mealIsCompound = _isCompoundName(mealNorm);
     SupplyItem? best;
@@ -119,7 +125,9 @@ class SupplyItem {
       final supNorm = normalizeName(item.name);
       if (supNorm.length < 2) continue;
       if (mealIsCompound && !_isCompoundName(supNorm)) continue;
-      if (mealNorm.contains(supNorm) && supNorm.length > bestLen) {
+      if (!mealNorm.contains(supNorm)) continue;
+      if (supNorm.length == bestLen) best = null;
+      if (supNorm.length > bestLen) {
         best = item;
         bestLen = supNorm.length;
       }
@@ -142,25 +150,27 @@ class SupplyItem {
         (uLower == 'g' || uLower == 'ml') &&
         gramsPerUnit != null &&
         gramsPerUnit! > 0) {
-      final rawUnits = amount / gramsPerUnit!;
-      final roundedHalf = (rawUnits * 2).round() / 2.0;
-      delta = (roundedHalf > 0 ? roundedHalf : rawUnits).clamp(0.1, 99.0);
+      delta = amount / gramsPerUnit!;
     } else if (amount > 0 &&
         (uLower == 'g' || uLower == 'ml') &&
         servingGrams != null &&
         servingGrams > 0) {
-      final rawServings = amount / servingGrams;
-      final roundedHalf = (rawServings * 2).round() / 2.0;
-      final effServings =
-          (roundedHalf > 0 ? roundedHalf : rawServings).clamp(0.25, 99.0);
-      delta = effServings * consumePerUse;
+      delta = amount / servingGrams * consumePerUse;
     } else {
       delta = consumePerUse;
     }
-    final checkIncrement = consumePerUse > 0
-        ? (delta / consumePerUse).round().clamp(1, 99)
-        : 1;
+    if (amount <= 0 || !amount.isFinite || !delta.isFinite || delta <= 0) {
+      return (delta: 0, checkIncrement: 0);
+    }
+    final checkIncrement = checksFor(delta, consumePerUse);
     return (delta: delta, checkIncrement: checkIncrement);
+  }
+
+  static int checksFor(double delta, double perUse) {
+    if (delta <= 0) return 0;
+    if (perUse <= 0) return 1;
+    final count = (delta / perUse).round();
+    return count < 1 ? 1 : count;
   }
 
   /// 纯函数：计算自动打卡后的新库存状态（按单次消耗换算本次打卡次数）。
@@ -301,10 +311,13 @@ class SupplyItem {
       SupplyItem.fromMap(jsonDecode(source) as Map<String, dynamic>);
 
   static String formatQty(double value) {
-    if ((value - value.roundToDouble()).abs() < 0.001) {
-      return value.round().toString();
-    }
-    return value.toStringAsFixed(1);
+    final rounded = double.parse(value.toStringAsFixed(4));
+    return inputQty(rounded == 0 ? value : rounded);
+  }
+
+  // Keep editable portions exact even when the display is rounded.
+  static String inputQty(double value) {
+    return value.toString().replaceFirst(RegExp(r'\.0$'), '');
   }
 
   static String todayDateKey([DateTime? now]) {

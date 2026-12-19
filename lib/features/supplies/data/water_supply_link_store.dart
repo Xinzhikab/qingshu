@@ -75,8 +75,10 @@ class WaterSupplyLinkStore {
     DateTime? businessDate,
   }) async {
     final cfg = await load();
+    final supplyId = cfg.enabled ? cfg.tierToSupplyId[ml] : null;
+    if (supplyId == null && sourceRecordId != null) return null;
     return SuppliesRepository().recordWater(
-      cfg.enabled ? cfg.tierToSupplyId[ml] : null,
+      supplyId,
       sourceRecordId: sourceRecordId,
       businessDate: businessDate,
     );

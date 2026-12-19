@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:opennutritracker/core/utils/calc/day_boundary_calc.dart';
+import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 import 'package:opennutritracker/core/data/data_source/intake_data_source.dart';
 import 'package:opennutritracker/core/presentation/widgets/app_card.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
@@ -64,18 +67,29 @@ class _SuppliesPageState extends State<SuppliesPage> {
     return _items.where((e) => e.category == _selectedCategory).toList();
   }
 
+  DateTime get _today {
+    final state = locator<HomeBloc>().state;
+    return DayBoundaryCalc.currentLogicalDayMinutes(
+      state is HomeLoadedState ? state.dayStartOffsetTotalMinutes : 0,
+    );
+  }
+
   Future<void> _checkIn(SupplyItem item) async {
     HapticFeedback.lightImpact();
-    await _repo.checkIn(item.id);
+    await _repo.checkIn(item.id, businessDate: _today);
   }
 
   Future<void> _undoOneCheckIn(SupplyItem item) async {
-    if (await _repo.undoManual(item.id)) HapticFeedback.mediumImpact();
+    if (await _repo.undoManual(item.id, businessDate: _today)) {
+      HapticFeedback.mediumImpact();
+    }
   }
 
   Future<void> _quickRestockSheet(SupplyItem item) async {
     HapticFeedback.mediumImpact();
-    final ctrl = TextEditingController(text: SupplyItem.formatQty(item.packageQuantity));
+    final ctrl = TextEditingController(
+      text: SupplyItem.inputQty(item.packageQuantity),
+    );
     final addAmount = await showModalBottomSheet<double>(
       context: context,
       isScrollControlled: true,
@@ -225,6 +239,7 @@ class _SuppliesPageState extends State<SuppliesPage> {
       showDragHandle: true,
       builder: (sheetCtx) => _SupplyDetailSheet(
         item: item,
+        todayKey: SupplyItem.todayDateKey(_today),
         onRestock: (addAmount) async {
           await _repo.restock(item.id, amount: addAmount);
           if (sheetCtx.mounted) Navigator.pop(sheetCtx);
@@ -267,14 +282,21 @@ class _SuppliesPageState extends State<SuppliesPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      BlocSelector<HomeBloc, HomeState, DateTime?>(
+        bloc: locator<HomeBloc>(),
+        selector: (state) => state is HomeLoadedState ? state.currentDay : null,
+        builder: (context, _) => _buildPage(context),
+      );
+
+  Widget _buildPage(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final palette = isDark ? AppPalette.dark : AppPalette.light;
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final lowItems = _items.where((e) => e.isLowStock).toList();
     final visible = _filteredItems;
-    final todayKey = SupplyItem.todayDateKey();
+    final todayKey = SupplyItem.todayDateKey(_today);
     final doneTodayCount = _items.where((e) => e.isDoneTodayFor(todayKey)).length;
 
     if (_loading) {
@@ -902,6 +924,7 @@ class _SuppliesPageState extends State<SuppliesPage> {
 
 class _SupplyDetailSheet extends StatefulWidget {
   final SupplyItem item;
+  final String todayKey;
   final Future<void> Function(double addAmount) onRestock;
   final Future<void> Function(double actualRemaining) onStocktake;
   final VoidCallback onEdit;
@@ -909,6 +932,7 @@ class _SupplyDetailSheet extends StatefulWidget {
 
   const _SupplyDetailSheet({
     required this.item,
+    required this.todayKey,
     required this.onRestock,
     required this.onStocktake,
     required this.onEdit,
@@ -927,10 +951,10 @@ class _SupplyDetailSheetState extends State<_SupplyDetailSheet> {
   void initState() {
     super.initState();
     _restockCtrl = TextEditingController(
-      text: SupplyItem.formatQty(widget.item.packageQuantity),
+      text: SupplyItem.inputQty(widget.item.packageQuantity),
     );
     _stocktakeCtrl = TextEditingController(
-      text: SupplyItem.formatQty(widget.item.remainingQuantity),
+      text: SupplyItem.inputQty(widget.item.remainingQuantity),
     );
   }
 
@@ -978,7 +1002,7 @@ class _SupplyDetailSheetState extends State<_SupplyDetailSheet> {
               ],
             ),
             Text(
-              '分类：${widget.item.category} · 每次 ${SupplyItem.formatQty(widget.item.consumePerUse)}${widget.item.unit} × 每日 ${widget.item.usesPerDay} 次 · 今日已打 ${widget.item.checkedTodayFor(SupplyItem.todayDateKey())}/${widget.item.usesPerDay} 次',
+              '分类：${widget.item.category} · 每次 ${SupplyItem.formatQty(widget.item.consumePerUse)}${widget.item.unit} × 每日 ${widget.item.usesPerDay} 次 · 今日已打 ${widget.item.checkedTodayFor(widget.todayKey)}/${widget.item.usesPerDay} 次',
               style: text.bodySmall?.copyWith(color: palette.textMuted),
             ),
             const SizedBox(height: 14),
@@ -1081,14 +1105,14 @@ class _SupplyEditSheetState extends State<_SupplyEditSheet> {
     _nameCtrl = TextEditingController(text: e?.name ?? '');
     _unitCtrl = TextEditingController(text: e?.unit ?? 'g');
     _capacityCtrl = TextEditingController(
-      text: e != null ? SupplyItem.formatQty(e.packageQuantity) : '1000',
+      text: e != null ? SupplyItem.inputQty(e.packageQuantity) : '1000',
     );
     _consumeCtrl = TextEditingController(
-      text: e != null ? SupplyItem.formatQty(e.consumePerUse) : '30',
+      text: e != null ? SupplyItem.inputQty(e.consumePerUse) : '30',
     );
     _usesCtrl = TextEditingController(text: (e?.usesPerDay ?? 1).toString());
     _thresholdCtrl = TextEditingController(
-      text: e != null ? SupplyItem.formatQty(e.thresholdQuantity) : '150',
+      text: e != null ? SupplyItem.inputQty(e.thresholdQuantity) : '150',
     );
     _category = (e != null && _cats.contains(e.category)) ? e.category : '补剂';
     _linkedFoodId = e?.linkedFoodId;
@@ -1142,16 +1166,16 @@ class _SupplyEditSheetState extends State<_SupplyEditSheet> {
         ];
         if (discreteUnits.contains(unitName) && baseQty > 0) {
           _unitCtrl.text = unitName;
-          _consumeCtrl.text = SupplyItem.formatQty(baseQty);
+          _consumeCtrl.text = SupplyItem.inputQty(baseQty);
           _gramsPerUnit = primary.grams / baseQty;
-          _capacityCtrl.text = SupplyItem.formatQty(baseQty * 30);
-          _thresholdCtrl.text = SupplyItem.formatQty(baseQty * 5);
+          _capacityCtrl.text = SupplyItem.inputQty(baseQty * 30);
+          _thresholdCtrl.text = SupplyItem.inputQty(baseQty * 5);
         } else {
           _unitCtrl.text = picked.baseUnit;
-          _consumeCtrl.text = SupplyItem.formatQty(primary.grams);
+          _consumeCtrl.text = SupplyItem.inputQty(primary.grams);
           _gramsPerUnit = null;
-          _capacityCtrl.text = SupplyItem.formatQty(primary.grams * 30);
-          _thresholdCtrl.text = SupplyItem.formatQty(primary.grams * 5);
+          _capacityCtrl.text = SupplyItem.inputQty(primary.grams * 30);
+          _thresholdCtrl.text = SupplyItem.inputQty(primary.grams * 5);
         }
       } else {
         _unitCtrl.text = picked.baseUnit;

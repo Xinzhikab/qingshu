@@ -180,8 +180,14 @@ void main() {
   });
 
   test('deleting a listed entry debits that day\'s row', () async {
+    final stock = await Hive.openBox<String>('SuppliesBox', bytes: Uint8List(0));
+    addTearDown(stock.close);
+    await stock.put('bread', '{"id":"bread","name":"Toast","capacity":500}');
+    final before = stock.toMap();
     await bloc.deleteIntakeItem(_FakeContext(), toast, selectedAt0230);
 
+    // Deleting a historical intake with no linked deduction creates no stock.
+    expect(stock.toMap(), before);
     expect(trackedDayBox.get('2026-10-05')!.caloriesTracked, 0);
     expect(trackedDayBox.get('2026-10-04')!.caloriesTracked, 300);
   });

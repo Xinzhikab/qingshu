@@ -39,6 +39,8 @@ import 'package:opennutritracker/features/add_meal/domain/entity/meal_nutriments
 import 'package:opennutritracker/features/diary/presentation/bloc/calendar_day_bloc.dart';
 import 'package:opennutritracker/features/diary/presentation/bloc/diary_bloc.dart';
 import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
+import 'package:opennutritracker/features/supplies/data/supplies_repository.dart';
+import 'package:opennutritracker/features/supplies/domain/supply_item.dart';
 
 import '../../../../helpers/fake_hive_db_provider.dart';
 import '../../../../helpers/hive_test_setup.dart';
@@ -112,6 +114,12 @@ void main() {
   late Box<IntakeDBO> intakeBox;
   late HomeBloc bloc;
 
+  final supplies = SuppliesRepository();
+  Future<double> remaining() async {
+    final items = await supplies.loadAll();
+    return items.singleWhere((s) => s.id == 'bread').remainingQuantity;
+  }
+
   setUpAll(registerHiveAdaptersOnce);
 
   setUp(() async {
@@ -135,6 +143,24 @@ void main() {
     final configRepository = ConfigRepository(configDataSource);
     final intakeRepository = IntakeRepository(IntakeDataSource(db));
 
+    final stock = await Hive.openBox<String>('SuppliesBox', bytes: Uint8List(0));
+    addTearDown(stock.close);
+    await supplies.upsert(const SupplyItem(
+      id: 'bread',
+      name: 'Toast',
+      category: 'food',
+      unit: 'g',
+      capacity: 500,
+      consumePerUse: 50,
+      stockedAtMs: 1,
+    ));
+    await SuppliesRepository.autoCheckInForMeal(
+      sourceRecordId: _toast.id,
+      mealName: 'Toast',
+      amount: _toast.amount,
+      unit: 'g',
+      businessDate: _toast.dateTime,
+    );
     await intakeRepository.addIntake(_toast);
     await trackedDayBox.put(
       '2026-10-05',
@@ -195,6 +221,7 @@ void main() {
     final written = write().then((_) => done = true);
     await pumpEventQueue();
     expect(done, isFalse);
+    expect(await remaining(), 400);
     expect(trackedDayBox.get('2026-10-05')!.caloriesTracked, 200);
 
     release.complete();
@@ -210,6 +237,7 @@ void main() {
 
       expect(trackedDayBox.get('2026-10-05')!.caloriesTracked, 300);
       expect(IntakeEntity.fromIntakeDBO(intakeBox.values.single).amount, 150);
+      expect(await remaining(), 350);
     },
   );
 
@@ -220,6 +248,7 @@ void main() {
 
       expect(trackedDayBox.get('2026-10-05')!.caloriesTracked, 0);
       expect(intakeBox.isEmpty, isTrue);
+      expect(await remaining(), 500);
     },
   );
 
@@ -238,6 +267,7 @@ void main() {
       releaseSwitch.complete();
       await switching;
       await deleting;
+      expect(await remaining(), 400);
       expect(intakeBox.values, hasLength(1));
       expect(trackedDayBox.get('2026-10-05')!.caloriesTracked, 200);
     },

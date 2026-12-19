@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:opennutritracker/core/styles/app_palette.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
-import 'package:opennutritracker/features/home/domain/undo_water_and_supply.dart';
 import 'package:opennutritracker/features/home/presentation/bloc/home_bloc.dart';
 import 'package:opennutritracker/features/settings/presentation/widgets/water_goal_sheet.dart';
 import 'package:opennutritracker/features/supplies/data/supplies_repository.dart';
@@ -29,6 +28,7 @@ class _QuickWaterSheet extends StatefulWidget {
 class _QuickWaterSheetState extends State<_QuickWaterSheet> {
   static const _presets = [150, 250, 350, 550];
   final _customCtrl = TextEditingController();
+  bool _saving = false;
   Map<int, String> _linkedNames = const {};
 
   @override
@@ -59,23 +59,30 @@ class _QuickWaterSheetState extends State<_QuickWaterSheet> {
   }
 
   Future<void> _logMl(int ml) async {
-    if (ml <= 0) return;
+    if (ml <= 0 || _saving) return;
+    _saving = true;
     HapticFeedback.lightImpact();
-    await locator<HomeBloc>().addWaterIntake(ml);
-    await WaterSupplyLinkStore.deductForWaterMl(ml);
-    if (!mounted) return;
-    Navigator.of(context).pop();
+    try {
+      await locator<HomeBloc>().addWaterIntake(ml);
+      if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      _saving = false;
+      rethrow;
+    }
   }
 
   Future<void> _undoLast() async {
+    if (_saving) return;
+    _saving = true;
     HapticFeedback.lightImpact();
-    final removed = await undoWaterAndSupply(
-      locator<HomeBloc>().undoLastWaterIntake,
-      WaterSupplyLinkStore.undoLastDeduction,
-    );
-    if (!removed) return;
-    if (!mounted) return;
-    Navigator.of(context).pop();
+    try {
+      final removed = await locator<HomeBloc>().undoLastWaterIntake();
+      if (!removed) _saving = false;
+      if (removed && mounted) Navigator.of(context).pop();
+    } catch (_) {
+      _saving = false;
+      rethrow;
+    }
   }
 
   String _nowFormatted() {

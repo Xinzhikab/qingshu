@@ -19,6 +19,15 @@ class SupplyCheckInResult {
   });
 }
 
+/// Amounts have already been converted to grams or millilitres by the caller.
+typedef SupplyMealPortion = ({
+  String? code,
+  String? name,
+  double amount,
+  String unit,
+  double? servingGrams,
+});
+
 /// 本地 Hive 持久化仓储：无需额外 TypeAdapter，直接以 JSON 字符串存储在 `SuppliesBox`。
 class SuppliesRepository {
   static const _boxName = 'SuppliesBox';
@@ -232,8 +241,33 @@ class SuppliesRepository {
     String sourceType = 'meal',
   }) => SuppliesRepository()._record(
     sourceType: sourceType, sourceRecordId: sourceRecordId,
-    businessDate: businessDate, mealCode: mealCode, mealName: mealName,
-    amount: amount, unit: unit, servingGrams: servingGrams,
+    businessDate: businessDate,
+    intakeAmount: amount,
+    portions: [
+      (
+        code: mealCode,
+        name: mealName,
+        amount: amount,
+        unit: unit,
+        servingGrams: servingGrams,
+      ),
+    ],
+  );
+
+  /// Each merged addition contributes only its increment to the same intake.
+  Future<List<SupplyCheckInResult>> recordIntake({
+    required String intakeId,
+    required DateTime businessDate,
+    required double? previousAmount,
+    required double totalAmount,
+    required List<SupplyMealPortion> portions,
+  }) => _record(
+    sourceType: 'meal',
+    sourceRecordId: intakeId,
+    businessDate: businessDate,
+    previousAmount: previousAmount,
+    intakeAmount: totalAmount,
+    portions: portions,
   );
 
   Future<String?> recordWater(String? supplyId, {
@@ -251,11 +285,9 @@ class SuppliesRepository {
     String? sourceRecordId,
     DateTime? businessDate,
     String? supplyId,
-    String? mealCode,
-    String? mealName,
-    double? amount,
-    String unit = '',
-    double? servingGrams,
+    double? intakeAmount,
+    double? previousAmount,
+    List<SupplyMealPortion>? portions,
   }) => _serial((box) async {
     final now = DateTime.now();
     final day = SupplyItem.todayDateKey(businessDate ?? now);
@@ -263,42 +295,92 @@ class SuppliesRepository {
     final id = sourceRecordId ?? 'local_${now.microsecondsSinceEpoch}_${_sequence++}';
     if (id.trim().isEmpty || sourceType.trim().isEmpty) throw ArgumentError();
     final key = _key(sourceType, id);
-    if (box.containsKey(key)) return <SupplyCheckInResult>[];
-    if (amount != null && (!amount.isFinite || amount <= 0)) {
+    final raw = box.get(key);
+    final events = raw == null
+        ? <Map<String, dynamic>>[]
+        : (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
+    if (events.isNotEmpty &&
+        (previousAmount == null ||
+            events.first['reversedAt'] != null ||
+            events.first['intakeAmount'] != previousAmount)) {
       return <SupplyCheckInResult>[];
     }
-    final targets = amount == null
-        ? _items(box).where((item) => item.id == supplyId)
-        : SupplyItem.selectAutoCheckInTargets(
-            _items(box), mealName, mealCode: mealCode);
+    if (intakeAmount != null &&
+        (!intakeAmount.isFinite || intakeAmount <= (previousAmount ?? 0))) {
+      return <SupplyCheckInResult>[];
+    }
+    final items = _items(box);
+    final deltas = <SupplyItem, double>{};
+    if (portions == null) {
+      for (final item in items.where((item) => item.id == supplyId)) {
+        deltas[item] = item.consumePerUse;
+      }
+    } else {
+      for (final food in portions) {
+        final targets = SupplyItem.selectAutoCheckInTargets(
+          items,
+          food.name,
+          mealCode: food.code,
+        );
+        for (final item in targets) {
+          // A new log with no food ID has no proof it is the bound product.
+          if (!legacy &&
+              (food.code?.trim().isEmpty ?? true) &&
+              (item.linkedFoodId?.trim().isNotEmpty ?? false)) {
+            continue;
+          }
+          final calc = item.computeAutoDelta(
+            amount: food.amount,
+            unit: food.unit,
+            servingGrams: food.servingGrams,
+          );
+          deltas[item] = (deltas[item] ?? 0) + calc.delta;
+        }
+      }
+    }
     final updates = <SupplyItem>[];
-    final events = <Map<String, dynamic>>[];
     final results = <SupplyCheckInResult>[];
-    for (final item in targets) {
-      final calc = amount == null
-          ? (delta: item.consumePerUse, checkIncrement: 1)
-          : item.computeAutoDelta(amount: amount, unit: unit,
-              servingGrams: servingGrams);
-      if (calc.delta <= 0 || !calc.delta.isFinite) continue;
+    final byId = {for (final e in events) e['supplyId']: e};
+    for (final e in events) {
+      e['intakeAmount'] = intakeAmount;
+    }
+    for (final entry in deltas.entries) {
+      final item = entry.key;
+      final delta = entry.value;
+      if (delta <= 0 || !delta.isFinite) continue;
+      final count = SupplyItem.checksFor(delta, item.consumePerUse);
       final older = day.compareTo(item.lastCheckDateKey) < 0;
       final updated = item.copyWith(
-        consumedQuantity: item.consumedQuantity + calc.delta,
+        consumedQuantity: item.consumedQuantity + delta,
         lastCheckDateKey: older ? null : day,
-        checkedCountToday: older ? null :
-            item.checkedTodayFor(day) + calc.checkIncrement,
+        checkedCountToday: older ? null : item.checkedTodayFor(day) + count,
       );
       updates.add(updated);
-      results.add(_result(updated, calc.delta));
+      results.add(_result(updated, delta));
+      final existing = byId[item.id];
+      if (existing != null) {
+        existing.remove('rate');
+        existing['quantityDelta'] = (existing['quantityDelta'] as num) + delta;
+        existing['checkCountDelta'] =
+            (existing['checkCountDelta'] as int) + count;
+        continue;
+      }
       events.add({
         'eventId': jsonEncode([sourceType, id, item.id]),
         'sourceType': sourceType, 'sourceRecordId': id, 'supplyId': item.id,
-        'quantityDelta': calc.delta, 'checkCountDelta': calc.checkIncrement,
+        'quantityDelta': delta, 'checkCountDelta': count,
         'businessDate': day, 'createdAt': now.microsecondsSinceEpoch,
         'reversedAt': null,
+        if (intakeAmount != null) ...{
+          'intakeAmount': intakeAmount,
+          'perUse': item.consumePerUse,
+        },
         if (legacy) 'legacy': true,
-        if (legacy && amount != null) ...{
-          'mealCode': mealCode?.trim() ?? '', 'mealName': mealName?.trim(),
-          'amount': amount, 'unit': unit,
+        if (legacy && portions != null) ...{
+          'mealCode': portions.single.code?.trim() ?? '',
+          'mealName': portions.single.name?.trim(),
+          'amount': intakeAmount,
+          'unit': portions.single.unit,
         },
       });
     }
@@ -318,7 +400,7 @@ class SuppliesRepository {
         }
         final key = _latest(box, 'manual', (e) =>
             e['supplyId'] == id && e['businessDate'] == day);
-        return (await _reverse(box, key)).isNotEmpty;
+        return (await _adjust(box, key)).isNotEmpty;
       });
 
   // 旧调用没有来源 ID，只回退当天参数相符的最近一笔旧接口流水。
@@ -344,7 +426,7 @@ class SuppliesRepository {
           e['businessDate'] == day && e['mealCode'] == code &&
           (code.isNotEmpty || e['mealName'] == mealName?.trim()) &&
           e['amount'] == amount && e['unit'] == unit);
-      return repo._reverse(box, key);
+      return repo._adjust(box, key);
     });
   }
 
@@ -369,36 +451,86 @@ class SuppliesRepository {
   Future<List<SupplyCheckInResult>> reverseRecord({
     required String sourceType,
     required String sourceRecordId,
-  }) => _serial((box) => _reverse(box, _key(sourceType, sourceRecordId)));
+  }) => _serial((box) => _adjust(box, _key(sourceType, sourceRecordId)));
 
   Future<void> undoLastWater() => _serial((box) async {
-    await _reverse(box, box.get(_lastWater));
+    await _adjust(box, box.get(_lastWater));
   });
 
-  Future<List<SupplyCheckInResult>> _reverse(Box<String> box, String? key) async {
+  /// The primary intake write has already succeeded. A storage failure must
+  /// not cause the UI to repeat that write or subtract the day's totals twice.
+  static Future<void> onIntakeChanged(String id, {double? amount}) async {
+    try {
+      if (!Hive.isBoxOpen(_boxName) && !await Hive.boxExists(_boxName)) return;
+      final repo = SuppliesRepository();
+      if (amount == null) {
+        await repo.reverseRecord(sourceType: 'meal', sourceRecordId: id);
+      } else {
+        await repo.resizeIntake(id, amount);
+      }
+    } catch (e) {
+      debugPrint('Supply adjustment failed: ${e.runtimeType}');
+    }
+  }
+
+  /// Update only a known local deduction. Legacy/imported rows without a
+  /// matching ID cannot safely be inferred from food names or today's stock.
+  Future<void> resizeIntake(String id, double amount) => _serial((box) async {
+    if (!amount.isFinite || amount < 0) return;
+    await _adjust(box, _key('meal', id), amount: amount);
+  });
+
+  /// Null means undo. A zero-sized edit keeps the rate for a later edit.
+  Future<List<SupplyCheckInResult>> _adjust(
+    Box<String> box,
+    String? key, {
+    double? amount,
+  }) async {
     if (key == null || key.isEmpty) return [];
     final raw = box.get(key);
     if (raw == null) return [];
     final events = (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
-    if (events.first['reversedAt'] != null) return [];
+    if (events.isEmpty || events.first['reversedAt'] != null) return [];
+    final oldAmount = events.first['intakeAmount'] as num?;
+    if (amount != null && (oldAmount == null || oldAmount == amount)) return [];
+
     final now = DateTime.now().microsecondsSinceEpoch;
     final updates = <SupplyItem>[];
     final results = <SupplyCheckInResult>[];
     for (final e in events) {
-      e['reversedAt'] = now;
+      final oldDelta = (e['quantityDelta'] as num).toDouble();
+      final oldCount = e['checkCountDelta'] as int;
+      var delta = 0.0;
+      var count = 0;
+      if (amount == null) {
+        e['reversedAt'] = now;
+      } else {
+        final rate = (e['rate'] ??= oldDelta / oldAmount!) as num;
+        delta = amount * rate;
+        count = SupplyItem.checksFor(delta, (e['perUse'] as num).toDouble());
+        e['intakeAmount'] = amount;
+        e['quantityDelta'] = delta;
+        e['checkCountDelta'] = count;
+      }
+
       final data = box.get(e['supplyId']);
       if (data == null) continue;
       final item = SupplyItem.fromJson(data);
-      final delta = (e['quantityDelta'] as num).toDouble();
-      final count = e['checkCountDelta'] as int;
+      final remainingChecks = (item.checkedCountToday - oldCount).clamp(
+        0,
+        item.checkedCountToday,
+      );
       final updated = item.copyWith(
-        consumedQuantity: (item.consumedQuantity - delta).clamp(0.0, double.infinity),
+        consumedQuantity: (item.consumedQuantity - oldDelta + delta).clamp(
+          0.0,
+          double.infinity,
+        ),
         checkedCountToday: item.lastCheckDateKey == e['businessDate']
-            ? (item.checkedCountToday - count).clamp(0, item.checkedCountToday)
+            ? remainingChecks + count
             : null,
       );
       updates.add(updated);
-      results.add(_result(updated, delta));
+      results.add(_result(updated, oldDelta - delta));
     }
     await _write(box, updates, {key: jsonEncode(events)});
     return results;

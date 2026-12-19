@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:collection/collection.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -35,7 +33,9 @@ import 'package:opennutritracker/core/utils/calc/macro_calc.dart';
 import 'package:opennutritracker/core/utils/locator.dart';
 import 'package:opennutritracker/core/utils/tracked_day_lock.dart';
 import 'package:opennutritracker/features/diary/presentation/bloc/calendar_day_bloc.dart';
-import 'package:opennutritracker/features/meal_detail/presentation/bloc/meal_detail_bloc.dart';
+import 'package:opennutritracker/features/home/domain/undo_water_and_supply.dart';
+import 'package:opennutritracker/features/supplies/data/supplies_repository.dart';
+import 'package:opennutritracker/features/supplies/data/water_supply_link_store.dart';
 import 'package:opennutritracker/features/diary/presentation/bloc/diary_bloc.dart';
 
 part 'home_event.dart';
@@ -414,6 +414,10 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
       );
       if (newIntakeObject == null) return null;
       await _updateIntakeTotals(dateTime, oldIntakeObject, newIntakeObject);
+      await SuppliesRepository.onIntakeChanged(
+        intakeId,
+        amount: newIntakeObject.amount,
+      );
       return dateTime;
     });
     if (dateTime == null) return;
@@ -479,9 +483,6 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
     });
 
     if (dateTime == null) return;
-    unawaited(
-      MealDetailBloc.rollbackSuppliesForDeletedMeal(intakeEntity, dateTime),
-    );
     _updateDiaryPage(dateTime);
   }
 
@@ -574,43 +575,74 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
   Future<void> addWaterIntake(int amountMl, {DateTime? forDay}) async {
     if (amountMl <= 0) return;
     final targetDay = forDay ?? selectedDay;
-    final config = await _getConfigUsecase.getConfig();
-    final now = DateTime.now();
-    final offset = config.dayStartOffsetTotalMinutes;
-    final today = DayBoundaryCalc.logicalDayOfMinutes(now, offset);
-    final entryTime = targetDay == null ||
-            DateTime(targetDay.year, targetDay.month, targetDay.day) == today
-        ? now
-        : DateTime(targetDay.year, targetDay.month, targetDay.day)
-            .add(Duration(minutes: offset))
-            .add(now.difference(today.add(Duration(minutes: offset))));
-    final entry = WaterIntakeEntity(
-      id: 'water-${now.microsecondsSinceEpoch}',
-      dateTime: entryTime,
-      amountMl: amountMl,
-    );
-    await _addWaterIntakeUsecase.addEntry(entry);
+    await withTrackedDayLockOnProfile(() async {
+      final config = await _getConfigUsecase.getConfig();
+      final now = DateTime.now();
+      final offset = config.dayStartOffsetTotalMinutes;
+      final today = DayBoundaryCalc.logicalDayOfMinutes(now, offset);
+      final entryTime =
+          targetDay == null ||
+              DateTime(targetDay.year, targetDay.month, targetDay.day) == today
+          ? now
+          : DateTime(targetDay.year, targetDay.month, targetDay.day)
+                .add(Duration(minutes: offset))
+                .add(now.difference(today.add(Duration(minutes: offset))));
+      final entry = WaterIntakeEntity(
+        id: 'water-${now.microsecondsSinceEpoch}',
+        dateTime: entryTime,
+        amountMl: amountMl,
+      );
+      await _addWaterIntakeUsecase.addEntry(entry);
+      try {
+        await WaterSupplyLinkStore.deductForWaterMl(
+          amountMl,
+          sourceRecordId: entry.id,
+          businessDate: DayBoundaryCalc.logicalDayOfMinutes(entryTime, offset),
+        );
+      } catch (_) {
+        // The linked box failed. Leave the original water log safe to retry.
+        await _deleteWaterIntakeUsecase.deleteEntry(entry.id);
+        rethrow;
+      }
+    });
     add(const LoadItemsEvent());
   }
 
   /// Rolls back the most recent water entry for the currently viewed day
   /// ([forDay] ?? [selectedDay] ?? logical today).
   Future<bool> undoLastWaterIntake({DateTime? forDay}) async {
-    final config = await _getConfigUsecase.getConfig();
-    final targetDay = forDay ??
-        selectedDay ??
-        DayBoundaryCalc.currentLogicalDayMinutes(
-          config.dayStartOffsetTotalMinutes,
-        );
-    final entries = await _getWaterIntakeUsecase.getEntriesForDay(
-      targetDay,
-      dayStartOffsetTotalMinutes: config.dayStartOffsetTotalMinutes,
-    );
-    if (entries.isEmpty) return false;
-    entries.sort((a, b) => a.dateTime.compareTo(b.dateTime));
-    await _deleteWaterIntakeUsecase.deleteEntry(entries.last.id);
-    add(const LoadItemsEvent());
-    return true;
+    final selected = forDay ?? selectedDay;
+    final removed = await withTrackedDayLockOnProfile(() async {
+      final config = await _getConfigUsecase.getConfig();
+      final offset = config.dayStartOffsetTotalMinutes;
+      final target =
+          selected ?? DayBoundaryCalc.currentLogicalDayMinutes(offset);
+      final entries = await _getWaterIntakeUsecase.getEntriesForDay(
+        DateTime(target.year, target.month, target.day),
+        dayStartOffsetTotalMinutes: offset,
+      );
+      if (entries.isEmpty) return false;
+      entries.sort((a, b) => a.dateTime.compareTo(b.dateTime));
+      final entry = entries.last;
+      return undoWaterAndSupply(
+        () async {
+          await _deleteWaterIntakeUsecase.deleteEntry(entry.id);
+          return true;
+        },
+        () async {
+          try {
+            await WaterSupplyLinkStore.undoLastDeduction(
+              sourceRecordId: entry.id,
+            );
+          } catch (_) {
+            await _addWaterIntakeUsecase.addEntry(entry);
+            rethrow;
+          }
+        },
+      );
+    });
+    if (removed == true) add(const LoadItemsEvent());
+    return removed == true;
   }
 
   // Manual midnight labels are dates. Imported activities use clock time.

@@ -83,6 +83,21 @@ void main() {
       expect(homeBloc.addedMl, [237]);
     });
 
+    testWidgets('repeated save during dismissal writes only one drink', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_app(_dialogLauncher(false)));
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      final save = tester
+          .widget<FilledButton>(find.byType(FilledButton))
+          .onPressed!;
+      save();
+      save();
+      await tester.pumpAndSettle();
+      expect(homeBloc.addedMl, [250]);
+    });
+
     testWidgets('metric still starts on 250 ml', (tester) async {
       await tester.pumpWidget(_app(_dialogLauncher(false)));
       await tester.tap(find.text('Open'));

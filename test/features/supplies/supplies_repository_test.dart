@@ -48,6 +48,117 @@ void main() {
     temp.deleteSync(recursive: true);
   });
 
+  test('a different food ID cannot match a linked item by name', () async {
+    for (final name in [item.name, 'A ${item.name}']) {
+      final result = await SuppliesRepository.autoCheckInForMeal(
+        mealCode: 'another',
+        mealName: name,
+        amount: 2,
+        unit: 'g',
+      );
+      expect(result, isEmpty);
+    }
+    expect((await read()).remainingQuantity, 60);
+  });
+
+  test(
+    'merged recipe edits use recorded ingredients after relinking and reopening',
+    () async {
+      final other = item.copyWith(
+        id: 'other',
+        linkedFoodId: 'food2',
+        gramsPerUnit: 4,
+      );
+      await repo.upsert(other);
+      Future<SupplyItem> second() async =>
+          (await repo.loadAll()).singleWhere((e) => e.id == other.id);
+      SupplyMealPortion portion(String code, double grams) => (
+        name: null,
+        code: code,
+        amount: grams,
+        unit: 'g',
+        servingGrams: null,
+      );
+      Future<List<SupplyCheckInResult>> log(double previous) =>
+          repo.recordIntake(
+            intakeId: 'recipe',
+            businessDate: day,
+            previousAmount: previous,
+            totalAmount: previous + 100,
+            portions: [
+              portion('food', 1),
+              portion('food', 3),
+              portion('food2', 1),
+            ],
+          );
+      await log(0);
+      await log(100);
+      expect(await log(100), isEmpty);
+      expect((await read()).consumedQuantity, 8);
+      expect((await second()).consumedQuantity, 0.5);
+      await repo.edit(
+        item.copyWith(linkedFoodId: 'new', gramsPerUnit: 2, consumePerUse: 4),
+      );
+      await Hive.close();
+      await repo.resizeIntake('recipe', 100);
+      await repo.resizeIntake('recipe', 100);
+      expect((await read()).consumedQuantity, 4);
+      expect((await read()).checkedCountToday, 2);
+      expect((await second()).consumedQuantity, 0.25);
+      await repo.resizeIntake('recipe', 0);
+      expect((await read()).consumedQuantity, 0);
+      await repo.resizeIntake('recipe', 150);
+      expect((await read()).consumedQuantity, 6);
+      await Hive.close();
+      await repo.reverseRecord(sourceType: 'meal', sourceRecordId: 'recipe');
+      await repo.reverseRecord(sourceType: 'meal', sourceRecordId: 'recipe');
+      expect((await read()).consumedQuantity, 0);
+      expect((await second()).consumedQuantity, 0);
+      expect((await read()).checkedCountToday, 0);
+    },
+  );
+
+  test(
+    'editing or deleting an unlinked row cannot take another meal’s stock',
+    () async {
+      await meal('a');
+      await repo.resizeIntake('b', 10);
+      await repo.reverseRecord(sourceType: 'meal', sourceRecordId: 'b');
+      expect((await read()).remainingQuantity, 56);
+      expect((await read()).checkedCountToday, 2);
+    },
+  );
+
+  test('small portions keep their precision in editable fields', () {
+    expect(SupplyItem.formatQty(0.25), '0.25');
+    expect(SupplyItem.formatQty(0.018), '0.018');
+    expect(SupplyItem.formatQty(0.1 + 0.2), '0.3');
+  });
+
+  test(
+    'reopened app can edit and delete by ID before opening supplies',
+    () async {
+      await meal('saved');
+      await Hive.close();
+      await SuppliesRepository.onIntakeChanged('saved', amount: 6);
+      expect((await read()).remainingQuantity, 54);
+      await Hive.close();
+      await SuppliesRepository.onIntakeChanged('saved');
+      expect((await read()).remainingQuantity, 60);
+    },
+  );
+
+  test('ambiguous unbound names and missing product IDs do not charge stock', () async {
+    final loose = item.copyWith(clearLinkedFoodId: true);
+    final duplicate = loose.copyWith(id: 'duplicate');
+    expect(SupplyItem.selectAutoCheckInTargets([loose, duplicate], item.name), isEmpty);
+    final result = await SuppliesRepository.autoCheckInForMeal(
+      mealName: item.name, amount: 2, unit: 'g', sourceRecordId: 'missing',
+    );
+    expect(result, isEmpty);
+    expect((await read()).remainingQuantity, 60);
+  });
+
   test('third check archives and manual undo reopens the day', () async {
     final key = SupplyItem.todayDateKey(day);
     await repo.checkIn(item.id, businessDate: day);

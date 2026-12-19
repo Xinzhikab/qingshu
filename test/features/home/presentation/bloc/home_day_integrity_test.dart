@@ -22,7 +22,12 @@ import 'package:opennutritracker/core/domain/entity/physical_activity_entity.dar
 import 'package:opennutritracker/core/domain/usecase/get_tracked_day_usecase.dart';
 import 'package:opennutritracker/core/domain/entity/user_activity_entity.dart';
 import 'package:opennutritracker/core/domain/entity/user_entity.dart';
-import 'package:opennutritracker/core/domain/entity/water_intake_entity.dart';
+import 'package:opennutritracker/core/data/data_source/water_intake_data_source.dart';
+import 'package:opennutritracker/core/data/dbo/water_intake_dbo.dart';
+import 'package:opennutritracker/core/data/repository/water_intake_repository.dart';
+import 'package:opennutritracker/features/supplies/data/supplies_repository.dart';
+import 'package:opennutritracker/features/supplies/data/water_supply_link_store.dart';
+import 'package:opennutritracker/features/supplies/domain/supply_item.dart';
 import 'package:opennutritracker/core/domain/usecase/add_config_usecase.dart';
 import 'package:opennutritracker/core/domain/usecase/add_tracked_day_usecase.dart';
 import 'package:opennutritracker/core/domain/usecase/add_water_intake_usecase.dart';
@@ -79,9 +84,7 @@ class _FakeUpdateUserActivity extends Fake
   );
 }
 
-class _FakeAddWaterIntake extends Fake implements AddWaterIntakeUsecase {}
-
-class _FakeDeleteWaterIntake extends Fake implements DeleteWaterIntakeUsecase {}
+class _Context extends Fake implements BuildContext {}
 
 /// 100 g of a 200 kcal-per-100 g toast, logged at noon on the 5th.
 final _toast = IntakeEntity(
@@ -117,13 +120,6 @@ class _NoActivities extends Fake implements GetUserActivityUsecase {
   Future<List<UserActivityEntity>> getUserActivityByDay(DateTime day, {
     int dayStartOffsetHours = 0,
     int dayStartOffsetMinutes = 0,
-  }) async => [];
-}
-
-class _NoWater extends Fake implements GetWaterIntakeUsecase {
-  @override
-  Future<List<WaterIntakeEntity>> getEntriesForDay(DateTime day, {
-    required int dayStartOffsetTotalMinutes,
   }) async => [];
 }
 
@@ -221,6 +217,7 @@ void main() {
     final db = FakeHiveDBProvider(
       configBox: await open<ConfigDBO>('config'),
       intakeBox: intakeBox,
+      waterIntakeBox: await open<WaterIntakeDBO>('water'),
       trackedDayBox: trackedDayBox,
     );
     final configDataSource = ConfigDataSource(db);
@@ -272,6 +269,7 @@ void main() {
       ..registerSingleton<DiaryBloc>(diary)
       ..registerSingleton<CalendarDayBloc>(calendar)
       ..registerSingleton<GetTrackedDayUsecase>(GetTrackedDayUsecase(tracked));
+    final water = WaterIntakeRepository(WaterIntakeDataSource(db));
     bloc = HomeBloc(
       GetConfigUsecase(configRepository),
       AddConfigUsecase(configRepository),
@@ -285,9 +283,9 @@ void main() {
       _MacroGoal(),
       _FakeUpdateUserActivity(),
       _User(),
-      _NoWater(),
-      _FakeAddWaterIntake(),
-      _FakeDeleteWaterIntake(),
+      GetWaterIntakeUsecase(water),
+      AddWaterIntakeUsecase(water),
+      DeleteWaterIntakeUsecase(water),
       calorieWidgetStore: store,
     );
     GetIt.instance.registerSingleton<HomeBloc>(bloc);
@@ -311,6 +309,114 @@ void main() {
     await loaded;
     await pumpEventQueue();
   }
+
+  const item = SupplyItem(
+    id: 'test',
+    name: 'Toast',
+    category: 'food',
+    unit: 'g',
+    capacity: 500,
+    consumePerUse: 50,
+    stockedAtMs: 1,
+  );
+  final supplies = SuppliesRepository();
+  Future<SupplyItem> stock() async =>
+      (await supplies.loadAll()).singleWhere((s) => s.id == item.id);
+
+  test(
+    'home and diary edits adjust only the linked intake, then delete once',
+    () async {
+      await supplies.upsert(item);
+      final day = DateTime(2026, 10, 5);
+      await SuppliesRepository.autoCheckInForMeal(
+        mealName: 'Toast',
+        amount: 100,
+        unit: 'g',
+        sourceRecordId: 'toast',
+        businessDate: day,
+      );
+      await supplies.checkIn(item.id, businessDate: DateTime(2026, 10, 6));
+      await bloc.updateIntakeItem('toast', {'amount': 150.0});
+      expect((await stock()).remainingQuantity, 300);
+      await calendar.updateIntakeItem('toast', {'amount': 50.0}, day);
+      expect((await stock()).remainingQuantity, 400);
+      await calendar.deleteIntakeItem(
+        _Context(),
+        IntakeEntity.fromIntakeDBO(intakeBox.values.single),
+        day,
+      );
+      expect((await stock()).remainingQuantity, 450);
+      expect((await stock()).checkedCountToday, 1);
+      await pumpEventQueue();
+    },
+  );
+
+  test(
+    'water undo follows the removed entry across days and unlinked tiers',
+    () async {
+      await supplies.upsert(item);
+      await WaterSupplyLinkStore.save(
+        const WaterSupplyLinkConfig(
+          enabled: true,
+          tierToSupplyId: {550: 'test'},
+        ),
+      );
+      final a = DateTime(2026, 10, 5);
+      final b = DateTime(2026, 10, 6);
+      await bloc.addWaterIntake(550, forDay: a);
+      await bloc.addWaterIntake(550, forDay: b);
+      await bloc.addWaterIntake(150, forDay: b);
+      expect((await stock()).remainingQuantity, 400);
+      expect((await stock()).checkedTodayFor('2026-10-06'), 1);
+      await WaterSupplyLinkStore.save(const WaterSupplyLinkConfig());
+      expect(await bloc.undoLastWaterIntake(forDay: b), isTrue);
+      expect((await stock()).remainingQuantity, 400);
+      expect(await bloc.undoLastWaterIntake(forDay: a), isTrue);
+      expect((await stock()).remainingQuantity, 450);
+      expect((await stock()).checkedTodayFor('2026-10-06'), 1);
+      expect(await bloc.undoLastWaterIntake(forDay: a), isFalse);
+      expect(await bloc.undoLastWaterIntake(forDay: b), isTrue);
+      expect((await stock()).remainingQuantity, 500);
+      expect((await stock()).checkedCountToday, 0);
+      await pumpEventQueue();
+    },
+  );
+
+  test(
+    'failed water stock writes leave the original log safe to retry',
+    () async {
+      await WaterSupplyLinkStore.save(
+        const WaterSupplyLinkConfig(
+          enabled: true,
+          tierToSupplyId: {550: 'test'},
+        ),
+      );
+      final day = DateTime(2026, 10, 6);
+      final water = Hive.box<WaterIntakeDBO>('water');
+      final box = await Hive.openBox<String>('SuppliesBox');
+      await box.put('test', 'invalid');
+      await expectLater(
+        bloc.addWaterIntake(550, forDay: day),
+        throwsFormatException,
+      );
+      expect(water.isEmpty, isTrue);
+
+      await supplies.upsert(item);
+      await bloc.addWaterIntake(550, forDay: day);
+      final id = water.values.single.id;
+      final saved = box.get('test')!;
+      await box.put('test', 'invalid');
+      await expectLater(
+        bloc.undoLastWaterIntake(forDay: day),
+        throwsFormatException,
+      );
+      expect(water.values.single.id, id);
+      await box.put('test', saved);
+      expect(await bloc.undoLastWaterIntake(forDay: day), isTrue);
+      expect((await stock()).remainingQuantity, 500);
+      await pumpEventQueue();
+    },
+  );
 
   test('historical meal edits and deletion leave today and widget alone', () async {
     await select(DateTime(2026, 10, 5));

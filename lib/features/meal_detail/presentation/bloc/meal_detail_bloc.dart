@@ -220,6 +220,7 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
     DateTime day,
   ) async {
     lastMergedIntake = null;
+    lastSupplyDeductions = const [];
     final quantity = double.parse(amountText.replaceAll(',', '.'));
 
     final selection = _selection;
@@ -252,9 +253,11 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
     // caller's retry starts from where the first attempt did instead of
     // logging the food a second time.
     await withTrackedDayLockOnProfile(() async {
+      final offset = await _dayOffset();
+      final logicalDay = DayBoundaryCalc.dayLabelOf(day, offset);
       final updateIntake = _resolveUpdateIntakeUsecase();
       final existing = updateIntake != null
-          ? await _findMergeTarget(intakeEntity, day)
+          ? await _findMergeTarget(intakeEntity, logicalDay, offset)
           : null;
 
       IntakeEntity? mergedFrom;
@@ -305,6 +308,21 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
           unit: mergedFrom.unit,
         );
       }
+
+      // Keep the supply event inside the same profile lock as the saved row.
+      if (DateUtils.isSameDay(
+        logicalDay,
+        DayBoundaryCalc.currentLogicalDayMinutes(offset),
+      )) {
+        final checkIn = _supplyCheckIn;
+        lastSupplyDeductions = checkIn != null
+            ? await checkIn(meal, quantity, unit)
+            : await _autoCheckInSuppliesForLoggedMeal(
+                intakeEntity,
+                logicalDay,
+                mergedFrom,
+              );
+      }
     });
     unawaited(_refreshCacheForSelectedMeal(meal));
     final mealKey = LastPortionStore.keyForMeal(meal);
@@ -320,14 +338,6 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
         fallbackNameKey: mealNameKey,
       ),
     );
-    lastSupplyDeductions = const [];
-    final now = DateTime.now();
-    final isToday =
-        day.year == now.year && day.month == now.month && day.day == now.day;
-    if (isToday) {
-      final checkIn = _supplyCheckIn ?? _autoCheckInSuppliesForLoggedMeal;
-      lastSupplyDeductions = await checkIn(meal, quantity, unit);
-    }
   }
 
   GetIntakeUsecase? _resolveGetIntakeUsecase() =>
@@ -348,35 +358,25 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
           ? locator<GetConfigUsecase>()
           : null);
 
+  Future<int> _dayOffset() async {
+    try {
+      final config = await _resolveGetConfigUsecase()?.getConfig();
+      return config?.dayStartOffsetTotalMinutes ?? 0;
+    } catch (e, st) {
+      log.warning('Could not read day boundary; defaulting to 00:00', e, st);
+      return 0;
+    }
+  }
+
   Future<IntakeEntity?> _findMergeTarget(
     IntakeEntity incoming,
-    DateTime day,
+    DateTime logicalDay,
+    int offset,
   ) async {
     final getIntake = _resolveGetIntakeUsecase();
     if (getIntake == null) return null;
-
-    var offsetHours = 0;
-    var offsetMinutes = 0;
-    final getConfig = _resolveGetConfigUsecase();
-    if (getConfig != null) {
-      try {
-        final config = await getConfig.getConfig();
-        offsetHours = config.dayStartOffsetHours;
-        offsetMinutes = config.dayStartOffsetMinutes;
-      } catch (e, st) {
-        log.warning(
-          'Could not read day boundary config for auto-merge; defaulting to 00:00',
-          e,
-          st,
-        );
-      }
-    }
-
-    final offsetTotalMinutes = DayBoundaryCalc.totalMinutesOf(
-      offsetHours,
-      offsetMinutes,
-    );
-    final logicalDay = DayBoundaryCalc.dayLabelOf(day, offsetTotalMinutes);
+    final offsetHours = offset ~/ 60;
+    final offsetMinutes = offset % 60;
 
     try {
       final List<IntakeEntity> existingList;
@@ -422,86 +422,51 @@ class MealDetailBloc extends Bloc<MealDetailEvent, MealDetailState> {
   }
 
   Future<List<SupplyCheckInResult>> _autoCheckInSuppliesForLoggedMeal(
-    MealEntity meal,
-    double quantity,
-    String unit,
-  ) async {
-    try {
-      if (meal.source == MealSourceEntity.recipe &&
-          meal.code != null &&
-          meal.code!.isNotEmpty) {
-        final recipe = locator<RecipeRepository>().getRecipeById(meal.code!);
-        if (recipe != null && recipe.ingredients.isNotEmpty) {
-          final ratio = recipe.totalWeightG > 0
-              ? (quantity / recipe.totalWeightG).clamp(0.1, 10.0)
-              : 1.0;
-          final allResults = <SupplyCheckInResult>[];
-          for (final ing in recipe.ingredients) {
-            final res = await SuppliesRepository.autoCheckInForMeal(
-              mealCode: ing.snapshotMeal.code,
-              mealName: ing.snapshotMeal.name,
-              amount: ing.amount * ratio,
-              unit: ing.unit,
-              servingGrams: ing.snapshotMeal.servingQuantity,
-            );
-            allResults.addAll(res);
-          }
-          return allResults;
-        }
-      }
-      return await SuppliesRepository.autoCheckInForMeal(
-        mealCode: meal.code,
-        mealName: meal.name,
-        amount: quantity,
-        unit: unit,
-        servingGrams: meal.servingQuantity,
-      );
-    } catch (_) {
-      // 日用自动打卡失败不影响正常记餐
-      return const [];
-    }
-  }
-
-  /// 删除今日误记餐食时，自动按同规则回退对应日用库存（历史日期删除不动当前库存）。
-  static Future<void> rollbackSuppliesForDeletedMeal(
-    IntakeEntity intake,
+    IntakeEntity incoming,
     DateTime day,
+    IntakeEntity? existing,
   ) async {
-    final now = DateTime.now();
-    final isToday =
-        day.year == now.year && day.month == now.month && day.day == now.day;
-    if (!isToday) return;
+    SupplyMealPortion portion(MealEntity meal, double amount) => (
+      code: meal.code,
+      name: meal.name,
+      amount: amount,
+      unit: switch (meal.mealUnit?.toLowerCase()) {
+        'ml' => 'ml',
+        'g' => 'g',
+        _ => meal.isLiquid ? 'ml' : 'g',
+      },
+      servingGrams: meal.scalableServingQuantity,
+    );
+
     try {
-      final meal = intake.meal;
+      final meal = incoming.meal;
+      final portions = <SupplyMealPortion>[];
       if (meal.source == MealSourceEntity.recipe &&
-          meal.code != null &&
-          meal.code!.isNotEmpty) {
+          (meal.code?.isNotEmpty ?? false)) {
         final recipe = locator<RecipeRepository>().getRecipeById(meal.code!);
-        if (recipe != null && recipe.ingredients.isNotEmpty) {
-          final ratio = recipe.totalWeightG > 0
-              ? (intake.amount / recipe.totalWeightG).clamp(0.1, 10.0)
-              : 1.0;
-          for (final ing in recipe.ingredients) {
-            await SuppliesRepository.rollbackCheckInForMeal(
-              mealCode: ing.snapshotMeal.code,
-              mealName: ing.snapshotMeal.name,
-              amount: ing.amount * ratio,
-              unit: ing.unit,
-              servingGrams: ing.snapshotMeal.servingQuantity,
+        if (recipe != null && recipe.totalWeightG > 0) {
+          final ratio = incoming.amount / recipe.totalWeightG;
+          for (final ingredient in recipe.ingredients) {
+            portions.add(
+              portion(
+                ingredient.snapshotMeal,
+                ingredient.convertedAmountG * ratio,
+              ),
             );
           }
-          return;
         }
       }
-      await SuppliesRepository.rollbackCheckInForMeal(
-        mealCode: meal.code,
-        mealName: meal.name,
-        amount: intake.amount,
-        unit: intake.unit,
-        servingGrams: meal.servingQuantity,
+      if (portions.isEmpty) portions.add(portion(meal, incoming.amount));
+      return await SuppliesRepository().recordIntake(
+        intakeId: existing?.id ?? incoming.id,
+        businessDate: day,
+        previousAmount: existing?.amount,
+        totalAmount: (existing?.amount ?? 0) + incoming.amount,
+        portions: portions,
       );
-    } catch (_) {
-      // 日用回退失败不影响正常删餐
+    } catch (e, st) {
+      log.warning('Could not record supply deduction', e.runtimeType, st);
+      return const [];
     }
   }
 

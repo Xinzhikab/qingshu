@@ -32,6 +32,8 @@ class LogWaterDialog extends StatefulWidget {
 }
 
 class _LogWaterDialogState extends State<LogWaterDialog> {
+  bool _saving = false;
+
   // The slider value, in ml or in fl oz depending on the unit setting.
   late double _selected = widget.usesImperialUnits
       ? LogWaterDialog.sliderDefaultFlOz.toDouble()
@@ -135,19 +137,29 @@ class _LogWaterDialogState extends State<LogWaterDialog> {
   }
 
   Future<void> _onSavePressed() async {
-    final amount = _selectedMl;
-    final navigator = Navigator.of(context);
-    if (amount > 0) {
-      await locator<HomeBloc>().addWaterIntake(amount);
-    }
-    if (mounted) {
-      navigator.pop();
+    if (_saving) return;
+    _saving = true;
+    try {
+      if (_selectedMl > 0) {
+        await locator<HomeBloc>().addWaterIntake(_selectedMl);
+      }
+      if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      _saving = false;
+      rethrow;
     }
   }
 
   Future<void> _onUndoPressed() async {
+    if (_saving) return;
+    _saving = true;
     final messenger = ScaffoldMessenger.of(context);
-    final undone = await locator<HomeBloc>().undoLastWaterIntake();
+    final bool undone;
+    try {
+      undone = await locator<HomeBloc>().undoLastWaterIntake();
+    } finally {
+      _saving = false;
+    }
     if (!mounted) return;
     if (!undone) {
       messenger.showSnackBar(
